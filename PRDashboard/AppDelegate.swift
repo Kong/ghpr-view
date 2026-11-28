@@ -223,6 +223,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onCheckForUpdates: { [weak self] in
                 self?.checkForUpdates(userInitiated: true)
+            },
+            onMarkAllAsRead: { [weak self] in
+                self?.prManager?.markAllAuthoredReviewCommentsRead()
             }
         )
         panelInteraction.onRequestClose = { [weak self] in

@@ -9,7 +9,9 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     private let onWillShow: () -> Void
     private let onWillClose: () -> Void
     private let onCheckForUpdates: () -> Void
+    private let onMarkAllAsRead: () -> Void
     private let defaultPopoverBehavior: NSPopover.Behavior
+    private var latestPRList: PRList = .empty
 
     private var eventMonitor: Any?
     private var hoverDetailVisibilityObserver: NSObjectProtocol?
@@ -20,13 +22,20 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     private weak var previousResponder: NSResponder?
     private var shouldRestoreFocus = false
 
-    init(popover: NSPopover, onWillShow: @escaping () -> Void, onWillClose: @escaping () -> Void, onCheckForUpdates: @escaping () -> Void) {
+    init(
+        popover: NSPopover,
+        onWillShow: @escaping () -> Void,
+        onWillClose: @escaping () -> Void,
+        onCheckForUpdates: @escaping () -> Void,
+        onMarkAllAsRead: @escaping () -> Void
+    ) {
         self.statusBar = NSStatusBar.system
         self.statusItem = statusBar.statusItem(withLength: NSStatusItem.variableLength)
         self.popover = popover
         self.onWillShow = onWillShow
         self.onWillClose = onWillClose
         self.onCheckForUpdates = onCheckForUpdates
+        self.onMarkAllAsRead = onMarkAllAsRead
         self.defaultPopoverBehavior = popover.behavior
 
         super.init()
@@ -66,8 +75,13 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
     }
 
-    private func setupMenu() -> NSMenu {
+    /// Built on demand for the status-item right-click. Internal so tests can assert
+    /// item titles and enablement without a live NSStatusBar.
+    func makeContextMenu() -> NSMenu {
         let menu = NSMenu()
+        // NSMenu re-evaluates item enablement at display time; left on, it would
+        // override the explicit state set on the mark-all item below.
+        menu.autoenablesItems = false
 
         // Version info
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown"
@@ -93,6 +107,17 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
 
         menu.addItem(NSMenuItem.separator())
 
+        let markAllItem = NSMenuItem(
+            title: String(localized: "Mark All PR Comments as Read"),
+            action: #selector(markAllAsRead),
+            keyEquivalent: ""
+        )
+        markAllItem.target = self
+        markAllItem.isEnabled = latestPRList.authoredUnreadUnresolvedCount > 0
+        menu.addItem(markAllItem)
+
+        menu.addItem(NSMenuItem.separator())
+
         let quitItem = NSMenuItem(
             title: String(localized: "Quit PR Dashboard"),
             action: #selector(quitApp),
@@ -111,9 +136,13 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         onCheckForUpdates()
     }
 
+    @objc private func markAllAsRead() {
+        onMarkAllAsRead()
+    }
+
     @objc private func handleClick(_ sender: AnyObject) {
         if NSApp.currentEvent?.type == .rightMouseUp {
-            statusItem.menu = setupMenu()
+            statusItem.menu = makeContextMenu()
             statusItem.button?.performClick(nil)
             statusItem.menu = nil
         } else {
@@ -156,6 +185,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     }
 
     func updateBadge(prList: PRList) {
+        latestPRList = prList
         guard let button = statusItem.button else { return }
         let count = prList.menuNotificationCount
         button.setAccessibilityLabel(String(localized: "Pull Requests"))

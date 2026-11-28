@@ -904,6 +904,39 @@ final class UpdateLogicTests: XCTestCase {
         XCTAssertEqual(summary.blockingFailureLikeCount, 0)
     }
 
+    func testReviewReplyLookupSkipsOwnRepliesAndFollowsNextPage() async throws {
+        MockGitHubGraphQLURLProtocol.reset { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(url.path, "/repos/owner/repo/pulls/42/comments")
+            let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            let page = query.first(where: { $0.name == "page" })?.value
+            let hasNext = page == "1"
+            let body = hasNext ? """
+            [
+                {"user":{"login":"VIEWER"},"created_at":"2026-06-02T00:05:00Z","in_reply_to_id":1},
+                {"user":{"login":"contributor"},"created_at":"2026-06-02T00:04:00Z"}
+            ]
+            """ : """
+            [{"user":{"login":"contributor"},"created_at":"2026-06-02T00:03:00Z","in_reply_to_id":1}]
+            """
+            let nextPage = "<https://api.github.com/repos/owner/repo/pulls/42/comments?page=2>; rel=\"next\""
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                                        headerFields: hasNext ? ["Link": nextPage] : nil))
+            return (response, Data(body.utf8))
+        }
+        defer { MockGitHubGraphQLURLProtocol.reset() }
+
+        let client = GitHubAPIClient(token: "fake", session: makeMockGitHubGraphQLSession())
+        let pr = makePullRequest(id: 42, number: 42, category: .reviewRequest)
+        let reviewDate = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-06-02T00:00:00Z"))
+        let hasReply = try await client.hasReviewReply(after: reviewDate, on: pr, viewer: "viewer")
+        XCTAssertTrue(hasReply, "A reply by another user on the second page should qualify")
+
+        let afterReply = reviewDate.addingTimeInterval(240)
+        let hasLaterReply = try await client.hasReviewReply(after: afterReply, on: pr, viewer: "viewer")
+        XCTAssertFalse(hasLaterReply, "Own replies, thread roots, and comments at or before the review should not qualify")
+    }
+
     func testRerunFailedWorkflowsThrowsWhenEveryRerunFails() async throws {
         let runs = #"{"total_count":1,"workflow_runs":[{"id":7,"conclusion":"failure"}]}"#
         func install(rerunStatus: Int) -> URLSession {
@@ -2782,6 +2815,136 @@ final class UpdateLogicTests: XCTestCase {
         XCTAssertEqual(list.totalUnresolvedCount, 3)
     }
 
+    @MainActor
+    func testMarkAllAuthoredReviewCommentsReadClearsOnlyAuthoredUnreadThreads() {
+        let readKey = "PRDashboard.ReadReviewThreadIDs"
+        let threadIDs = ["markall-authored-a", "markall-authored-b", "markall-review-request"]
+        let originalReadIDs = UserDefaults.standard.stringArray(forKey: readKey) ?? []
+        UserDefaults.standard.set(
+            (UserDefaults.standard.stringArray(forKey: readKey) ?? []).filter { !threadIDs.contains($0) },
+            forKey: readKey
+        )
+        PRCache.shared.clear()
+        defer {
+            PRCache.shared.clear()
+            UserDefaults.standard.set(originalReadIDs, forKey: readKey)
+        }
+
+        let authoredA = makePullRequest(
+            id: 901,
+            number: 901,
+            category: .authored,
+            reviewThreads: [
+                makeReviewThread(id: threadIDs[0]),
+                makeReviewThread(id: "markall-authored-resolved", isResolved: true)
+            ]
+        )
+        let authoredB = makePullRequest(
+            id: 902,
+            number: 902,
+            category: .authored,
+            reviewThreads: [makeReviewThread(id: threadIDs[1])]
+        )
+        let reviewRequest = makePullRequest(
+            id: 903,
+            number: 903,
+            category: .reviewRequest,
+            reviewThreads: [makeReviewThread(id: threadIDs[2])]
+        )
+        PRCache.shared.save(
+            PRList(
+                lastUpdated: Date(),
+                pullRequests: [authoredA, authoredB, reviewRequest],
+                mentionedPullRequests: [],
+                mergedPullRequests: [],
+                isLoading: false,
+                error: nil
+            )
+        )
+
+        let manager = PRManager(
+            apiClient: GitHubAPIClient(token: ""),
+            notificationManager: NotificationManager(useSystemNotificationCenter: false),
+            oauthManager: GitHubOAuthManager(loadSavedAuth: false),
+            loadKeychainSecrets: false
+        )
+        manager.configuration = .default
+        manager.loadCachedData()
+        XCTAssertEqual(
+            manager.prList.authoredUnreadUnresolvedCount, 2,
+            "Both authored threads must start unread so the bulk action has work to do"
+        )
+
+        manager.markAllAuthoredReviewCommentsRead()
+
+        XCTAssertEqual(
+            manager.prList.authoredUnreadUnresolvedCount, 0,
+            "Marking all as read must clear every unread authored thread"
+        )
+        XCTAssertEqual(
+            manager.prList.totalUnresolvedCount, 3,
+            "Marking read must not resolve threads"
+        )
+        XCTAssertEqual(
+            manager.prList.pullRequests.first { $0.id == reviewRequest.id }?.unreadUnresolvedCount,
+            1,
+            "Review-request threads belong to the reviewer inbox and must stay unread"
+        )
+        XCTAssertTrue(
+            manager.readReviewThreadIDs.isSuperset(of: [threadIDs[0], threadIDs[1]]),
+            "Marking all as read must persist the authored thread identifiers"
+        )
+        XCTAssertFalse(
+            manager.readReviewThreadIDs.contains(threadIDs[2]),
+            "Marking all as read must not touch review-request thread identifiers"
+        )
+    }
+
+    @MainActor
+    func testStatusMenuMarkAllReadItemFollowsAuthoredUnreadCount() {
+        var markAllInvocations = 0
+        let controller = StatusBarController(
+            popover: NSPopover(),
+            onWillShow: {},
+            onWillClose: {},
+            onCheckForUpdates: {},
+            onMarkAllAsRead: { markAllInvocations += 1 }
+        )
+        // Layout: version, separator, Check for Updates, separator, Mark All…, separator, Quit.
+        let markAllIndex = 4
+
+        let unread = makePullRequest(
+            id: 950,
+            number: 950,
+            category: .authored,
+            reviewThreads: [makeReviewThread(id: "menu-markall-unread")]
+        )
+        controller.updateBadge(
+            prList: PRList(
+                lastUpdated: Date(),
+                pullRequests: [unread],
+                mentionedPullRequests: [],
+                mergedPullRequests: [],
+                isLoading: false,
+                error: nil
+            )
+        )
+        let enabledMenu = controller.makeContextMenu()
+        XCTAssertEqual(enabledMenu.items.count, 7, "The status menu keeps its existing items and separators")
+        XCTAssertTrue(
+            enabledMenu.items[markAllIndex].isEnabled,
+            "Authored unread threads must enable the bulk action in the status menu"
+        )
+        enabledMenu.performActionForItem(at: markAllIndex)
+        XCTAssertEqual(markAllInvocations, 1, "The status menu item must invoke the mark-all callback")
+
+        controller.updateBadge(prList: .empty)
+        XCTAssertFalse(
+            controller.makeContextMenu().items[markAllIndex].isEnabled,
+            "No authored unread threads must disable the bulk action"
+        )
+    }
+
     func testCIWatchPlannerWatchesVisibleInFlightPRsAndDedupes() {
         var pendingAuthored = makePullRequest(id: 31, number: 31, category: .authored)
         pendingAuthored.ciStatus = .pending
@@ -3540,8 +3703,9 @@ final class UpdateLogicTests: XCTestCase {
         XCTAssertEqual(PRSearchScope.suggestions(for: "CI:R").map(\.query), ["ci:running"])
         XCTAssertTrue(PRSearchScope.suggestions(for: "ci:failure").isEmpty)
 
-        XCTAssertEqual(PRSearchScope.suggestions(for: "pr:").map(\.query), ["pr:conflict"])
+        XCTAssertEqual(PRSearchScope.suggestions(for: "pr:").map(\.query), ["pr:conflict", "pr:unread"])
         XCTAssertEqual(PRSearchScope.suggestions(for: "pr:c").map(\.query), ["pr:conflict"])
+        XCTAssertEqual(PRSearchScope.suggestions(for: "pr:u").map(\.query), ["pr:unread"])
         XCTAssertTrue(PRSearchScope.suggestions(for: "pr:conflict").isEmpty)
 
         XCTAssertTrue(PRSearchScope.suggestions(for: "jira:").isEmpty)
@@ -5251,16 +5415,19 @@ final class ArchivedRepoFilterTests: XCTestCase {
     func testIndexFetchesAssignedPRsAndDeduplicatesReviewMatches() async throws {
         let authored = indexSearchJSON(isArchived: false)
         let assigned = indexSearchJSON(isArchived: false, databaseID: 43, author: "backport-bot")
+        let requested = indexSearchJSON(isArchived: false, databaseID: 44, author: "teammate")
+        let reviewed = indexSearchJSON(isArchived: false, databaseID: 45, author: "teammate")
         let empty = Data(#"{"data":{"search":{"nodes":[]}}}"#.utf8)
         MockGitHubGraphQLURLProtocol.reset { request in
             let query = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
             let response = try XCTUnwrap(HTTPURLResponse(
                 url: XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil
             ))
-            if query.contains("is:open -author:testuser assignee:testuser") ||
-                query.contains("review-requested:testuser") {
+            if query.contains("is:open -author:testuser assignee:testuser") {
                 return (response, assigned)
             }
+            if query.contains("review-requested:testuser") { return (response, requested) }
+            if query.contains("reviewed-by:testuser") { return (response, reviewed) }
             if query.contains("is:open author:testuser") {
                 return (response, authored)
             }
@@ -5273,9 +5440,34 @@ final class ArchivedRepoFilterTests: XCTestCase {
 
         let indexed = try await client.fetchIndex(username: "testuser")
 
-        XCTAssertEqual(indexed.map(\.databaseId), [42, 43])
-        XCTAssertEqual(indexed.map(\.category), [.authored, .assigned])
-        XCTAssertEqual(indexed.last?.author, "backport-bot")
+        XCTAssertEqual(indexed.map(\.databaseId), [42, 43, 44, 45])
+        XCTAssertEqual(indexed.map(\.category), [.authored, .assigned, .reviewRequest, .reviewRequest])
+        XCTAssertEqual(indexed.map(\.viewerReviewRequested), [nil, nil, true, false],
+                       "A submitted review history does not imply a current review request")
+    }
+
+    func testReviewPlaceholderKeepsReplyEvidenceOnItsOriginalReview() throws {
+        let nodes = try decodeIndexNodes(from: indexSearchJSON(isArchived: false, author: "teammate"))
+        let client = GitHubAPIClient(token: "fake")
+        let index = try XCTUnwrap(client.buildIndexedPRs(
+            authored: [], assigned: [], reviewRequested: [], reviewedBy: nodes, mergedInvolved: [], username: "testuser"
+        ).first)
+        var visible = index.placeholderPullRequest()
+        visible.myLastReviewAt = Date(timeIntervalSince1970: 1_000)
+        visible.myLastReviewState = .approved
+        visible.myLastReviewCommitOID = "previous-head"
+        visible.hasNewReviewReply = true
+
+        var cached = visible
+        cached.myLastReviewCommitOID = nil
+        cached.hasNewReviewReply = nil
+        let sameReview = index.placeholderPullRequest(using: cached, preserving: visible)
+        XCTAssertEqual(sameReview.hasNewReviewReply, true, "Existing reply evidence survives incomplete detail for the same review")
+
+        cached.myLastReviewAt = Date(timeIntervalSince1970: 2_000)
+        let newerReview = index.placeholderPullRequest(using: cached, preserving: visible)
+        XCTAssertNil(newerReview.hasNewReviewReply, "A new review clears evidence of earlier replies")
+        XCTAssertNil(newerReview.myLastReviewCommitOID, "A new review cannot inherit an earlier review's commit")
     }
 
     private func makePullRequest(isArchived: Bool) throws -> PullRequest {

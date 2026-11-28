@@ -160,9 +160,12 @@ final class UIUXFixtureHost {
                     self?.model.clearMenuTracking()
                     self?.removeSyntheticMouseUpMonitor()
                 },
-                onCheckForUpdates: { [weak self] in self?.model.record("checkForUpdates intent (fixture)") }
+                onCheckForUpdates: { [weak self] in self?.model.record("checkForUpdates intent (fixture)") },
+                onMarkAllAsRead: { [weak self] in self?.model.markAllAuthoredThreadsAsRead() }
             )
         }
+        model.onPRListChanged = { [weak self] prList in self?.statusBar?.updateBadge(prList: prList) }
+        statusBar?.updateBadge(prList: model.snapshot.prList)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 600),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
@@ -208,7 +211,7 @@ final class UIUXFixtureHost {
                 if phase == "search" { model.searchText = ["", "中文", "uiux", "project"][step % 4] }
                 if phase == "tabs" {
                     model.searchText = ""
-                    model.interaction.selectCategory(PRPanelCategory.allCases[step % PRPanelCategory.allCases.count])
+                    model.interaction.selectCategory(PRPanelCategory.tabs[step % PRPanelCategory.tabs.count])
                 }
                 if phase == "cache" { cache.saveInBackground(model.snapshot.prList) }
                 try? await Task.sleep(nanoseconds: 100_000_000)
@@ -778,6 +781,10 @@ private final class UIUXFixtureModel: ObservableObject {
 
     func clearMenuTracking() { menuDepth = 0; publish() }
     var onOpenActivity: (() -> Void)?
+
+    /// Mirrors AppDelegate's prList subscription so the fixture status menu tracks
+    /// the same authored-unread count the real app menu reads.
+    var onPRListChanged: ((PRList) -> Void)?
     var onOpenSettings: (() -> Void)?
     var onOpenDigest: (() -> Void)?
     var onCloseSettings: (() -> Void)?
@@ -1013,6 +1020,7 @@ private final class UIUXFixtureModel: ObservableObject {
         snapshot.presentationRevision &+= 1
         interaction.receive(snapshot: snapshot, reason: reason)
         publish()
+        onPRListChanged?(snapshot.prList)
     }
 
     /// Direct calls exercise the production coordinator/resolver, not AppKit input delivery.
@@ -1161,6 +1169,17 @@ private final class UIUXFixtureModel: ObservableObject {
             update(&self.snapshot.prList.mergedPullRequests)
             self.rebuildProjection(reason: .userIntent)
         }
+    }
+
+    func markAllAuthoredThreadsAsRead() {
+        for index in snapshot.prList.pullRequests.indices
+        where snapshot.prList.pullRequests[index].category == .authored {
+            for thread in snapshot.prList.pullRequests[index].reviewThreads.indices {
+                snapshot.prList.pullRequests[index].reviewThreads[thread].isRead = true
+            }
+        }
+        record("markAllRead in memory")
+        rebuildProjection(reason: .userIntent)
     }
 
     func subscribeToPullRequest(_ link: String) async throws {

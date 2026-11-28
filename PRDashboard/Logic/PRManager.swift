@@ -2233,6 +2233,27 @@ final class PRManager: PRManagerType, ObservableObject {
         updateReviewCommentReadState(for: pr, isRead: false)
     }
 
+    /// Marks every unresolved thread on the user's own PRs as read in one write.
+    /// Review-request PRs are excluded so a reviewer's inbox is not cleared.
+    func markAllAuthoredReviewCommentsRead() {
+        var threadIDs = Set<String>()
+        for pr in prList.pullRequests where pr.category == .authored {
+            threadIDs.formUnion(unresolvedReviewThreadIDs(for: pr))
+        }
+        guard !threadIDs.isEmpty else { return }
+
+        let updated = readReviewThreadIDs.union(threadIDs)
+        guard updated != readReviewThreadIDs else { return }
+
+        readReviewThreadIDs = updated
+        Self.saveReadReviewThreadIDs(updated)
+        refreshReadStateOverlay()
+
+        logger.info(
+            "Marked all authored review comments read: threads=\(threadIDs.count, privacy: .public)"
+        )
+    }
+
     private func updateReviewCommentReadState(for pr: PullRequest, isRead: Bool) {
         let threadIDs = unresolvedReviewThreadIDs(for: pr)
         guard !threadIDs.isEmpty else { return }

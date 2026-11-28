@@ -109,6 +109,16 @@
         }
       }
     },
+    "%lld unread review threads": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld 条未读评审评论线程"
+          }
+        }
+      }
+    },
     "%lld unresolved": {
       "localizations": {
         "zh-Hans": {
@@ -1678,6 +1688,16 @@
         }
       }
     },
+    "Mark All PR Comments as Read": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将全部 PR 评论标为已读"
+          }
+        }
+      }
+    },
     "Merged Today": {
       "localizations": {
         "zh-Hans": {
@@ -1764,6 +1784,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "无需额外配置，适用于大多数个人或公开账号。"
+          }
+        }
+      }
+    },
+    "No PRs need my review": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有待我处理的 Review"
+          }
+        }
+      }
+    },
+    "No unread PR comments": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有未读 PR 评论"
           }
         }
       }
@@ -2096,6 +2136,46 @@
         }
       }
     },
+    "PRs needing my review": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待我处理的 Review"
+          }
+        }
+      }
+    },
+    "PRs needing my review: %lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld 个待我处理的 Review"
+          }
+        }
+      }
+    },
+    "Show all my PRs": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示我的全部 PR"
+          }
+        }
+      }
+    },
+    "Show all review PRs": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示 Reviews 中的全部 PR"
+          }
+        }
+      }
+    },
     "Show draft PRs": {
       "localizations": {
         "zh-Hans": {
@@ -2132,6 +2212,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "显示分页名称"
+          }
+        }
+      }
+    },
+    "Show PRs needing my review": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只显示待我处理的 Review"
+          }
+        }
+      }
+    },
+    "Show PRs with unread comments": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只显示有未读评论的 PR"
           }
         }
       }
@@ -2395,6 +2495,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "未回复的直接 @ 提及：%1$lld"
+          }
+        }
+      }
+    },
+    "Unread PR comments": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未读 PR 评论"
           }
         }
       }
