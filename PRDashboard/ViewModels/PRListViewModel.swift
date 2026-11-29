@@ -60,11 +60,14 @@ enum PRSearchScope {
 
     private enum PRValue: String, CaseIterable {
         case conflict
+        case unread
 
         var suggestion: EnumValueSuggestion {
             switch self {
             case .conflict:
                 return EnumValueSuggestion(value: rawValue, systemImage: "exclamationmark.triangle")
+            case .unread:
+                return EnumValueSuggestion(value: rawValue, systemImage: "bubble.left.fill")
             }
         }
     }
@@ -161,6 +164,10 @@ enum PRSearchScope {
         ["conflict", "conflicts"].contains(term.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
     }
 
+    static func isUnreadFilter(_ term: String) -> Bool {
+        term.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "unread"
+    }
+
     struct ApprovalFilter {
         let operation: String
         let expected: Int
@@ -192,8 +199,8 @@ enum PRSearchScope {
         case .ci where ciFilter(parsed.term) == nil:
             return "Unknown CI filter"
         case .pr where parsed.term.isEmpty:
-            return "Use pr:conflict"
-        case .pr where !isConflictFilter(parsed.term):
+            return "Use pr:conflict or pr:unread"
+        case .pr where !isConflictFilter(parsed.term) && !isUnreadFilter(parsed.term):
             return "Unknown PR filter"
         case .approval where approvalFilter(parsed.term) == nil:
             return "Use approval:<number> or a comparison such as approval:>=2"

@@ -904,39 +904,6 @@ final class UpdateLogicTests: XCTestCase {
         XCTAssertEqual(summary.blockingFailureLikeCount, 0)
     }
 
-    func testReviewReplyLookupSkipsOwnRepliesAndFollowsNextPage() async throws {
-        MockGitHubGraphQLURLProtocol.reset { request in
-            let url = try XCTUnwrap(request.url)
-            XCTAssertEqual(url.path, "/repos/owner/repo/pulls/42/comments")
-            let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
-            let page = query.first(where: { $0.name == "page" })?.value
-            let hasNext = page == "1"
-            let body = hasNext ? """
-            [
-                {"user":{"login":"VIEWER"},"created_at":"2026-06-02T00:05:00Z","in_reply_to_id":1},
-                {"user":{"login":"contributor"},"created_at":"2026-06-02T00:04:00Z"}
-            ]
-            """ : """
-            [{"user":{"login":"contributor"},"created_at":"2026-06-02T00:03:00Z","in_reply_to_id":1}]
-            """
-            let nextPage = "<https://api.github.com/repos/owner/repo/pulls/42/comments?page=2>; rel=\"next\""
-            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
-                                                        headerFields: hasNext ? ["Link": nextPage] : nil))
-            return (response, Data(body.utf8))
-        }
-        defer { MockGitHubGraphQLURLProtocol.reset() }
-
-        let client = GitHubAPIClient(token: "fake", session: makeMockGitHubGraphQLSession())
-        let pr = makePullRequest(id: 42, number: 42, category: .reviewRequest)
-        let reviewDate = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-06-02T00:00:00Z"))
-        let hasReply = try await client.hasReviewReply(after: reviewDate, on: pr, viewer: "viewer")
-        XCTAssertTrue(hasReply, "A reply by another user on the second page should qualify")
-
-        let afterReply = reviewDate.addingTimeInterval(240)
-        let hasLaterReply = try await client.hasReviewReply(after: afterReply, on: pr, viewer: "viewer")
-        XCTAssertFalse(hasLaterReply, "Own replies, thread roots, and comments at or before the review should not qualify")
-    }
-
     func testRerunFailedWorkflowsThrowsWhenEveryRerunFails() async throws {
         let runs = #"{"total_count":1,"workflow_runs":[{"id":7,"conclusion":"failure"}]}"#
         func install(rerunStatus: Int) -> URLSession {
@@ -5446,7 +5413,7 @@ final class ArchivedRepoFilterTests: XCTestCase {
                        "A submitted review history does not imply a current review request")
     }
 
-    func testReviewPlaceholderKeepsReplyEvidenceOnItsOriginalReview() throws {
+    func testReviewPlaceholderDoesNotReuseCommitFromEarlierReview() throws {
         let nodes = try decodeIndexNodes(from: indexSearchJSON(isArchived: false, author: "teammate"))
         let client = GitHubAPIClient(token: "fake")
         let index = try XCTUnwrap(client.buildIndexedPRs(
@@ -5456,17 +5423,10 @@ final class ArchivedRepoFilterTests: XCTestCase {
         visible.myLastReviewAt = Date(timeIntervalSince1970: 1_000)
         visible.myLastReviewState = .approved
         visible.myLastReviewCommitOID = "previous-head"
-        visible.hasNewReviewReply = true
-
         var cached = visible
         cached.myLastReviewCommitOID = nil
-        cached.hasNewReviewReply = nil
-        let sameReview = index.placeholderPullRequest(using: cached, preserving: visible)
-        XCTAssertEqual(sameReview.hasNewReviewReply, true, "Existing reply evidence survives incomplete detail for the same review")
-
         cached.myLastReviewAt = Date(timeIntervalSince1970: 2_000)
         let newerReview = index.placeholderPullRequest(using: cached, preserving: visible)
-        XCTAssertNil(newerReview.hasNewReviewReply, "A new review clears evidence of earlier replies")
         XCTAssertNil(newerReview.myLastReviewCommitOID, "A new review cannot inherit an earlier review's commit")
     }
 

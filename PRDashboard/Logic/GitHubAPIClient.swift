@@ -84,6 +84,7 @@ struct IndexedPR {
     let githubLabelsEndCursor: String?
     let githubMilestone: GitHubMilestone?
     let snapshot: IndexSnapshot
+    var viewerReviewRequested: Bool? = nil
 
     var reference: PullRequestReference {
         PullRequestReference(owner: repositoryOwner, repo: repositoryName, number: number)
@@ -103,6 +104,8 @@ struct IndexedPR {
             existing?.changesRequestedAuthors,
             visible?.changesRequestedAuthors
         )
+        let reviewedAt = existing?.myLastReviewAt ?? visible?.myLastReviewAt
+        let visibleReview = visible?.myLastReviewAt == reviewedAt ? visible : nil
         let approvalCount = max(existing?.approvalCount ?? 0, visible?.approvalCount ?? 0)
         let changesRequestedCount = Self.retainedOptionalCount(
             existing?.changesRequestedCount,
@@ -156,7 +159,8 @@ struct IndexedPR {
             checkPendingCount: checkPendingCount,
             githubCIState: existing?.githubCIState ?? visible?.githubCIState,
             myLastReviewState: existing?.myLastReviewState ?? visible?.myLastReviewState,
-            myLastReviewAt: existing?.myLastReviewAt ?? visible?.myLastReviewAt,
+            myLastReviewAt: reviewedAt,
+            myLastReviewCommitOID: existing?.myLastReviewCommitOID ?? visibleReview?.myLastReviewCommitOID,
             reviewRequestedAt: existing?.reviewRequestedAt ?? visible?.reviewRequestedAt,
             myThreadsAllResolved: (existing?.myThreadsAllResolved ?? false) || (visible?.myThreadsAllResolved ?? false),
             approvalCount: approvalCount,
@@ -729,7 +733,8 @@ final class GitHubAPIClient: ObservableObject {
             var seenMerged = Set<Int>()
             let cutoff = Date().addingTimeInterval(-24 * 60 * 60)
             for ip in indexed {
-                guard let pr = byID[ip.databaseId] else { continue }
+                guard var pr = byID[ip.databaseId] else { continue }
+                pr.viewerReviewRequested = ip.viewerReviewRequested
                 if ip.isMerged {
                     if let mergedAt = pr.mergedAt, mergedAt >= cutoff, seenMerged.insert(pr.id).inserted {
                         merged.append(pr)
@@ -2094,6 +2099,8 @@ final class GitHubAPIClient: ObservableObject {
             githubCIState: old.githubCIState,
             myLastReviewState: old.myLastReviewState,
             myLastReviewAt: old.myLastReviewAt,
+            myLastReviewCommitOID: old.myLastReviewCommitOID,
+            viewerReviewRequested: old.viewerReviewRequested,
             reviewRequestedAt: old.reviewRequestedAt,
             myThreadsAllResolved: old.myThreadsAllResolved,
             approvalCount: old.approvalCount,
@@ -2689,29 +2696,9 @@ final class GitHubAPIClient: ObservableObject {
             throw APIError.invalidResponse
         }
 
-        var request = URLRequest(url: url)
-        let requestToken = currentToken()
-        request.setValue("Bearer \(requestToken)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
-
-        let (data, response): (Data, URLResponse)
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch {
-            throw APIError.network(error)
-        }
-
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw APIError.invalidResponse
-        }
-        updateRESTRateLimitInfo(from: httpResponse)
-        guard httpResponse.statusCode == 200 else {
-            if Self.isAuthenticationFailure(statusCode: httpResponse.statusCode, data: data) {
-                reportUnauthorized(rejectedToken: requestToken)
-                throw APIError.unauthorized
-            }
-            throw APIError.unknown(String(localized: "Failed to fetch workflow runs: HTTP \(httpResponse.statusCode)"))
+        let (data, response) = try await fetchREST(url)
+        guard response.statusCode == 200 else {
+            throw APIError.unknown(String(localized: "Failed to fetch workflow runs: HTTP \(response.statusCode)"))
         }
 
         struct Response: Decodable {
@@ -2775,6 +2762,29 @@ final class GitHubAPIClient: ObservableObject {
         } catch {
             throw APIError.decoding(error)
         }
+    }
+
+    private func fetchREST(_ url: URL) async throws -> (Data, HTTPURLResponse) {
+        var request = URLRequest(url: url)
+        let requestToken = currentToken()
+        request.setValue("Bearer \(requestToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw APIError.network(error)
+        }
+
+        guard let httpResponse = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        updateRESTRateLimitInfo(from: httpResponse)
+        if Self.isAuthenticationFailure(statusCode: httpResponse.statusCode, data: data) {
+            reportUnauthorized(rejectedToken: requestToken)
+            throw APIError.unauthorized
+        }
+        return (data, httpResponse)
     }
 
     private static func compileRegex(_ pattern: String) -> NSRegularExpression {
@@ -3013,10 +3023,11 @@ final class GitHubAPIClient: ObservableObject {
         if includeReviewMetadata, let username {
             sections.append(
                 """
-                reviews(author: "\(username)", last: 1) {
+                reviews(author: "\(username)", states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED], last: 1) {
                     nodes {
                         state
                         submittedAt
+                        commit { oid }
                     }
                 }
                 reviewRequestEvents: timelineItems(last: 10, itemTypes: [REVIEW_REQUESTED_EVENT]) {
@@ -3736,6 +3747,7 @@ final class GitHubAPIClient: ObservableObject {
         func indexedFromNode(
             _ node: IndexSearchResponse.PRNode,
             category: PRCategory,
+            viewerReviewRequested: Bool? = nil,
             isMerged: Bool
         ) -> IndexedPR? {
             guard let databaseId = node.databaseId else { return nil }
@@ -3801,7 +3813,8 @@ final class GitHubAPIClient: ObservableObject {
                 githubLabels: node.labels?.nodes.map { GitHubLabel(name: $0.name, color: $0.color) },
                 githubLabelsEndCursor: node.labels?.pageInfo?.hasNextPage == true ? node.labels?.pageInfo?.endCursor : nil,
                 githubMilestone: node.milestone.map { GitHubMilestone(title: $0.title) },
-                snapshot: snapshot
+                snapshot: snapshot,
+                viewerReviewRequested: viewerReviewRequested
             )
         }
 
@@ -3816,12 +3829,12 @@ final class GitHubAPIClient: ObservableObject {
             }
         }
         for node in reviewRequested {
-            if let ip = indexedFromNode(node, category: .reviewRequest, isMerged: false) {
+            if let ip = indexedFromNode(node, category: .reviewRequest, viewerReviewRequested: true, isMerged: false) {
                 appendIfNew(ip)
             }
         }
         for node in reviewedBy {
-            if let ip = indexedFromNode(node, category: .reviewRequest, isMerged: false) {
+            if let ip = indexedFromNode(node, category: .reviewRequest, viewerReviewRequested: false, isMerged: false) {
                 appendIfNew(ip)
             }
         }
@@ -5230,6 +5243,7 @@ final class GitHubAPIClient: ObservableObject {
             githubCIState: rollupState.isEmpty ? nil : rollupState,
             myLastReviewState: myLastReviewState,
             myLastReviewAt: myLastReviewAt,
+            myLastReviewCommitOID: lastReview?.commit?.oid,
             reviewRequestedAt: reviewRequestedAt,
             myThreadsAllResolved: myThreadsAllResolved,
             approvalCount: approvalCount,
@@ -6581,6 +6595,11 @@ private struct CombinedGraphQLResponse: Decodable {
     struct ReviewNode: Decodable {
         let state: String
         let submittedAt: Date?
+        let commit: ReviewedCommit?
+
+        struct ReviewedCommit: Decodable {
+            let oid: String
+        }
     }
 
     struct ReviewRequestEventsContainer: Decodable {

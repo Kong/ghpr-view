@@ -26,8 +26,26 @@ enum PRSectionHeaderStyle: Equatable {
     case hidden
 }
 
-enum PRPanelCategory: String, CaseIterable, Identifiable {
-    case all, myPRs, reviews, mentions
+enum PRPanelCategory: String, Identifiable {
+    case all, myPRs, myUnread, reviews, reviewAttention, mentions
+
+    static let tabs: [Self] = [.all, .myPRs, .reviews, .mentions]
+
+    var tab: Self {
+        switch self {
+        case .myUnread: return .myPRs
+        case .reviewAttention: return .reviews
+        default: return self
+        }
+    }
+
+    var badge: Self? {
+        switch self {
+        case .myPRs: return .myUnread
+        case .reviews: return .reviewAttention
+        default: return nil
+        }
+    }
 
     var id: String { rawValue }
 
@@ -35,7 +53,9 @@ enum PRPanelCategory: String, CaseIterable, Identifiable {
         switch self {
         case .all: return "All"
         case .myPRs: return "My PRs"
+        case .myUnread: return "Unread PR comments"
         case .reviews: return "Reviews"
+        case .reviewAttention: return "PRs needing my review"
         case .mentions: return "Inbox"
         }
     }
@@ -43,8 +63,8 @@ enum PRPanelCategory: String, CaseIterable, Identifiable {
     var sections: [PRSectionID] {
         switch self {
         case .all: return PRSectionID.allCases
-        case .myPRs: return [.authored]
-        case .reviews: return [.reviewRequests]
+        case .myPRs, .myUnread: return [.authored]
+        case .reviews, .reviewAttention: return [.reviewRequests]
         case .mentions: return [.mentioned, .directMentions]
         }
     }
@@ -54,7 +74,7 @@ enum PRPanelCategory: String, CaseIterable, Identifiable {
         switch self {
         case .all: return .collapsible
         case .mentions: return .fixed
-        case .myPRs, .reviews: return .hidden
+        case .myPRs, .myUnread, .reviews, .reviewAttention: return .hidden
         }
     }
 }
@@ -87,6 +107,8 @@ struct PRPanelProjection {
     let summaryCIFailing: Int
     let summaryCIRunning: Int
     let summaryWaitingForMyReview: Int
+    let authoredUnreadThreadCount: Int
+    let reviewAttentionCount: Int
     let sourcePRs: [PullRequest]
     let facetChips: [FacetChip]
     let facetOptions: [FacetFieldID: [FacetOption]]
@@ -94,13 +116,23 @@ struct PRPanelProjection {
     fileprivate let nextMergedExpiry: Date?
     private let rowsByID: [PRPanelRowID: PullRequest]
     private let rowIDsBySection: [PRSectionID: [PRPanelRowID]]
+    private let unreadAuthoredRowIDs: [PRPanelRowID]
+    private let reviewAttentionRowIDs: [PRPanelRowID]
 
     func displayedRowIDs(for section: PRSectionID) -> [PRPanelRowID] {
         rowIDsBySection[section] ?? []
     }
 
+    func displayedRowIDs(for section: PRSectionID, in category: PRPanelCategory) -> [PRPanelRowID] {
+        switch category {
+        case .myUnread: return section == .authored ? unreadAuthoredRowIDs : []
+        case .reviewAttention: return section == .reviewRequests ? reviewAttentionRowIDs : []
+        default: return displayedRowIDs(for: section)
+        }
+    }
+
     func displayedRowIDs(for category: PRPanelCategory) -> [PRPanelRowID] {
-        category.sections.flatMap { displayedRowIDs(for: $0) }
+        category.sections.flatMap { displayedRowIDs(for: $0, in: category) }
     }
 
     func pr(for id: PRPanelRowID) -> PullRequest? { rowsByID[id] }
@@ -192,9 +224,22 @@ struct PRPanelProjection {
         ]
         var rowsByID: [PRPanelRowID: PullRequest] = [:]
         var rowIDsBySection: [PRSectionID: [PRPanelRowID]] = [:]
+        var unreadAuthoredRowIDs: [PRPanelRowID] = []
+        let reviewAttentionIDs = Set(prList.pullRequests.lazy.filter(\.needsMyReviewAttention).map(\.id))
+        var reviewAttentionRowIDs: [PRPanelRowID] = []
         for (section, prs) in sectionRows {
-            rowIDsBySection[section] = prs.map { PRPanelRowID(section: section, prID: $0.id) }
-            for pr in prs { rowsByID[PRPanelRowID(section: section, prID: pr.id)] = pr }
+            rowIDsBySection[section] = prs.map { pr in
+                let id = PRPanelRowID(section: section, prID: pr.id)
+                rowsByID[id] = pr
+                if section == .authored, pr.category == .authored,
+                   pr.reviewThreads.contains(where: \.isUnreadUnresolved) {
+                    unreadAuthoredRowIDs.append(id)
+                }
+                if section == .reviewRequests, reviewAttentionIDs.contains(pr.id) {
+                    reviewAttentionRowIDs.append(id)
+                }
+                return id
+            }
         }
         return PRPanelProjection(
             filteredPRs: filtered, authoredPRs: authored,
@@ -209,9 +254,12 @@ struct PRPanelProjection {
             summaryCIFailing: filtered.filter { $0.ciStatus == .failure || $0.ciStatus == .unknown }.count,
             summaryCIRunning: filtered.filter { $0.ciIsRunning }.count,
             summaryWaitingForMyReview: reviews.filter { $0.myReviewStatus == .waiting }.count,
+            authoredUnreadThreadCount: prList.authoredUnreadUnresolvedCount,
+            reviewAttentionCount: reviewAttentionIDs.count,
             sourcePRs: source, facetChips: chips, facetOptions: options, searchLabelSuggestions: labelSuggestions,
             nextMergedExpiry: nextMergedExpiry,
-            rowsByID: rowsByID, rowIDsBySection: rowIDsBySection
+            rowsByID: rowsByID, rowIDsBySection: rowIDsBySection, unreadAuthoredRowIDs: unreadAuthoredRowIDs,
+            reviewAttentionRowIDs: reviewAttentionRowIDs
         )
     }
 }

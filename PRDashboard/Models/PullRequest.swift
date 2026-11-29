@@ -189,6 +189,8 @@ struct PullRequest: Identifiable, Codable, Equatable {
     var githubCIState: String?  // Raw state from GitHub: "SUCCESS", "FAILURE", "PENDING", etc.
     var myLastReviewState: ReviewState?
     var myLastReviewAt: Date?
+    var myLastReviewCommitOID: String? = nil
+    var viewerReviewRequested: Bool? = nil
     var reviewRequestedAt: Date?
     var myThreadsAllResolved: Bool
     var approvalCount: Int
@@ -258,6 +260,22 @@ struct PullRequest: Identifiable, Codable, Equatable {
     /// Stable identifier used for pinning (e.g. "owner/repo#123")
     var pinIdentifier: String {
         "\(repoFullName)#\(number)"
+    }
+
+    var needsMyReviewAttention: Bool {
+        guard category == .reviewRequest, state == .open, !isDraft,
+              myLastReviewState != .approved else { return false }
+        let waitingForReview = viewerReviewRequested ?? (myLastReviewAt == nil && myReviewStatus == .waiting)
+        if waitingForReview && !hasBaseConflicts { return true }
+        return myLastReviewState == .changesRequested && hasNewCommitSinceMyReview
+    }
+
+    var hasNewCommitSinceMyReview: Bool {
+        guard let reviewedAt = myLastReviewAt, myLastReviewState != .pending else { return false }
+        if let reviewedOID = myLastReviewCommitOID, let currentOID = headCommitOid {
+            return reviewedOID != currentOID
+        }
+        return lastCommitAt.map { $0 > reviewedAt } ?? false
     }
 
     /// Computed review status for review-requested PRs (returns nil for authored PRs)

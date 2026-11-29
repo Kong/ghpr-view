@@ -244,6 +244,62 @@ final class MacOSUIUXTests: XCTestCase {
         attachDemoFrame("05-all-restored", panel: panel)
     }
 
+    func testUnreadBadgeTogglesMyPRsAndUpdatesAfterMarkingRead() {
+        let app = launch()
+        defer { app.terminate() }
+        open(app)
+        let badge = element(app, "panel-category-myUnread")
+        let myPRs = element(app, "panel-category-myPRs")
+        let readPR = element(app, "pr-row-1001")
+        XCTAssertEqual(controlValue(badge), "2 unread review threads")
+        XCTAssertGreaterThanOrEqual(badge.frame.minX, myPRs.frame.maxX, "The badge needs its own hit region")
+        attachDemoFrame("badges-all", panel: element(app, "uiux-panel"))
+
+        badge.click()
+        XCTAssertTrue(element(app, "pr-row-1006").waitForExistence(timeout: 5))
+        XCTAssertTrue(readPR.waitForNonExistence(timeout: 3))
+        attachDemoFrame("unread-badge-selected", panel: element(app, "uiux-panel"))
+
+        badge.click()
+        XCTAssertTrue(readPR.waitForExistence(timeout: 5), "Clicking the badge again should restore My PRs")
+        XCTAssertEqual(controlValue(myPRs), "Selected")
+        attachDemoFrame("badges-my-prs", panel: element(app, "uiux-panel"))
+
+        badge.click()
+        for id in [1006, 1011] {
+            let row = element(app, "pr-row-\(id)")
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            row.rightClick()
+            app.menuItems["Mark as Read"].click()
+            XCTAssertTrue(row.waitForNonExistence(timeout: 5))
+        }
+        XCTAssertEqual(controlValue(badge), "0 unread review threads")
+        XCTAssertTrue(app.staticTexts["No unread PR comments"].exists)
+        myPRs.click()
+        XCTAssertTrue(readPR.waitForExistence(timeout: 5))
+    }
+
+    func testReviewAttentionBadgeTogglesReviewsByMouse() {
+        let app = launch()
+        defer { app.terminate() }
+        open(app)
+        let badge = element(app, "panel-category-reviewAttention")
+        let reviews = element(app, "panel-category-reviews")
+        XCTAssertEqual(controlValue(badge), "PRs needing my review: 2")
+        XCTAssertGreaterThanOrEqual(badge.frame.minX, reviews.frame.maxX, "The Reviews badge needs its own hit region")
+
+        badge.click()
+        XCTAssertTrue(element(app, "pr-row-1002").waitForExistence(timeout: 5), "The pending request should appear")
+        XCTAssertTrue(element(app, "pr-row-1012").exists, "The changed PR should appear")
+        XCTAssertTrue(element(app, "pr-row-1007").waitForNonExistence(timeout: 3), "An already reviewed PR should be hidden")
+        attachDemoFrame("review-attention-selected", panel: element(app, "uiux-panel"))
+
+        badge.click()
+        XCTAssertEqual(controlValue(reviews), "Selected")
+        attachDemoFrame("badges-reviews", panel: element(app, "uiux-panel"))
+        XCTAssertTrue(element(app, "pr-row-1007").waitForExistence(timeout: 5), "The full Reviews list should return")
+    }
+
     func testSectionCollapseCommitsOnOneClickAndStaysScopedToAll() {
         let app = launch(count: 20)
         defer { app.terminate() }

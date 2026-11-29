@@ -278,7 +278,7 @@ final class PanelInteractionCoordinator: ObservableObject {
         let previous = visibleRows(in: displayedStructure)
         let expanded = pendingExpandedSections ?? expandedSections
         let nextRows = visibleSections(in: selectedCategory, storedExpansion: expanded)
-            .flatMap { next.displayedRowIDs(for: $0) }
+            .flatMap { next.displayedRowIDs(for: $0, in: selectedCategory) }
         for (id, target) in removedRowFallbacks {
             if case let .row(targetID) = target, !nextRows.contains(targetID) {
                 removedRowFallbacks[id] = fallback(for: targetID, previous: previous, available: nextRows)
@@ -556,7 +556,7 @@ final class PanelInteractionCoordinator: ObservableObject {
             scrollAnchor = nil
         }
         let sections = category.sections
-        let targetSection = sections.first { displayedStructure?.displayedRowIDs(for: $0).isEmpty == false }
+        let targetSection = sections.first { displayedStructure?.displayedRowIDs(for: $0, in: category).isEmpty == false }
             ?? sections.first
         if let targetSection {
             scrollAnchor = .section(targetSection)
@@ -693,7 +693,7 @@ final class PanelInteractionCoordinator: ObservableObject {
     private func visibleRows(in projection: PRPanelProjection?) -> [PRPanelRowID] {
         guard let projection else { return [] }
         return visibleSections(in: selectedCategory, storedExpansion: expandedSections)
-            .flatMap { projection.displayedRowIDs(for: $0) }
+            .flatMap { projection.displayedRowIDs(for: $0, in: selectedCategory) }
     }
 
     private func fallback(for id: PRPanelRowID, previous: [PRPanelRowID], available: [PRPanelRowID]) -> PanelFocusTarget {

@@ -220,7 +220,13 @@ enum FacetPredicate {
     }
 
     private static func matchesPRState(_ pr: PullRequest, term: String) -> Bool {
-        PRSearchScope.isConflictFilter(term) && pr.hasBaseConflicts
+        if PRSearchScope.isConflictFilter(term) { return pr.hasBaseConflicts }
+        // Mirrors the menu bar badge: only authored PRs have a mark-as-read action,
+        // so counting other roles would list threads the user can never clear.
+        if PRSearchScope.isUnreadFilter(term) {
+            return pr.category == .authored && pr.unreadUnresolvedCount > 0
+        }
+        return false
     }
 
     private static func matchesApprovalCount(_ pr: PullRequest, term: String) -> Bool {

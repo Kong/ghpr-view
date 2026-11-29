@@ -104,7 +104,9 @@ enum UIUXFixtures {
             checkPendingCount: status == .pending ? 2 : 0,
             githubCIState: status?.rawValue,
             myLastReviewState: role == 1 ? reviews[reviewIndex] : nil,
-            myLastReviewAt: now.addingTimeInterval(reviewIndex == 1 ? -30 : -86400),
+            myLastReviewAt: role == 1 && reviews[reviewIndex] != nil
+                ? now.addingTimeInterval(reviewIndex == 1 ? -30 : -86400) : nil,
+            viewerReviewRequested: role == 1 && reviews[reviewIndex] == nil,
             reviewRequestedAt: nil, myThreadsAllResolved: reviewIndex == 2,
             approvalCount: index % 4, changesRequestedCount: index % 4 == 1 ? 1 : 0,
             ciExtendedInfo: CIExtendedInfo(isRunning: status == .pending, workflows: [

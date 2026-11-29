@@ -1,6 +1,8 @@
 import AppKit
 import SwiftUI
 
+private let categoryBadgeWidth: CGFloat = 44
+
 struct PRPanelView: View {
     let snapshot: PRPanelSnapshot
     let actions: PRPanelActions
@@ -34,6 +36,7 @@ struct PRPanelView: View {
 
     private var layoutSnapshot: PRPanelSnapshot { interaction.displayedSnapshot ?? snapshot }
     private var layoutProjection: PRPanelProjection { interaction.displayedStructure ?? layoutSnapshot.projection }
+    private var selectedCategory: PRPanelCategory { interaction.selectedCategory }
 
     private var searchSuggestions: [PRSearchScope.Suggestion] {
         PRSearchScope.suggestions(for: interaction.displayedSearchText)
@@ -166,7 +169,7 @@ struct PRPanelView: View {
                 loadingView
             } else if !snapshot.prList.hasUsableData, let error = snapshot.prList.error {
                 errorView(error)
-            } else if !snapshot.prList.hasUsableData {
+            } else if !snapshot.prList.hasUsableData && selectedCategory == selectedCategory.tab {
                 emptyView
             } else {
                 prListView
@@ -324,56 +327,121 @@ struct PRPanelView: View {
 
     private var categoryButtons: some View {
         HStack(spacing: 2) {
-            ForEach(PRPanelCategory.allCases) { category in
-                let selected = interaction.selectedCategory == category
-                Button {
-                    interaction.selectCategory(category)
-                } label: {
-                    categoryLabel(category, selected: selected)
-                }
-                .buttonStyle(PanelCategoryButtonStyle(category: category, pressedCategory: $pressedCategory))
-                .onHover { hovering in
-                    if hovering {
-                        hoveredCategory = category
-                    } else if hoveredCategory == category {
-                        hoveredCategory = nil
+            ForEach(PRPanelCategory.tabs) { category in
+                HStack(spacing: 2) {
+                    categoryButton(category)
+                    if let badge = category.badge {
+                        categoryButton(badge)
+                            .frame(width: categoryBadgeWidth)
+                            .help(badgeHelp(badge))
                     }
                 }
-                .accessibilityLabel(category.title)
-                .accessibilityValue(selected ? "Selected" : "")
-                .accessibilityIdentifier("panel-category-\(category.rawValue)")
+                .frame(maxWidth: .infinity)
+                .background {
+                    if #available(macOS 26.0, *), !reduceTransparency {
+                        Color.clear
+                    } else if selectedCategory.tab == category {
+                        Capsule()
+                            .fill(Color(nsColor: .controlBackgroundColor))
+                            .overlay(Capsule().stroke(
+                                contrast == .increased ? Color.primary : Color.secondary.opacity(0.35),
+                                lineWidth: contrast == .increased ? 1 : 0.75
+                            ))
+                            .matchedGeometryEffect(id: "panel-category-selection", in: categoryNamespace)
+                    } else if hoveredCategory?.tab == category {
+                        Capsule().fill(Color.primary.opacity(0.06))
+                    }
+                }
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("panel-category-selector")
     }
 
+    private func categoryButton(_ category: PRPanelCategory) -> some View {
+        let selected = interaction.selectedCategory == category
+        return Button {
+            interaction.selectCategory(selected ? category.tab : category)
+        } label: {
+            categoryLabel(category, selected: selected)
+        }
+        .buttonStyle(PanelCategoryButtonStyle(category: category, pressedCategory: $pressedCategory))
+        .onHover { hovering in
+            if hovering {
+                hoveredCategory = category
+            } else if hoveredCategory == category {
+                hoveredCategory = nil
+            }
+        }
+        .accessibilityLabel(category.title)
+        .accessibilityValue(categoryValue(category, selected: selected))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("panel-category-\(category.rawValue)")
+    }
+
+    private func categoryValue(_ category: PRPanelCategory, selected: Bool) -> Text {
+        switch category {
+        case .myUnread: return Text("\(layoutProjection.authoredUnreadThreadCount) unread review threads")
+        case .reviewAttention: return Text("PRs needing my review: \(layoutProjection.reviewAttentionCount)")
+        default: return Text(selected ? "Selected" : "")
+        }
+    }
+
+    private func badgeHelp(_ badge: PRPanelCategory) -> Text {
+        let selected = selectedCategory == badge
+        if badge == .myUnread {
+            return selected ? Text("Show all my PRs") : Text("Show PRs with unread comments")
+        }
+        return selected ? Text("Show all review PRs") : Text("Show PRs needing my review")
+    }
+
     @ViewBuilder
     private func categoryLabel(_ category: PRPanelCategory, selected: Bool) -> some View {
-        let label = Text(category.title)
-            .font(.system(size: 11, weight: selected ? .semibold : .regular))
-            .foregroundStyle(selected ? HierarchicalShapeStyle.primary : .secondary)
-            .frame(maxWidth: .infinity, minHeight: 28)
-            .contentShape(Capsule())
+        let isBadge = category != category.tab
+        let label = Group {
+            if isBadge {
+                let isUnread = category == .myUnread
+                let count = isUnread ? layoutProjection.authoredUnreadThreadCount : layoutProjection.reviewAttentionCount
+                HStack(spacing: 4) {
+                    if selectedCategory.tab == category.tab {
+                        Image(systemName: isUnread ? "bubble.left.fill" : "checklist")
+                            .accessibilityHidden(true)
+                    }
+                    Text(count > 99 ? "99+" : count.formatted()).monospacedDigit()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 4)
+                .lineLimit(1)
+                .foregroundStyle(badgeColor(count: count, tint: isUnread ? .orange : .blue))
+            } else {
+                Text(category.title)
+                    .foregroundStyle(selected ? HierarchicalShapeStyle.primary : .secondary)
+            }
+        }
+        .font(.system(size: 11, weight: selected || isBadge ? .semibold : .regular))
+        .frame(maxWidth: .infinity, minHeight: 28)
+        .contentShape(Capsule())
         if #available(macOS 26.0, *), !reduceTransparency {
-            label
+            label.background {
+                if isBadge && selected {
+                    Capsule().fill(Color.primary.opacity(contrast == .increased ? 0.2 : 0.08)).padding(2)
+                }
+            }
         } else {
             label.background {
-                if selected {
+                if isBadge && (selected || hoveredCategory == category) {
                     Capsule()
-                        .fill(Color(nsColor: .controlBackgroundColor))
-                        .overlay(Capsule().stroke(
-                            contrast == .increased ? Color.primary : Color.secondary.opacity(0.35),
-                            lineWidth: contrast == .increased ? 1 : 0.75
-                        ))
-                        .matchedGeometryEffect(id: "panel-category-selection", in: categoryNamespace)
-                        .scaleEffect(pressedCategory == category ? 0.96 : 1)
-                } else if hoveredCategory == category {
-                    Capsule().fill(Color.primary.opacity(0.06))
+                        .fill(Color.primary.opacity(selected ? 0.12 : 0.06))
+                        .padding(2)
                         .scaleEffect(pressedCategory == category ? 0.96 : 1)
                 }
             }
         }
+    }
+
+    private func badgeColor(count: Int, tint: Color) -> Color {
+        guard count > 0 else { return .secondary }
+        return contrast == .increased ? .primary : tint
     }
 
     private var prListView: some View {
@@ -405,11 +473,11 @@ struct PRPanelView: View {
                         .panelGeometry(.summary)
                     }
                     if (interaction.selectedCategory != .mentions || self.snapshot.followedPRs.isEmpty),
-                       interaction.selectedCategory.sections.allSatisfy({ layoutProjection.displayedRowIDs(for: $0).isEmpty }) {
+                       interaction.selectedCategory.sections.allSatisfy({ displayedRowIDs(for: $0).isEmpty }) {
                         noMatchingPRs
                     }
                     ForEach(interaction.selectedCategory.sections, id: \.self) { section in
-                        sectionBlock(section, count: layoutProjection.displayedRowIDs(for: section).count,
+                        sectionBlock(section, count: displayedRowIDs(for: section).count,
                                      onboardingStep: onboardingStep(for: section))
                     }
                 }
@@ -472,8 +540,12 @@ struct PRPanelView: View {
 
     private var noMatchingPRs: some View {
         VStack(spacing: 8) {
-            Text("No matching PRs").font(.headline)
-            if interaction.selectedCategory != .all {
+            Text(noMatchingPRsTitle).font(.headline)
+            if selectedCategory == .myUnread {
+                Button("Show all my PRs") { interaction.selectCategory(.myPRs) }
+            } else if selectedCategory == .reviewAttention {
+                Button("Show all review PRs") { interaction.selectCategory(.reviews) }
+            } else if selectedCategory != .all {
                 Button("Show all categories") { interaction.selectCategory(.all) }
             }
             if !searchText.isEmpty { Button("Clear query") { updateQuery("") } }
@@ -481,6 +553,14 @@ struct PRPanelView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(20)
+    }
+
+    private var noMatchingPRsTitle: LocalizedStringKey {
+        switch selectedCategory {
+        case .myUnread where layoutProjection.authoredUnreadThreadCount == 0: return "No unread PR comments"
+        case .reviewAttention where layoutProjection.reviewAttentionCount == 0: return "No PRs need my review"
+        default: return "No matching PRs"
+        }
     }
 
     private func rowSlot(_ id: PRPanelRowID, pr: PullRequest) -> some View {
@@ -720,8 +800,12 @@ struct PRPanelView: View {
         }
     }
 
+    private func displayedRowIDs(for section: PRSectionID) -> [PRPanelRowID] {
+        layoutProjection.displayedRowIDs(for: section, in: interaction.selectedCategory)
+    }
+
     private func sectionRows(_ section: PRSectionID) -> some View {
-        ForEach(layoutProjection.displayedRowIDs(for: section), id: \.self) { id in
+        ForEach(displayedRowIDs(for: section), id: \.self) { id in
             if let pr = layoutProjection.pr(for: id) {
                 rowSlot(id, pr: pr)
                     .id(PanelFocusTarget.row(id))
@@ -1155,11 +1239,8 @@ private struct PanelCategoryGlassMaterial: NSViewRepresentable {
     func makeNSView(context: Context) -> PanelCategoryGlassView { PanelCategoryGlassView() }
 
     func updateNSView(_ view: PanelCategoryGlassView, context: Context) {
-        let categories = PRPanelCategory.allCases
         view.configure(
-            selected: categories.firstIndex(of: selected) ?? 0,
-            hovered: hovered.flatMap { categories.firstIndex(of: $0) },
-            pressed: pressed.flatMap { categories.firstIndex(of: $0) },
+            selected: selected, hovered: hovered, pressed: pressed,
             reduceMotion: reduceMotion, increasedContrast: increasedContrast
         )
     }
@@ -1171,9 +1252,9 @@ private final class PanelCategoryGlassView: NSView {
     private let surface = NSView()
     private let selection = NSGlassEffectView()
     private let hover = NSGlassEffectView()
-    private var selectedIndex = 0
-    private var hoveredIndex: Int?
-    private var pressedIndex: Int?
+    private var selectedCategory: PRPanelCategory = .all
+    private var hoveredCategory: PRPanelCategory?
+    private var pressedCategory: PRPanelCategory?
     private var reduceMotion = false
     private var increasedContrast = false
     private var measuredSize: NSSize = .zero
@@ -1211,13 +1292,14 @@ private final class PanelCategoryGlassView: NSView {
         updateContrast()
     }
 
-    func configure(selected: Int, hovered: Int?, pressed: Int?, reduceMotion: Bool, increasedContrast: Bool) {
-        let pressChanged = pressedIndex != pressed
-        let selectionChanged = selectedIndex != selected
-        let changed = selectionChanged || hoveredIndex != hovered || pressChanged || self.reduceMotion != reduceMotion
-        selectedIndex = selected
-        hoveredIndex = hovered
-        pressedIndex = pressed
+    func configure(selected: PRPanelCategory, hovered: PRPanelCategory?, pressed: PRPanelCategory?,
+                   reduceMotion: Bool, increasedContrast: Bool) {
+        let pressChanged = pressedCategory != pressed
+        let selectionChanged = selectedCategory != selected
+        let changed = selectionChanged || hoveredCategory != hovered || pressChanged || self.reduceMotion != reduceMotion
+        selectedCategory = selected
+        hoveredCategory = hovered
+        pressedCategory = pressed
         self.reduceMotion = reduceMotion
         if self.increasedContrast != increasedContrast {
             self.increasedContrast = increasedContrast
@@ -1238,22 +1320,30 @@ private final class PanelCategoryGlassView: NSView {
 
     private func position(animated: Bool, duration: TimeInterval = 0.24) {
         guard bounds.width > 0, bounds.height > 0 else { return }
-        let count = CGFloat(PRPanelCategory.allCases.count)
-        let width = max(0, (bounds.width - (count - 1) * 2) / count)
-        let hoverIndex = hoveredIndex ?? pressedIndex
-        let selectedInset: CGFloat = pressedIndex == selectedIndex ? 1.5 : (hoveredIndex == selectedIndex ? 0.5 : 0)
-        let hoverInset: CGFloat = pressedIndex != nil && pressedIndex == hoverIndex ? 1.5 : 0
-        let selectedFrame = NSRect(x: CGFloat(selectedIndex) * (width + 2), y: 0, width: width, height: bounds.height)
-            .insetBy(dx: selectedInset, dy: selectedInset)
-        let hoverFrame = NSRect(x: CGFloat(hoverIndex ?? selectedIndex) * (width + 2), y: 0, width: width, height: bounds.height)
-            .insetBy(dx: hoverInset, dy: hoverInset)
-        let hoverOpacity: CGFloat = hoverIndex != nil && hoverIndex != selectedIndex ? 1 : 0
+        let width = max(0, (bounds.width - CGFloat(PRPanelCategory.tabs.count - 1) * 2) / CGFloat(PRPanelCategory.tabs.count))
+        let hoveredBadge = hoveredCategory.flatMap { $0 != $0.tab && $0.tab == selectedCategory.tab ? $0 : nil }
+        let selectedBadge = selectedCategory != selectedCategory.tab ? selectedCategory : nil
+        let hoverCategory = hoveredBadge ?? selectedBadge ?? hoveredCategory ?? pressedCategory
+        let selectedInset: CGFloat = pressedCategory?.tab == selectedCategory.tab ? 1.5 : 0
+        let hoverInset: CGFloat = pressedCategory != nil && pressedCategory == hoverCategory ? 2.5 : 2
+        let selectedFrame = frame(for: selectedCategory.tab, tabWidth: width).insetBy(dx: selectedInset, dy: selectedInset)
+        let hoverFrame = frame(for: hoverCategory ?? selectedCategory.tab, tabWidth: width).insetBy(dx: hoverInset, dy: hoverInset)
+        let hoverOpacity: CGFloat = hoverCategory != nil && (hoverCategory != selectedCategory.tab) ? 1 : 0
         NSAnimationContext.runAnimationGroup { context in
             context.duration = animated ? duration : 0
             selection.animator().frame = selectedFrame
             hover.animator().frame = hoverFrame
             hover.animator().alphaValue = hoverOpacity
         }
+    }
+
+    private func frame(for category: PRPanelCategory, tabWidth: CGFloat) -> NSRect {
+        let index = PRPanelCategory.tabs.firstIndex(of: category.tab) ?? 0
+        let x = CGFloat(index) * (tabWidth + 2)
+        if category != category.tab {
+            return NSRect(x: x + tabWidth - categoryBadgeWidth, y: 0, width: categoryBadgeWidth, height: bounds.height)
+        }
+        return NSRect(x: x, y: 0, width: tabWidth, height: bounds.height)
     }
 }
 

@@ -61,7 +61,7 @@ final class PRPanelPresentationTests: XCTestCase {
         XCTAssertEqual(projection.displayedRowIDs(for: .myPRs).map(\.section), [.authored])
         XCTAssertEqual(projection.displayedRowIDs(for: .reviews).map(\.section), [.reviewRequests])
         XCTAssertEqual(projection.displayedRowIDs(for: .mentions).map(\.section), [.mentioned, .directMentions])
-        XCTAssertEqual(PRPanelCategory.allCases, [.all, .myPRs, .reviews, .mentions])
+        XCTAssertEqual(PRPanelCategory.tabs, [.all, .myPRs, .reviews, .mentions])
     }
 
     func testMyPRsIncludesPinnedAssignedPRs() {
@@ -73,6 +73,49 @@ final class PRPanelPresentationTests: XCTestCase {
         XCTAssertEqual(projection.displayedRowIDs(for: .myPRs).map(\.prID), [2, 1])
         XCTAssertEqual(projection.displayedRowIDs(for: .reviews).map(\.prID), [3])
         XCTAssertEqual(projection.pinnedAuthoredPRs.map(\.category), [.assigned])
+    }
+
+    func testReviewAttentionIncludesRequestsAndChangesSinceSubmittedReview() {
+        var requested = makePR(1, category: .reviewRequest)
+        requested.viewerReviewRequested = true
+        var draft = makePR(2, category: .reviewRequest)
+        draft.viewerReviewRequested = true
+        draft.isDraft = true
+        var conflict = makePR(3, category: .reviewRequest, hasBaseConflicts: true)
+        conflict.viewerReviewRequested = true
+
+        func reviewed(_ id: Int, conflict: Bool = false) -> PullRequest {
+            var pr = makePR(id, category: .reviewRequest, hasBaseConflicts: conflict)
+            pr.viewerReviewRequested = false
+            pr.myLastReviewState = .changesRequested
+            pr.myLastReviewAt = now
+            pr.myLastReviewCommitOID = pr.headCommitOid
+            return pr
+        }
+
+        var pushed = reviewed(4, conflict: true)
+        pushed.headCommitOid = "new-head"
+        pushed.lastCommitAt = now.addingTimeInterval(-3600)
+        var approved = reviewed(5)
+        approved.myLastReviewState = .approved
+        approved.headCommitOid = "new-head"
+        approved.viewerReviewRequested = true
+        var commented = reviewed(6)
+        commented.myLastReviewState = .commented
+        commented.headCommitOid = "new-head"
+        var unchanged = reviewed(7)
+        unchanged.lastCommitAt = now.addingTimeInterval(60)
+        var reviewedDraft = pushed
+        reviewedDraft.isDraft = true
+        XCTAssertFalse(reviewedDraft.needsMyReviewAttention, "Drafts stay out after a new commit")
+
+        let list = makeList([requested, draft, conflict, pushed, approved, commented, unchanged])
+        let projection = project(list, pins: [pushed.pinIdentifier])
+        XCTAssertEqual(projection.reviewAttentionCount, 2, "Only requests and changed heads after request-changes qualify")
+        XCTAssertEqual(projection.displayedRowIDs(for: .reviewAttention).map(\.prID).sorted(), [1, 4])
+        let filtered = project(list, query: "Example PR 4")
+        XCTAssertEqual(filtered.displayedRowIDs(for: .reviewAttention).map(\.prID), [4])
+        XCTAssertEqual(filtered.reviewAttentionCount, 2, "Search should narrow rows while the badge reports all actionable PRs")
     }
 
     func testUnknownQuotaDoesNotPretendToBeKnownOrBlockInitialHeadroom() {
@@ -98,12 +141,25 @@ final class PRPanelPresentationTests: XCTestCase {
         failing.githubMilestone = GitHubMilestone(title: "3.15")
         var unknown = makePR(3)
         unknown.ciStatus = .unknown
-        let conflict = makePR(4, hasBaseConflicts: true)
-        let list = makeList([passing, failing, unknown, conflict])
+        unknown.reviewThreads = [
+            ReviewThread(id: "read-only", isResolved: false, isOutdated: false, path: nil, line: nil, comments: [], isRead: true),
+            ReviewThread(id: "resolved-unread-state", isResolved: true, isOutdated: false, path: nil, line: nil, comments: [])
+        ]
+        var conflict = makePR(4, hasBaseConflicts: true)
+        conflict.reviewThreads = [ReviewThread(id: "unread-thread", isResolved: false, isOutdated: false, path: nil, line: nil, comments: [])]
+        var requested = makePR(5, category: .reviewRequest)
+        requested.reviewThreads = [ReviewThread(id: "requested-unread", isResolved: false, isOutdated: false, path: nil, line: nil, comments: [])]
+        let list = makeList([passing, failing, unknown, conflict, requested])
 
         XCTAssertEqual(project(list, query: "jira:DEMO-42").filteredPRs.map(\.id), [1])
         XCTAssertEqual(project(list, query: "ci:failure").filteredPRs.map(\.id), [2, 3])
         XCTAssertEqual(project(list, query: "pr:conflict").filteredPRs.map(\.id), [4])
+        XCTAssertEqual(project(list, query: "pr:unread").filteredPRs.map(\.id), [4], "Only authored PRs can clear unread state, so review-request threads never match")
+        XCTAssertEqual(project(list).displayedRowIDs(for: .myUnread).map(\.prID), [4],
+                       "The unread badge should scope the list to authored PRs with unread unresolved threads")
+        let searched = project(list, query: "ci:failure")
+        XCTAssertTrue(searched.displayedRowIDs(for: .myUnread).isEmpty, "The unread badge should respect the active search")
+        XCTAssertEqual(searched.authoredUnreadThreadCount, 1, "The badge should still report the total unread thread count")
         XCTAssertEqual(project(list, query: "approval:>=2").filteredPRs.map(\.id), [1])
         for query in ["ci:purple", "pr:closed", "approval:>=x"] {
             XCTAssertTrue(project(list, query: query).filteredPRs.isEmpty)
@@ -296,10 +352,11 @@ final class PRPanelPresentationTests: XCTestCase {
         let invalid = [
             "ci:purple": "Unknown CI filter",
             "pr:closed": "Unknown PR filter",
-            "pr:": "Use pr:conflict",
+            "pr:": "Use pr:conflict or pr:unread",
             "approval:>=x": "Use approval:<number> or a comparison such as approval:>=2"
         ]
         var pr = makePR(1, hasBaseConflicts: true)
+        pr.reviewThreads = [ReviewThread(id: "unread-1", isResolved: false, isOutdated: false, path: nil, line: nil, comments: [])]
         pr.approvalCount = 2
         pr.jiraTicket = "ci:fail"
         let list = makeList([pr])
@@ -307,7 +364,7 @@ final class PRPanelPresentationTests: XCTestCase {
             XCTAssertEqual(PRSearchScope.validationMessage(for: query), message)
             XCTAssertTrue(project(list, query: query).filteredPRs.isEmpty)
         }
-        for query in ["ci:", "ci:value", "ci:green", "pr:conflicts", "approval:", "approval:>= 2", "approval:==2", "jira:ci:fail"] {
+        for query in ["ci:", "ci:value", "ci:green", "pr:conflicts", "pr:unread", "approval:", "approval:>= 2", "approval:==2", "jira:ci:fail"] {
             XCTAssertNil(PRSearchScope.validationMessage(for: query), query)
             XCTAssertEqual(project(list, query: query).filteredPRs.map(\.id), [1], query)
         }
@@ -316,7 +373,7 @@ final class PRPanelPresentationTests: XCTestCase {
         XCTAssertNil(PRSearchScope.validationMessage(for: "unknown:value"))
         XCTAssertEqual(PRSearchScope.parse("unknown:value").term, "unknown:value")
         XCTAssertEqual(PRSearchScope.suggestions(for: "ci:purple").map(\.query), ["ci:pass", "ci:failure", "ci:running"])
-        XCTAssertEqual(PRSearchScope.suggestions(for: "pr:closed").map(\.query), ["pr:conflict"])
+        XCTAssertEqual(PRSearchScope.suggestions(for: "pr:closed").map(\.query), ["pr:conflict", "pr:unread"])
         for (query, matches) in [("approval:<2", false), ("approval:<=2", true), ("approval:>2", false), ("approval:>=2", true), ("approval:=2", true)] {
             XCTAssertEqual(!project(list, query: query).filteredPRs.isEmpty, matches, query)
         }
