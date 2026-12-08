@@ -37,6 +37,48 @@ enum UIUXFixtures {
         return count
     }
 
+    /// Whether this launch asks for both badges in their widest state.
+    static func badgeOverflow(arguments: [String]) -> Bool {
+        arguments.contains("--uiux-badge-overflow")
+    }
+
+    /// Both badges in their widest state: 110 of my PRs each carry an unread thread, and 110 PRs
+    /// wait for my review, so a three-character count ("99+") is what renders.
+    static func badgeOverflowList() -> PRList {
+        var prs: [PullRequest] = []
+        var index = 0
+        while prs.count < 220 {
+            defer { index += 1 }
+            // The fixture marks some indices merged or conflicted, and those fields are immutable,
+            // so the list only takes indices that would stay open and conflict-free.
+            guard index % 5 != 4, index % 7 != 2 else { continue }
+            var pr = pullRequest(index: index, reordered: false, changedFacts: false)
+            if prs.count.isMultiple(of: 2) {
+                pr.category = .authored
+                pr.reviewThreads = [unreadThread(number: pr.number)]
+            } else {
+                pr.category = .reviewRequest
+                pr.reviewThreads = []
+                pr.isDraft = false
+                pr.myLastReviewState = nil
+                pr.viewerReviewRequested = true
+            }
+            prs.append(pr)
+        }
+        return PRList(lastUpdated: now, pullRequests: prs, mentionedPullRequests: [],
+                      directMentionPullRequests: [], mergedPullRequests: [],
+                      isLoading: false, error: nil)
+    }
+
+    private static func unreadThread(number: Int) -> ReviewThread {
+        ReviewThread(id: "fixture-unread-\(number)", isResolved: false, isOutdated: false,
+                     path: "Sources/示例.swift", line: 42,
+                     comments: [ReviewComment(id: "fixture-unread-comment-\(number)", author: "octocat",
+                                              body: "Please check this boundary. 请确认边界条件。",
+                                              createdAt: now.addingTimeInterval(-900))],
+                     isRead: false)
+    }
+
     static var configuration: Configuration {
         var value = Configuration.default
         value.showMyReviewStatus = true

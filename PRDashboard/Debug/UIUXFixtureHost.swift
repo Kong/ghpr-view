@@ -68,6 +68,7 @@ final class UIUXFixtureHost {
             // inherited otherwise.
             model.forceReduceMotion = !motionFlags.isEmpty
             let count = try UIUXFixtures.count(arguments: arguments)
+            model.badgeOverflow = UIUXFixtures.badgeOverflow(arguments: arguments)
             model.setCount(count)
             model.interaction.onPointerDown = { [weak self] id in
                 guard let self else { return }
@@ -763,6 +764,8 @@ private final class UIUXFixtureModel: ObservableObject {
     var snapshot: PRPanelSnapshot
     var searchText = "" { didSet { rebuildProjection(reason: .userIntent) } }
     var forceReduceMotion = false { didSet { publish() } }
+    /// Fixture launches can ask for the widest badge state, where both counts need three characters.
+    var badgeOverflow = false
     var parameterError: String? { didSet { publish() } }
     private(set) var log: [String] = []
     private(set) var count = 20
@@ -955,7 +958,7 @@ private final class UIUXFixtureModel: ObservableObject {
 
     func setCount(_ value: Int) {
         count = value
-        snapshot.prList = UIUXFixtures.prList(count: value)
+        snapshot.prList = badgeOverflow ? UIUXFixtures.badgeOverflowList() : UIUXFixtures.prList(count: value)
         snapshot.pinnedIdentifiers = Set(snapshot.prList.authoredPRs.prefix(1).map(\.pinIdentifier))
         scenario = .cached
         rebuildProjection(reason: .userIntent)
@@ -971,7 +974,7 @@ private final class UIUXFixtureModel: ObservableObject {
         snapshot.restRateLimitInfo = RateLimitInfo(limit: 5000, remaining: 4900, resetDate: UIUXFixtures.now.addingTimeInterval(2400))
         switch value {
         case .cached, .recover:
-            snapshot.prList = UIUXFixtures.prList(count: count)
+            snapshot.prList = badgeOverflow ? UIUXFixtures.badgeOverflowList() : UIUXFixtures.prList(count: count)
             snapshot.jiraConnectionState = .configured
         case .loading, .refresh:
             snapshot.prList.isLoading = true

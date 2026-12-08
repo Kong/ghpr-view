@@ -4,6 +4,14 @@ import XCTest
 final class PRPanelPresentationTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_700_000_000)
 
+    func testBadgeCountStopsAtThreeCharacters() {
+        // The badge is widest at three characters, so the cap lives here instead of in the view.
+        XCTAssertEqual(badgeCountText(0), "0")
+        XCTAssertEqual(badgeCountText(99), "99")
+        XCTAssertEqual(badgeCountText(100), "99+")
+        XCTAssertEqual(badgeCountText(1234), "99+")
+    }
+
     func testSharedFacetFilteringPreservesEveryFieldAndUnavailableSelection() {
         var backend = makePR(1)
         backend.githubLabels = [GitHubLabel(name: "Backend", color: "123456"), GitHubLabel(name: "backend", color: nil)]

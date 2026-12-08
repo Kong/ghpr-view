@@ -23,6 +23,12 @@ private let categoryBadgeWidePadding: CGFloat = 2
 /// pulling the title another size step down.
 private let categoryBadgeWideFontSize: CGFloat = 9
 
+/// A count of three characters is the widest the badge can get, so anything above 99 is capped
+/// there. Kept out of the view so the cap can be tested without a screenshot.
+func badgeCountText(_ count: Int) -> String {
+    count > 99 ? "99+" : count.formatted()
+}
+
 struct PRPanelView: View {
     let snapshot: PRPanelSnapshot
     let actions: PRPanelActions
@@ -408,6 +414,10 @@ struct PRPanelView: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
+                // The cell itself has no label, so tests need the real rectangle rather than a
+                // width recomputed from the selector frame and the gap constant.
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("panel-category-cell-\(category.rawValue)")
                 .background {
                     if #available(macOS 26.0, *), !reduceTransparency {
                         Color.clear
@@ -487,7 +497,7 @@ struct PRPanelView: View {
                             .imageScale(.small)
                             .accessibilityHidden(true)
                     }
-                    Text(count > 99 ? "99+" : count.formatted())
+                    Text(badgeCountText(count))
                         .monospacedDigit()
                 }
                 .padding(.horizontal, badgeMetrics(for: category).padding)
