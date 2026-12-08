@@ -404,7 +404,9 @@ final class MacOSUIUXTests: XCTestCase {
     }
 
     func testUnreadBadgeTogglesMyPRsAndUpdatesAfterMarkingRead() {
-        let app = launch()
+        // The pixel margin is asserted in a pinned appearance so a host in dark mode cannot change
+        // what the measurement means.
+        let app = launch(appearance: "light")
         defer { app.terminate() }
         open(app)
         let badge = element(app, "panel-category-myUnread")
@@ -442,7 +444,7 @@ final class MacOSUIUXTests: XCTestCase {
     }
 
     func testReviewAttentionBadgeTogglesReviewsByMouse() {
-        let app = launch()
+        let app = launch(appearance: "light")
         defer { app.terminate() }
         open(app)
         let badge = element(app, "panel-category-reviewAttention")
