@@ -36,6 +36,73 @@ final class MacOSUIUXTests: XCTestCase {
         windowItem.click()
     }
 
+    /// The margin the eye sees: dark pixels (title, glyph, count) versus the edge of the glass
+    /// cell. Read from a real screenshot because an accessibility frame includes the badge's own
+    /// padding, which is invisible.
+    private func inkMargins(_ app: XCUIApplication, tab: String,
+                            file: StaticString = #filePath, line: UInt = #line) -> (leading: CGFloat, trailing: CGFloat)? {
+        let ids = ["panel-category-all", "panel-category-myPRs", "panel-category-reviews", "panel-category-mentions"]
+        guard let index = ids.firstIndex(of: tab) else {
+            XCTFail("unknown category \(tab)", file: file, line: line)
+            return nil
+        }
+        let selector = element(app, "panel-category-selector").frame
+        let gap: CGFloat = 2
+        let cellWidth = (selector.width - gap * CGFloat(ids.count - 1)) / CGFloat(ids.count)
+        let cellMin = selector.minX + CGFloat(index) * (cellWidth + gap)
+
+        guard let shot = XCUIScreen.main.screenshot().image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let screenWidth = NSScreen.main?.frame.width, screenWidth > 0 else {
+            XCTFail("no screenshot", file: file, line: line)
+            return nil
+        }
+        let scale = CGFloat(shot.width) / screenWidth
+        let width = shot.width
+        let height = shot.height
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        pixels.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(data: buffer.baseAddress, width: width, height: height,
+                                          bitsPerComponent: 8, bytesPerRow: width * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return }
+            context.draw(shot, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
+        }
+        // Text and glyphs are either dark or saturated; the glass pill's own border is a light
+        // neutral grey, so it must not count as content.
+        func isContent(_ offset: Int) -> Bool {
+            let r = Int(pixels[offset]), g = Int(pixels[offset + 1]), b = Int(pixels[offset + 2])
+            let luminance = (299 * r + 587 * g + 114 * b) / 1000
+            let saturation = max(r, max(g, b)) - min(r, min(g, b))
+            return luminance < 150 || saturation > 50
+        }
+        let firstColumn = max(0, Int(cellMin * scale) + 2)
+        let lastColumn = min(width - 1, Int((cellMin + cellWidth) * scale) - 2)
+        let firstRow = max(0, Int(selector.midY * scale) - 10)
+        let lastRow = min(height - 1, Int(selector.midY * scale) + 10)
+        guard firstColumn < lastColumn, firstRow < lastRow else { return nil }
+        var minX = Int.max
+        var maxX = Int.min
+        for row in firstRow...lastRow {
+            for column in firstColumn...lastColumn where isContent((row * width + column) * 4) {
+                minX = min(minX, column)
+                maxX = max(maxX, column)
+            }
+        }
+        guard minX <= maxX else { return nil }
+        return (CGFloat(minX) / scale - cellMin, cellMin + cellWidth - CGFloat(maxX) / scale)
+    }
+
+    private func assertCellInkMargins(_ app: XCUIApplication, tab: String,
+                                      file: StaticString = #filePath, line: UInt = #line) {
+        guard let margins = inkMargins(app, tab: tab, file: file, line: line) else {
+            return XCTFail("no ink found in \(tab)", file: file, line: line)
+        }
+        XCTAssertGreaterThanOrEqual(margins.leading, 8, "leading margin of \(tab) is \(margins.leading)pt",
+                                    file: file, line: line)
+        XCTAssertGreaterThanOrEqual(margins.trailing, 8, "trailing margin of \(tab) is \(margins.trailing)pt",
+                                    file: file, line: line)
+    }
+
     private func open(_ app: XCUIApplication) {
         app.windows["UIUX Fixtures"].buttons["uiux-open-panel"].click()
         XCTAssertTrue(element(app, "panel-search").waitForExistence(timeout: 5))
@@ -259,6 +326,7 @@ final class MacOSUIUXTests: XCTestCase {
         XCTAssertTrue(element(app, "pr-row-1006").waitForExistence(timeout: 5))
         // The filter glyph joins the badge, so the whole cluster still has to stay inside the cell.
         XCTAssertLessThanOrEqual(badge.frame.maxX, element(app, "panel-category-selector").frame.maxX)
+        assertCellInkMargins(app, tab: "panel-category-myPRs")
         XCTAssertTrue(readPR.waitForNonExistence(timeout: 3))
         attachDemoFrame("unread-badge-selected", panel: element(app, "uiux-panel"))
 
@@ -293,6 +361,7 @@ final class MacOSUIUXTests: XCTestCase {
         badge.click()
         XCTAssertTrue(element(app, "pr-row-1002").waitForExistence(timeout: 5), "The pending request should appear")
         XCTAssertLessThanOrEqual(badge.frame.maxX, element(app, "panel-category-selector").frame.maxX)
+        assertCellInkMargins(app, tab: "panel-category-reviews")
         XCTAssertTrue(element(app, "pr-row-1012").exists, "The changed PR should appear")
         XCTAssertTrue(element(app, "pr-row-1007").waitForNonExistence(timeout: 3), "An already reviewed PR should be hidden")
         attachDemoFrame("review-attention-selected", panel: element(app, "uiux-panel"))

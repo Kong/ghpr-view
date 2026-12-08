@@ -19,6 +19,9 @@ private let categoryBadgePadding: CGFloat = 6
 private let categoryBadgeActivePadding: CGFloat = 4
 /// Tightest padding for a three-character count ("99+"), the widest the badge can get.
 private let categoryBadgeWidePadding: CGFloat = 2
+/// The count is secondary information, so a three-character count shrinks the digits instead of
+/// pulling the title another size step down.
+private let categoryBadgeWideFontSize: CGFloat = 9
 
 struct PRPanelView: View {
     let snapshot: PRPanelSnapshot
@@ -57,11 +60,13 @@ struct PRPanelView: View {
     @State private var badgeRects: [PRPanelCategory: CGRect] = [:]
 
     /// An active badge filter adds a glyph to the count, and a three-character count is wider
-    /// again, so the title steps down and the badge tightens to keep the cell margin even.
-    private func badgeMetrics(for badge: PRPanelCategory) -> (titleSize: CGFloat, padding: CGFloat) {
-        guard selectedCategory == badge else { return (11, categoryBadgePadding) }
+    /// again, so the title steps down and the badge tightens to keep the cell margin even. The
+    /// widest count shrinks the digits themselves rather than the title, which keeps the label at
+    /// its two sizes.
+    private func badgeMetrics(for badge: PRPanelCategory) -> (titleSize: CGFloat, padding: CGFloat, countSize: CGFloat) {
+        guard selectedCategory == badge else { return (11, categoryBadgePadding, 11) }
         let count = badge == .myUnread ? layoutProjection.authoredUnreadThreadCount : layoutProjection.reviewAttentionCount
-        return count > 99 ? (8.5, categoryBadgeWidePadding) : (10, categoryBadgeActivePadding)
+        return count > 99 ? (10, categoryBadgeWidePadding, categoryBadgeWideFontSize) : (10, categoryBadgeActivePadding, 11)
     }
 
     private var searchSuggestions: [PRSearchScope.Suggestion] {
@@ -475,7 +480,7 @@ struct PRPanelView: View {
                 .padding(.horizontal, badgeMetrics(for: category).padding)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: badgeMetrics(for: category).countSize, weight: .semibold))
                 .foregroundStyle(badgeColor(count: count, tint: isUnread ? .orange : .blue))
             } else {
                 Text(category.title)
