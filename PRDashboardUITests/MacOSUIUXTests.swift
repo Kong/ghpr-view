@@ -419,6 +419,16 @@ final class MacOSUIUXTests: XCTestCase {
             XCTAssertEqual(controlValue(reviews), "Selected",
                            "The blank space beside the capsule selects Reviews (trailing: \(trailing))")
         }
+
+        // The same has to hold for the segments without a badge, otherwise the fix would only
+        // cover the two segments the report happened to name.
+        for category in ["all", "reviews", "mentions", "myPRs"] {
+            for trailing in [false, true] {
+                clickCellBlank(app, category: category, trailing: trailing)
+                XCTAssertEqual(controlValue(element(app, "panel-category-\(category)")), "Selected",
+                               "The blank space in the \(category) segment selects it (trailing: \(trailing))")
+            }
+        }
     }
 
     func testUnreadBadgeTogglesMyPRsAndUpdatesAfterMarkingRead() {
