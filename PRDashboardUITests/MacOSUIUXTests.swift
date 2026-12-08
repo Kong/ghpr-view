@@ -103,6 +103,22 @@ final class MacOSUIUXTests: XCTestCase {
                                     file: file, line: line)
     }
 
+    /// Click the blank space beside a centred label cluster, inside the given segment.
+    private func clickCellBlank(_ app: XCUIApplication, cellIndex: Int, trailing: Bool,
+                                file: StaticString = #filePath, line: UInt = #line) {
+        let selector = element(app, "panel-category-selector")
+        let frame = selector.frame
+        let gap: CGFloat = 2
+        let count = 4
+        guard frame.width > 0 else {
+            return XCTFail("selector has no width", file: file, line: line)
+        }
+        let cellWidth = (frame.width - gap * CGFloat(count - 1)) / CGFloat(count)
+        let cellMin = frame.minX + CGFloat(cellIndex) * (cellWidth + gap)
+        let x = trailing ? cellMin + cellWidth - 3 : cellMin + 3
+        selector.coordinate(withNormalizedOffset: CGVector(dx: (x - frame.minX) / frame.width, dy: 0.5)).click()
+    }
+
     private func open(_ app: XCUIApplication) {
         app.windows["UIUX Fixtures"].buttons["uiux-open-panel"].click()
         XCTAssertTrue(element(app, "panel-search").waitForExistence(timeout: 5))
@@ -309,6 +325,34 @@ final class MacOSUIUXTests: XCTestCase {
         XCTAssertTrue(element(app, "pr-row-1001").waitForExistence(timeout: 5))
         XCTAssertTrue(element(app, "pr-row-1002").waitForExistence(timeout: 5))
         attachDemoFrame("05-all-restored", panel: panel)
+    }
+
+    func testCategoryBlankSpaceBesideTheCapsuleStillSelectsTheCategory() {
+        let app = launch()
+        defer { app.terminate() }
+        open(app)
+        let myPRs = element(app, "panel-category-myPRs")
+        let unread = element(app, "panel-category-myUnread")
+        let reviews = element(app, "panel-category-reviews")
+        let attention = element(app, "panel-category-reviewAttention")
+        let readPR = element(app, "pr-row-1001")
+
+        for trailing in [false, true] {
+            unread.click()
+            XCTAssertTrue(element(app, "pr-row-1006").waitForExistence(timeout: 5))
+            clickCellBlank(app, cellIndex: 1, trailing: trailing)
+            XCTAssertEqual(controlValue(myPRs), "Selected",
+                           "The blank space beside the capsule selects My PRs (trailing: \(trailing))")
+            XCTAssertTrue(readPR.waitForExistence(timeout: 5))
+        }
+
+        for trailing in [false, true] {
+            attention.click()
+            XCTAssertTrue(element(app, "pr-row-1012").waitForExistence(timeout: 5))
+            clickCellBlank(app, cellIndex: 2, trailing: trailing)
+            XCTAssertEqual(controlValue(reviews), "Selected",
+                           "The blank space beside the capsule selects Reviews (trailing: \(trailing))")
+        }
     }
 
     func testUnreadBadgeTogglesMyPRsAndUpdatesAfterMarkingRead() {

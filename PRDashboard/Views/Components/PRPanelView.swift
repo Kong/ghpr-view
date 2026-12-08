@@ -368,28 +368,41 @@ struct PRPanelView: View {
                 // tap target stays the whole segment.
                 Group {
                     if let badge = category.badge {
-                        HStack(spacing: 4) {
-                            categoryButton(category)
-                            categoryButton(badge)
-                                .fixedSize()
-                                .help(badgeHelp(badge))
-                                // The glass chip has to cover the badge exactly, and the badge
-                                // changes width when its filter glyph appears, so report the real
-                                // frame instead of assuming a fixed slice.
-                                .background {
-                                    GeometryReader { proxy in
-                                        Color.clear.preference(
-                                            key: CategoryBadgeRectKey.self,
-                                            value: [badge: proxy.frame(in: .named(categorySelectorSpace))]
-                                        )
+                        ZStack {
+                            // Centring the cluster leaves blank space at both ends of the
+                            // segment, and that space has to keep working: it selects the primary
+                            // category, which also clears an active badge filter.
+                            Button { interaction.selectCategory(category) } label: {
+                                Color.clear
+                                    .contentShape(Rectangle())
+                                    .frame(maxWidth: .infinity, minHeight: 28)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHidden(true)
+                            HStack(spacing: 4) {
+                                categoryButton(category)
+                                categoryButton(badge)
+                                    .fixedSize()
+                                    .help(badgeHelp(badge))
+                                    // The glass chip has to cover the badge exactly, and the
+                                    // badge changes width when its filter glyph appears, so
+                                    // report the real frame instead of assuming a fixed slice.
+                                    .background {
+                                        GeometryReader { proxy in
+                                            Color.clear.preference(
+                                                key: CategoryBadgeRectKey.self,
+                                                value: [badge: proxy.frame(in: .named(categorySelectorSpace))]
+                                            )
+                                        }
                                     }
-                                }
+                            }
+                            .fixedSize(horizontal: true, vertical: false)
+                            // The badge carries its own horizontal padding, so centring the
+                            // cluster leaves a visibly wider gap on the right than on the left.
+                            // Shift by half of that padding so the visible ink, not the padded
+                            // frame, is centred.
+                            .offset(x: (metrics?.padding ?? categoryBadgePadding) / 2)
                         }
-                        .fixedSize(horizontal: true, vertical: false)
-                        // The badge carries its own horizontal padding, so centring the cluster
-                        // leaves a visibly wider gap on the right than on the left. Shift by half
-                        // of that padding so the visible ink, not the padded frame, is centred.
-                        .offset(x: (metrics?.padding ?? categoryBadgePadding) / 2)
                     } else {
                         categoryButton(category)
                     }
