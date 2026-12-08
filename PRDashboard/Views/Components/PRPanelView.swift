@@ -1306,7 +1306,13 @@ private final class PanelCategoryGlassView: NSView {
             updateContrast()
         }
         // Ordinary snapshot updates must not snap an in-flight animation to its destination.
-        if changed { position(animated: !reduceMotion && window != nil, duration: pressChanged && !selectionChanged ? 0.10 : 0.24) }
+        if changed {
+            position(
+                animated: !reduceMotion && window != nil,
+                duration: pressChanged && !selectionChanged ? 0.10 : 0.24,
+                selectionChanged: selectionChanged
+            )
+        }
     }
 
     private func updateContrast() {
@@ -1318,7 +1324,7 @@ private final class PanelCategoryGlassView: NSView {
         }
     }
 
-    private func position(animated: Bool, duration: TimeInterval = 0.24) {
+    private func position(animated: Bool, duration: TimeInterval = 0.24, selectionChanged: Bool = false) {
         guard bounds.width > 0, bounds.height > 0 else { return }
         let width = max(0, (bounds.width - CGFloat(PRPanelCategory.tabs.count - 1) * 2) / CGFloat(PRPanelCategory.tabs.count))
         let hoveredBadge = hoveredCategory.flatMap { $0 != $0.tab && $0.tab == selectedCategory.tab ? $0 : nil }
@@ -1329,11 +1335,20 @@ private final class PanelCategoryGlassView: NSView {
         let selectedFrame = frame(for: selectedCategory.tab, tabWidth: width).insetBy(dx: selectedInset, dy: selectedInset)
         let hoverFrame = frame(for: hoverCategory ?? selectedCategory.tab, tabWidth: width).insetBy(dx: hoverInset, dy: hoverInset)
         let hoverOpacity: CGFloat = hoverCategory != nil && (hoverCategory != selectedCategory.tab) ? 1 : 0
+        // While the selection pill travels between tabs, the hover chip must not fade
+        // alongside it: two glass chips converging on the destination make the container
+        // blend/space them apart, which widens the pill past the fixed-width button so the
+        // button looks crooked. On a selection change, snap the hover chip to its final
+        // state instantly so it never converges with the moving pill; the selection pill
+        // itself keeps sliding on its own.
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = (animated && !selectionChanged) ? duration : 0
+            hover.animator().frame = hoverFrame
+            hover.animator().alphaValue = hoverOpacity
+        }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = animated ? duration : 0
             selection.animator().frame = selectedFrame
-            hover.animator().frame = hoverFrame
-            hover.animator().alphaValue = hoverOpacity
         }
     }
 
