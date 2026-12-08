@@ -18,7 +18,7 @@ private let categoryBadgePadding: CGFloat = 6
 /// cell has to keep an even margin around the wider cluster.
 private let categoryBadgeActivePadding: CGFloat = 4
 /// Tightest padding for a three-character count ("99+"), the widest the badge can get.
-private let categoryBadgeWidePadding: CGFloat = 3
+private let categoryBadgeWidePadding: CGFloat = 2
 
 struct PRPanelView: View {
     let snapshot: PRPanelSnapshot
@@ -61,7 +61,7 @@ struct PRPanelView: View {
     private func badgeMetrics(for badge: PRPanelCategory) -> (titleSize: CGFloat, padding: CGFloat) {
         guard selectedCategory == badge else { return (11, categoryBadgePadding) }
         let count = badge == .myUnread ? layoutProjection.authoredUnreadThreadCount : layoutProjection.reviewAttentionCount
-        return count > 99 ? (9, categoryBadgeWidePadding) : (10, categoryBadgeActivePadding)
+        return count > 99 ? (8.5, categoryBadgeWidePadding) : (10, categoryBadgeActivePadding)
     }
 
     private var searchSuggestions: [PRSearchScope.Suggestion] {
