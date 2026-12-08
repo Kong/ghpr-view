@@ -36,17 +36,25 @@ final class MacOSUIUXTests: XCTestCase {
         windowItem.click()
     }
 
-    /// The screenshot covers the desktop while the window lives on one screen, so the pixel scale
-    /// comes from that screen rather than from the main one; a second display with a different
-    /// scale would otherwise turn the measurement into a silent pass or a silent failure.
+    /// `XCUIScreen.main.screenshot()` covers the main screen only, so the window has to be on the
+    /// main screen. Being off it would not fail on its own: the cell coordinates and the pixels
+    /// would simply describe different screens, and the margin would be invented.
     private func screenshotScale(_ app: XCUIApplication, shotWidth: Int,
                                  file: StaticString = #filePath, line: UInt = #line) -> CGFloat? {
-        guard let primary = NSScreen.screens.first, primary.frame.width > 0 else { return nil }
+        guard let primary = NSScreen.screens.first, primary.frame.width > 0 else {
+            XCTFail("no screen to turn screenshot pixels into points", file: file, line: line)
+            return nil
+        }
         let window = app.windows.firstMatch.frame
         // XCUITest frames start at the top left; NSScreen measures from the bottom left.
         let probe = CGPoint(x: window.midX, y: primary.frame.maxY - window.midY)
-        let screen = NSScreen.screens.first { $0.frame.contains(probe) } ?? primary
-        guard screen.frame.width > 0 else { return nil }
+        let onPrimary = CGRect(origin: .zero, size: primary.frame.size)
+        guard onPrimary.contains(CGPoint(x: window.midX, y: window.midY)),
+              let screen = NSScreen.screens.first(where: { $0.frame.contains(probe) }) else {
+            XCTFail("the window is not on the main screen, so the screenshot does not cover it",
+                    file: file, line: line)
+            return nil
+        }
         return CGFloat(shotWidth) / screen.frame.width
     }
 
@@ -95,24 +103,26 @@ final class MacOSUIUXTests: XCTestCase {
             let r = Int(pixels[offset]), g = Int(pixels[offset + 1]), b = Int(pixels[offset + 2])
             return max(r, max(g, b)) - min(r, min(g, b))
         }
-        // The corners carry no label, so their colour is what an empty part of this cell looks
-        // like; the darkest one is used so a single bright pixel cannot mask the text.
-        let corners = [(firstColumn + 4, firstRow + 4), (lastColumn - 4, firstRow + 4),
-                       (firstColumn + 4, lastRow - 4), (lastColumn - 4, lastRow - 4)]
-        let backgrounds = corners.map { luminance(($0.1 * width + $0.0) * 4) }
-        guard let background = backgrounds.min() else {
-            XCTFail("cannot sample the \(category) background", file: file, line: line)
-            return nil
-        }
-        func isContent(_ offset: Int) -> Bool {
-            abs(luminance(offset) - background) > 45 || saturation(offset) > 90
-        }
+        // Each column brings its own background: the label sits on the panel in one place and on
+        // the badge's own fill in another, and the cell is a capsule whose ends round away from a
+        // fixed corner sample. The median of a column ignores the glyphs in it, so it is what that
+        // column's background is, whatever the appearance and whichever fill is under the label.
         var minX = Int.max
         var maxX = Int.min
-        for row in firstRow...lastRow {
-            for column in firstColumn...lastColumn where isContent((row * width + column) * 4) {
+        for column in firstColumn...lastColumn {
+            var luminances: [Int] = []
+            luminances.reserveCapacity(lastRow - firstRow + 1)
+            for row in firstRow...lastRow {
+                luminances.append(luminance((row * width + column) * 4))
+            }
+            luminances.sort()
+            let background = luminances[luminances.count / 2]
+            for row in firstRow...lastRow {
+                let offset = (row * width + column) * 4
+                guard abs(luminance(offset) - background) > 45 || saturation(offset) > 90 else { continue }
                 minX = min(minX, column)
                 maxX = max(maxX, column)
+                break
             }
         }
         guard minX <= maxX else {
