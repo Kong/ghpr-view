@@ -257,6 +257,8 @@ final class MacOSUIUXTests: XCTestCase {
 
         badge.click()
         XCTAssertTrue(element(app, "pr-row-1006").waitForExistence(timeout: 5))
+        // The filter glyph joins the badge, so the whole cluster still has to stay inside the cell.
+        XCTAssertLessThanOrEqual(badge.frame.maxX, element(app, "panel-category-selector").frame.maxX)
         XCTAssertTrue(readPR.waitForNonExistence(timeout: 3))
         attachDemoFrame("unread-badge-selected", panel: element(app, "uiux-panel"))
 
@@ -290,6 +292,7 @@ final class MacOSUIUXTests: XCTestCase {
 
         badge.click()
         XCTAssertTrue(element(app, "pr-row-1002").waitForExistence(timeout: 5), "The pending request should appear")
+        XCTAssertLessThanOrEqual(badge.frame.maxX, element(app, "panel-category-selector").frame.maxX)
         XCTAssertTrue(element(app, "pr-row-1012").exists, "The changed PR should appear")
         XCTAssertTrue(element(app, "pr-row-1007").waitForNonExistence(timeout: 3), "An already reviewed PR should be hidden")
         attachDemoFrame("review-attention-selected", panel: element(app, "uiux-panel"))
