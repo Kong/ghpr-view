@@ -395,6 +395,14 @@ final class MacOSUIUXTests: XCTestCase {
         let attention = element(app, "panel-category-reviewAttention")
         let readPR = element(app, "pr-row-1001")
 
+        // The full-cell click layer must not change the row, so the segments have to agree on their
+        // height and on the selector's. Asserted relatively, and the message carries the number: a
+        // test that pins one height would fight a later, legitimate change to it.
+        let heights = ["all", "myPRs", "reviews", "mentions"].map { element(app, "panel-category-cell-\($0)").frame.height }
+        XCTAssertEqual(Set(heights).count, 1, "segments disagree on height: \(heights)")
+        XCTAssertEqual(element(app, "panel-category-selector").frame.height, heights[0], accuracy: 0.5,
+                       "selector height \(element(app, "panel-category-selector").frame.height) does not match the segments")
+
         for trailing in [false, true] {
             unread.click()
             XCTAssertTrue(element(app, "pr-row-1006").waitForExistence(timeout: 5))
