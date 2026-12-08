@@ -17,6 +17,8 @@ private let categoryBadgePadding: CGFloat = 6
 /// Tighter padding while the badge's filter is active: the glyph joins the count, and the
 /// cell has to keep an even margin around the wider cluster.
 private let categoryBadgeActivePadding: CGFloat = 4
+/// Tightest padding for a three-character count ("99+"), the widest the badge can get.
+private let categoryBadgeWidePadding: CGFloat = 3
 
 struct PRPanelView: View {
     let snapshot: PRPanelSnapshot
@@ -53,6 +55,14 @@ struct PRPanelView: View {
     private var layoutProjection: PRPanelProjection { interaction.displayedStructure ?? layoutSnapshot.projection }
     private var selectedCategory: PRPanelCategory { interaction.selectedCategory }
     @State private var badgeRects: [PRPanelCategory: CGRect] = [:]
+
+    /// An active badge filter adds a glyph to the count, and a three-character count is wider
+    /// again, so the title steps down and the badge tightens to keep the cell margin even.
+    private func badgeMetrics(for badge: PRPanelCategory) -> (titleSize: CGFloat, padding: CGFloat) {
+        guard selectedCategory == badge else { return (11, categoryBadgePadding) }
+        let count = badge == .myUnread ? layoutProjection.authoredUnreadThreadCount : layoutProjection.reviewAttentionCount
+        return count > 99 ? (9, categoryBadgeWidePadding) : (10, categoryBadgeActivePadding)
+    }
 
     private var searchSuggestions: [PRSearchScope.Suggestion] {
         PRSearchScope.suggestions(for: interaction.displayedSearchText)
@@ -345,7 +355,7 @@ struct PRPanelView: View {
     private var categoryButtons: some View {
         HStack(spacing: 2) {
             ForEach(PRPanelCategory.tabs) { category in
-                let activeBadge = category.badge.flatMap { selectedCategory == $0 ? $0 : nil }
+                let metrics = category.badge.map { badgeMetrics(for: $0) }
                 // Center the whole "title + badge" cluster inside the cell with equal left/right
                 // margins. A fixed-width badge slice used to shove the title off-centre; hugging
                 // the group and centring it keeps both margins equal, and both buttons stay
@@ -374,7 +384,7 @@ struct PRPanelView: View {
                         // The badge carries its own horizontal padding, so centring the cluster
                         // leaves a visibly wider gap on the right than on the left. Shift by half
                         // of that padding so the visible ink, not the padded frame, is centred.
-                        .offset(x: (activeBadge == nil ? categoryBadgePadding : categoryBadgeActivePadding) / 2)
+                        .offset(x: (metrics?.padding ?? categoryBadgePadding) / 2)
                     } else {
                         categoryButton(category)
                     }
@@ -443,9 +453,9 @@ struct PRPanelView: View {
     @ViewBuilder
     private func categoryLabel(_ category: PRPanelCategory, selected: Bool) -> some View {
         let isBadge = category != category.tab
-        // While a badge filter is active its glyph joins the title, so the title drops one
-        // size step to keep the whole cluster inside the cell with an even margin.
-        let badgeFilterActive = category.badge.map { selectedCategory == $0 } ?? false
+        // While a badge filter is active its glyph joins the title, so the title steps down to
+        // keep the whole cluster inside the cell with an even margin.
+        let metrics = category.badge.map { badgeMetrics(for: $0) }
         let label = Group {
             if isBadge {
                 let isUnread = category == .myUnread
@@ -462,14 +472,14 @@ struct PRPanelView: View {
                     Text(count > 99 ? "99+" : count.formatted())
                         .monospacedDigit()
                 }
-                .padding(.horizontal, isActiveFilter ? categoryBadgeActivePadding : categoryBadgePadding)
+                .padding(.horizontal, badgeMetrics(for: category).padding)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(badgeColor(count: count, tint: isUnread ? .orange : .blue))
             } else {
                 Text(category.title)
-                    .font(.system(size: badgeFilterActive ? 10 : 11, weight: selected ? .semibold : .regular))
+                    .font(.system(size: metrics?.titleSize ?? 11, weight: selected ? .semibold : .regular))
                     .foregroundStyle(selected ? HierarchicalShapeStyle.primary : .secondary)
             }
         }
