@@ -424,7 +424,7 @@ struct PRPanelView: View {
                     } else if selectedCategory.tab == category {
                         Capsule()
                             .fill(Color(nsColor: .controlBackgroundColor))
-                            .overlay(Capsule().stroke(
+                            .overlay(Capsule().strokeBorder(
                                 contrast == .increased ? Color.primary : Color.secondary.opacity(0.35),
                                 lineWidth: contrast == .increased ? 1 : 0.75
                             ))

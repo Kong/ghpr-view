@@ -397,11 +397,14 @@ final class MacOSUIUXTests: XCTestCase {
 
         // The full-cell click layer must not change the row, so the segments have to agree on their
         // height and on the selector's. Asserted relatively, and the message carries the number: a
-        // test that pins one height would fight a later, legitimate change to it.
+        // test that pins one height would fight a later, legitimate change to it. This runs on the
+        // pre-macOS-26 selection capsule too, where a centred stroke used to paint 0.375pt outside
+        // the segment and made the selector measure 28.75 against 28.0 on CI.
         let heights = ["all", "myPRs", "reviews", "mentions"].map { element(app, "panel-category-cell-\($0)").frame.height }
         XCTAssertEqual(Set(heights).count, 1, "segments disagree on height: \(heights)")
-        XCTAssertEqual(element(app, "panel-category-selector").frame.height, heights[0], accuracy: 0.5,
-                       "selector height \(element(app, "panel-category-selector").frame.height) does not match the segments")
+        let selectorHeight = element(app, "panel-category-selector").frame.height
+        XCTAssertEqual(selectorHeight, heights[0], accuracy: 0.5,
+                       "selector height \(selectorHeight) does not match the \(heights[0])pt segments: something is painting outside the segment")
 
         for trailing in [false, true] {
             unread.click()
