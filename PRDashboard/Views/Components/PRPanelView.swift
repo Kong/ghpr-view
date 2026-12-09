@@ -1,7 +1,33 @@
 import AppKit
 import SwiftUI
 
-private let categoryBadgeWidth: CGFloat = 44
+/// Width used for a badge's glass chip until SwiftUI has reported the real badge frame.
+private let categoryBadgeFallbackWidth: CGFloat = 28
+private let categorySelectorSpace = "panel-category-selector-space"
+
+private struct CategoryBadgeRectKey: PreferenceKey {
+    static let defaultValue: [PRPanelCategory: CGRect] = [:]
+    static func reduce(value: inout [PRPanelCategory: CGRect], nextValue: () -> [PRPanelCategory: CGRect]) {
+        value.merge(nextValue()) { _, latest in latest }
+    }
+}
+/// Horizontal padding inside the count badge. It keeps the digit a comfortable hit target,
+/// so it is also the slack that has to be compensated when centring the title + badge cluster.
+private let categoryBadgePadding: CGFloat = 6
+/// Tighter padding while the badge's filter is active: the glyph joins the count, and the
+/// cell has to keep an even margin around the wider cluster.
+private let categoryBadgeActivePadding: CGFloat = 4
+/// Tightest padding for a three-character count ("99+"), the widest the badge can get.
+private let categoryBadgeWidePadding: CGFloat = 2
+/// The count is secondary information, so a three-character count shrinks the digits instead of
+/// pulling the title another size step down.
+private let categoryBadgeWideFontSize: CGFloat = 9
+
+/// A count of three characters is the widest the badge can get, so anything above 99 is capped
+/// there. Kept out of the view so the cap can be tested without a screenshot.
+func badgeCountText(_ count: Int) -> String {
+    count > 99 ? "99+" : count.formatted()
+}
 
 struct PRPanelView: View {
     let snapshot: PRPanelSnapshot
@@ -37,6 +63,17 @@ struct PRPanelView: View {
     private var layoutSnapshot: PRPanelSnapshot { interaction.displayedSnapshot ?? snapshot }
     private var layoutProjection: PRPanelProjection { interaction.displayedStructure ?? layoutSnapshot.projection }
     private var selectedCategory: PRPanelCategory { interaction.selectedCategory }
+    @State private var badgeRects: [PRPanelCategory: CGRect] = [:]
+
+    /// An active badge filter adds a glyph to the count, and a three-character count is wider
+    /// again, so the title steps down and the badge tightens to keep the cell margin even. The
+    /// widest count shrinks the digits themselves rather than the title, which keeps the label at
+    /// its two sizes.
+    private func badgeMetrics(for badge: PRPanelCategory) -> (titleSize: CGFloat, padding: CGFloat, countSize: CGFloat) {
+        guard selectedCategory == badge else { return (11, categoryBadgePadding, 11) }
+        let count = badge == .myUnread ? layoutProjection.authoredUnreadThreadCount : layoutProjection.reviewAttentionCount
+        return count > 99 ? (10, categoryBadgeWidePadding, categoryBadgeWideFontSize) : (10, categoryBadgeActivePadding, 11)
+    }
 
     private var searchSuggestions: [PRSearchScope.Suggestion] {
         PRSearchScope.suggestions(for: interaction.displayedSearchText)
@@ -313,7 +350,8 @@ struct PRPanelView: View {
             categoryButtons.background {
                 PanelCategoryGlassMaterial(
                     selected: interaction.selectedCategory, hovered: hoveredCategory, pressed: pressedCategory,
-                    reduceMotion: reduceMotion, increasedContrast: contrast == .increased
+                    reduceMotion: reduceMotion, increasedContrast: contrast == .increased,
+                    badgeRects: badgeRects
                 )
                 .allowsHitTesting(false)
             }
@@ -328,22 +366,65 @@ struct PRPanelView: View {
     private var categoryButtons: some View {
         HStack(spacing: 2) {
             ForEach(PRPanelCategory.tabs) { category in
-                HStack(spacing: 2) {
-                    categoryButton(category)
+                let metrics = category.badge.map { badgeMetrics(for: $0) }
+                // Center the whole "title + badge" cluster inside the cell with equal left/right
+                // margins. A fixed-width badge slice used to shove the title off-centre; hugging
+                // the group and centring it keeps both margins equal, and both buttons stay
+                // independently tappable. Cells without a badge let the title fill the cell so the
+                // tap target stays the whole segment.
+                Group {
                     if let badge = category.badge {
-                        categoryButton(badge)
-                            .frame(width: categoryBadgeWidth)
-                            .help(badgeHelp(badge))
+                        HStack(spacing: 4) {
+                            categoryButton(category)
+                            categoryButton(badge)
+                                .fixedSize()
+                                .help(badgeHelp(badge))
+                                // The glass chip has to cover the badge exactly, and the badge
+                                // changes width when its filter glyph appears, so report the real
+                                // frame instead of assuming a fixed slice.
+                                .background {
+                                    GeometryReader { proxy in
+                                        Color.clear.preference(
+                                            key: CategoryBadgeRectKey.self,
+                                            value: [badge: proxy.frame(in: .named(categorySelectorSpace))]
+                                        )
+                                    }
+                                }
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        // The badge carries its own horizontal padding, so centring the cluster
+                        // leaves a visibly wider gap on the right than on the left. Shift by half
+                        // of that padding so the visible ink, not the padded frame, is centred.
+                        .offset(x: (metrics?.padding ?? categoryBadgePadding) / 2)
+                    } else {
+                        categoryButton(category)
                     }
                 }
                 .frame(maxWidth: .infinity)
+                .background {
+                    if category.badge != nil {
+                        // Centring the cluster leaves blank space at both ends of the segment, and
+                        // that space has to keep working: it selects the primary category, which
+                        // also clears an active badge filter. A background fills whatever size the
+                        // content asks for instead of imposing one, so the row keeps its height.
+                        Button { interaction.selectCategory(category) } label: {
+                            Color.clear.contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHidden(true)
+                    }
+                }
+                // The cell itself has no label, so tests need the real rectangle rather than a
+                // width recomputed from the selector frame and the gap constant.
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("panel-category-cell-\(category.rawValue)")
                 .background {
                     if #available(macOS 26.0, *), !reduceTransparency {
                         Color.clear
                     } else if selectedCategory.tab == category {
                         Capsule()
                             .fill(Color(nsColor: .controlBackgroundColor))
-                            .overlay(Capsule().stroke(
+                            .overlay(Capsule().strokeBorder(
                                 contrast == .increased ? Color.primary : Color.secondary.opacity(0.35),
                                 lineWidth: contrast == .increased ? 1 : 0.75
                             ))
@@ -354,6 +435,8 @@ struct PRPanelView: View {
                 }
             }
         }
+        .coordinateSpace(name: categorySelectorSpace)
+        .onPreferenceChange(CategoryBadgeRectKey.self) { badgeRects = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("panel-category-selector")
     }
@@ -398,27 +481,36 @@ struct PRPanelView: View {
     @ViewBuilder
     private func categoryLabel(_ category: PRPanelCategory, selected: Bool) -> some View {
         let isBadge = category != category.tab
+        // While a badge filter is active its glyph joins the title, so the title steps down to
+        // keep the whole cluster inside the cell with an even margin.
+        let metrics = category.badge.map { badgeMetrics(for: $0) }
         let label = Group {
             if isBadge {
                 let isUnread = category == .myUnread
                 let count = isUnread ? layoutProjection.authoredUnreadThreadCount : layoutProjection.reviewAttentionCount
-                HStack(spacing: 4) {
-                    if selectedCategory.tab == category.tab {
+                // The little glyph marks the badge as the active filter, so it only appears
+                // once the badge itself has been clicked.
+                let isActiveFilter = selectedCategory == category
+                HStack(spacing: 2) {
+                    if isActiveFilter {
                         Image(systemName: isUnread ? "bubble.left.fill" : "checklist")
+                            .imageScale(.small)
                             .accessibilityHidden(true)
                     }
-                    Text(count > 99 ? "99+" : count.formatted()).monospacedDigit()
+                    Text(badgeCountText(count))
+                        .monospacedDigit()
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 4)
+                .padding(.horizontal, badgeMetrics(for: category).padding)
                 .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .font(.system(size: badgeMetrics(for: category).countSize, weight: .semibold))
                 .foregroundStyle(badgeColor(count: count, tint: isUnread ? .orange : .blue))
             } else {
                 Text(category.title)
+                    .font(.system(size: metrics?.titleSize ?? 11, weight: selected ? .semibold : .regular))
                     .foregroundStyle(selected ? HierarchicalShapeStyle.primary : .secondary)
             }
         }
-        .font(.system(size: 11, weight: selected || isBadge ? .semibold : .regular))
         .frame(maxWidth: .infinity, minHeight: 28)
         .contentShape(Capsule())
         if #available(macOS 26.0, *), !reduceTransparency {
@@ -1235,13 +1327,15 @@ private struct PanelCategoryGlassMaterial: NSViewRepresentable {
     let pressed: PRPanelCategory?
     let reduceMotion: Bool
     let increasedContrast: Bool
+    let badgeRects: [PRPanelCategory: CGRect]
 
     func makeNSView(context: Context) -> PanelCategoryGlassView { PanelCategoryGlassView() }
 
     func updateNSView(_ view: PanelCategoryGlassView, context: Context) {
         view.configure(
             selected: selected, hovered: hovered, pressed: pressed,
-            reduceMotion: reduceMotion, increasedContrast: increasedContrast
+            reduceMotion: reduceMotion, increasedContrast: increasedContrast,
+            badgeRects: badgeRects
         )
     }
 }
@@ -1258,6 +1352,9 @@ private final class PanelCategoryGlassView: NSView {
     private var reduceMotion = false
     private var increasedContrast = false
     private var measuredSize: NSSize = .zero
+    private var badgeRects: [PRPanelCategory: CGRect] = [:]
+    private var isStretching = false
+    private var selectionGeneration = 0
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1293,20 +1390,32 @@ private final class PanelCategoryGlassView: NSView {
     }
 
     func configure(selected: PRPanelCategory, hovered: PRPanelCategory?, pressed: PRPanelCategory?,
-                   reduceMotion: Bool, increasedContrast: Bool) {
+                   reduceMotion: Bool, increasedContrast: Bool,
+                   badgeRects: [PRPanelCategory: CGRect] = [:]) {
         let pressChanged = pressedCategory != pressed
-        let selectionChanged = selectedCategory != selected
-        let changed = selectionChanged || hoveredCategory != hovered || pressChanged || self.reduceMotion != reduceMotion
+        let previousSelection = selectedCategory
+        let selectionChanged = previousSelection != selected
+        var changed = selectionChanged || hoveredCategory != hovered || pressChanged || self.reduceMotion != reduceMotion
         selectedCategory = selected
         hoveredCategory = hovered
         pressedCategory = pressed
         self.reduceMotion = reduceMotion
+        if self.badgeRects != badgeRects {
+            self.badgeRects = badgeRects
+            changed = true
+        }
         if self.increasedContrast != increasedContrast {
             self.increasedContrast = increasedContrast
             updateContrast()
         }
         // Ordinary snapshot updates must not snap an in-flight animation to its destination.
-        if changed { position(animated: !reduceMotion && window != nil, duration: pressChanged && !selectionChanged ? 0.10 : 0.24) }
+        if changed {
+            position(
+                animated: !reduceMotion && window != nil,
+                duration: pressChanged && !selectionChanged ? 0.10 : 0.16,
+                from: selectionChanged ? previousSelection : nil
+            )
+        }
     }
 
     private func updateContrast() {
@@ -1318,7 +1427,7 @@ private final class PanelCategoryGlassView: NSView {
         }
     }
 
-    private func position(animated: Bool, duration: TimeInterval = 0.24) {
+    private func position(animated: Bool, duration: TimeInterval = 0.24, from previous: PRPanelCategory? = nil) {
         guard bounds.width > 0, bounds.height > 0 else { return }
         let width = max(0, (bounds.width - CGFloat(PRPanelCategory.tabs.count - 1) * 2) / CGFloat(PRPanelCategory.tabs.count))
         let hoveredBadge = hoveredCategory.flatMap { $0 != $0.tab && $0.tab == selectedCategory.tab ? $0 : nil }
@@ -1329,19 +1438,72 @@ private final class PanelCategoryGlassView: NSView {
         let selectedFrame = frame(for: selectedCategory.tab, tabWidth: width).insetBy(dx: selectedInset, dy: selectedInset)
         let hoverFrame = frame(for: hoverCategory ?? selectedCategory.tab, tabWidth: width).insetBy(dx: hoverInset, dy: hoverInset)
         let hoverOpacity: CGFloat = hoverCategory != nil && (hoverCategory != selectedCategory.tab) ? 1 : 0
+        let switching = previous.map { $0.tab != selectedCategory.tab } ?? false
+        // A non-switch update (hover/press/snapshot) that lands while a stretch is in flight
+        // must not cut it short or un-park the hover chip; let the running animation finish.
+        if isStretching && !switching { return }
+        // During a switch the selection pill stretches across two cells; a second glass shape
+        // nearby makes the container blend/space the chips apart and warp the pill. Park the
+        // hover chip at zero size so only the stretching pill exists.
+        NSAnimationContext.runAnimationGroup { context in
+            if switching && animated {
+                context.duration = 0
+                hover.animator().frame = .zero
+                hover.animator().alphaValue = 0
+            } else {
+                context.duration = animated ? duration : 0
+                hover.animator().frame = hoverFrame
+                hover.animator().alphaValue = hoverOpacity
+            }
+        }
+        if switching, animated, let previous {
+            startStretch(from: previous, to: selectedFrame, tabWidth: width, duration: duration)
+            return
+        }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = animated ? duration : 0
             selection.animator().frame = selectedFrame
-            hover.animator().frame = hoverFrame
-            hover.animator().alphaValue = hoverOpacity
         }
+    }
+
+    /// On a tab switch the single glass pill stretches to span the source and target cells,
+    /// then contracts onto the target — the Owner-approved "整体拉长跨两格" motion.
+    private func startStretch(from previousTab: PRPanelCategory, to targetFrame: NSRect, tabWidth: CGFloat, duration: TimeInterval) {
+        isStretching = true
+        selectionGeneration += 1
+        let generation = selectionGeneration
+        let fromFrame = frame(for: previousTab.tab, tabWidth: tabWidth)
+        let span = fromFrame.union(targetFrame)
+        let selectionView = selection
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = duration * 0.42
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            selectionView.animator().frame = span
+        }, completionHandler: { [weak self] in
+            guard let self, generation == self.selectionGeneration else { return }
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = duration * 0.58
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                selectionView.animator().frame = targetFrame
+            }, completionHandler: { [weak self] in
+                guard let self, generation == self.selectionGeneration else { return }
+                self.isStretching = false
+                // Reconcile the hover chip and the pill's resting frame with the state that
+                // may have changed while the stretch was running (e.g. the pointer moved).
+                self.position(animated: false)
+            })
+        })
     }
 
     private func frame(for category: PRPanelCategory, tabWidth: CGFloat) -> NSRect {
         let index = PRPanelCategory.tabs.firstIndex(of: category.tab) ?? 0
         let x = CGFloat(index) * (tabWidth + 2)
         if category != category.tab {
-            return NSRect(x: x + tabWidth - categoryBadgeWidth, y: 0, width: categoryBadgeWidth, height: bounds.height)
+            if let rect = badgeRects[category], rect.width > 0 {
+                return NSRect(x: rect.minX, y: 0, width: rect.width, height: bounds.height)
+            }
+            return NSRect(x: x + tabWidth - categoryBadgeFallbackWidth, y: 0,
+                          width: categoryBadgeFallbackWidth, height: bounds.height)
         }
         return NSRect(x: x, y: 0, width: tabWidth, height: bounds.height)
     }
