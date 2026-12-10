@@ -185,6 +185,31 @@ final class SavedViewUIStateStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testTheMenuBarListIDIsOnlyAViewTheReaderChose() {
+        let store = SavedViewUIStateStore(directory: directory)
+        let controller = SavedViewUIStateController(store: store)
+        controller.load()
+        controller.viewsDidChange([
+            SavedViewListItem(id: "alpha", order: 0, isPinned: false, isHidden: false),
+            SavedViewListItem(id: "beta", order: 1, isPinned: true, isHidden: false)
+        ])
+
+        // The fixed All list owns the menu-bar fallback, so "nothing chosen" is not a view list.
+        XCTAssertNil(controller.menuBarListViewID,
+                     "No choice must read as All, not as the first visible view")
+
+        controller.select("alpha", on: .menuBar)
+        XCTAssertEqual(controller.menuBarListViewID, "alpha",
+                       "A chosen view is the list the panel draws")
+
+        controller.viewsDidChange([
+            SavedViewListItem(id: "beta", order: 0, isPinned: true, isHidden: false)
+        ])
+        XCTAssertNil(controller.menuBarListViewID,
+                     "A view that no longer exists must not keep the view list on screen")
+    }
+
+    @MainActor
     func testChangingTheCatalogBumpsTheRevisionAndPrunesDeletedViews() {
         let store = SavedViewUIStateStore(directory: directory)
         let controller = SavedViewUIStateController(store: store)
