@@ -60,7 +60,7 @@ ghpr digest builtin-authored --template release
 
 `ghpr view` accepts filters and grouping. `ghpr milestone` shows collected progress and risks. `ghpr digest` renders Markdown on demand. `ghpr query` accepts a GitHub search expression. Availability depends on what the running app supports and has collected.
 
-The local `mcp-ghpr` server offers `list_views`, `query_view`, `get_milestone_status`, `get_pr_blockers`, `get_digest`, and `search_prs`. Use the IDs from `list_views` when querying a view. Query results may report incomplete sources or unavailable data. Treat those states separately from a collected empty result.
+The local `mcp-ghpr` server offers `list_views`, `query_view`, `get_milestone_status`, `get_pr_blockers`, `get_digest`, and `search_prs`. Use the IDs from `list_views` when querying a view. Query results may report incomplete sources or unavailable data. Treat those states separately from a collected empty result. Custom search and milestone membership is not yet populated by the live Saved Views provider, so these views can report unavailable rows and counts even when milestone counters are available.
 
 ## Install
 

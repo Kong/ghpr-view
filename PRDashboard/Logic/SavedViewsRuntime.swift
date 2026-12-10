@@ -172,7 +172,8 @@ final class SavedViewsRuntime {
                     rules: definition.blockerRules.resolved(), viewer: viewer,
                     now: now, calendar: calendar, includeDraftStaleness: definition.id == BuiltinViews.draftsID
                 )
-                derivedViewAnswered = true
+                // A complete list is not a complete judgement if any candidate could not be mapped.
+                derivedViewAnswered = poolIDs.allSatisfy { poolEvaluations[$0] != nil }
             }
             let identifiers: [String]
             if let rows {
