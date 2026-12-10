@@ -656,6 +656,39 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertEqual(model.editor?.name, "Unsaved", "the editor still holds what was typed")
     }
 
+    // MARK: - Editing a committed view
+
+    @MainActor
+    private func editingModel(with definitions: [SavedViewDefinition]) -> SettingsViewsModel {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("edit-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = SavedViewsStore(directory: directory)
+        try? store.applyViews(definitions, expectedRevision: 0)
+        let model = SettingsViewsModel(store: store)
+        model.reload()
+        return model
+    }
+
+    /// A committed view is only editable through the editor, so the row's edit action has to
+    /// reach a definition the page already holds: query included, and without touching the draft.
+    @MainActor
+    func testEditingACommittedViewReopensItsDefinitionInTheEditor() {
+        let model = editingModel(with: [search(id: "custom-1", name: "Mine")])
+        model.beginEdit("custom-1")
+
+        XCTAssertEqual(model.editor?.existingID, "custom-1", "the editor edits the view it was asked for")
+        XCTAssertEqual(model.editor?.query, "org:Kong is:pr is:open", "the query comes back with the editor")
+        XCTAssertFalse(model.hasChanges, "opening the editor for an unchanged view is not an edit yet")
+    }
+
+    @MainActor
+    func testEditingABuiltinViewOpensNothing() {
+        let model = editingModel(with: [search(id: "custom-1")])
+        model.beginEdit("builtin-authored")
+        XCTAssertNil(model.editor, "a built-in's definition is the app's, not the user's to rewrite")
+    }
+
     // MARK: - The pending slot a template drop leaves
 
     @MainActor

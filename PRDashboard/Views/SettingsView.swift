@@ -1450,6 +1450,35 @@ private struct EventCategoryFlowLayout: Layout {
 /// Draft-first model for Settings → Views: the page edits a local copy, and only
 /// `save()` touches the store, so cancelling leaves `views.json` untouched.
 @MainActor
+/// What a drag payload dropped inside the Settings page asks for.
+///
+/// Both gestures arrive as strings on the same shared format, so the decision is a pure
+/// function of the payload: a cell dragged off the menu bar removes a pin, a pool row being
+/// reordered moves one. Keeping it here rather than inline in the two drop handlers means the
+/// rules can be tested without a window, which is where the two payload bugs lived.
+enum SettingsViewsDrop {
+    /// The payload a pool row starts its drag with. It goes through the shared encoder so the
+    /// menu-bar preview reads the same `pool:` origin the rail's own cells use: a hand-built
+    /// `pool<id>` never matched, and dragging a pool row onto a slot pinned nothing.
+    nonisolated static func poolPayload(_ id: String) -> String {
+        SavedViewsRail.DragPayload.encode(id, from: .pool)
+    }
+
+    /// The view a drop on the removal area unpins, or nil when the drag began in a pool.
+    nonisolated static func viewToUnpin(_ payload: String) -> String? {
+        let (origin, id) = SavedViewsRail.DragPayload.split(payload)
+        guard origin == .bar, !id.isEmpty else { return nil }
+        return id
+    }
+
+    /// The view a drop on a pool row moves, or nil when the drag began anywhere else.
+    nonisolated static func viewToMove(_ payload: String) -> String? {
+        let (origin, id) = SavedViewsRail.DragPayload.split(payload)
+        guard origin == .pool, !id.isEmpty else { return nil }
+        return id
+    }
+}
+
 final class SettingsViewsModel: ObservableObject {
     @Published private(set) var saved: [SavedViewDefinition] = []
     @Published private(set) var draft: [SavedViewDefinition] = []
@@ -1908,7 +1937,8 @@ struct SettingsViewsSection: View {
             .accessibilityIdentifier("settings-views-drop-out")
             .dropDestination(for: String.self) { dropped, _ in
                 var removed = false
-                for id in dropped where !id.hasPrefix(Self.poolDragPrefix) {
+                for payload in dropped {
+                    guard let id = SettingsViewsDrop.viewToUnpin(payload) else { continue }
                     if let slot = model.draftSlots.slot(of: id) {
                         model.unpinSlot(at: slot)
                         removed = true
@@ -2059,10 +2089,6 @@ struct SettingsViewsSection: View {
         )
     }
 
-    /// Pool rows carry this so a reorder drag is never mistaken for a cell dragged off the bar.
-    static let poolDragPrefix = String(SavedViewsRail.DragPayload.encode("", from: .pool).dropLast())
-        // `pool:<id>`: the trailing separator is the only part the id must not carry.
-
     @ViewBuilder
     private func row(_ view: SavedViewDefinition) -> some View {
         let shortcut = model.shortcuts[view.id]
@@ -2109,18 +2135,24 @@ struct SettingsViewsSection: View {
             Button { model.move(view.id, by: 1) } label: { Image(systemName: "chevron.down") }
                 .help("Move down")
             if !view.isBuiltin {
+                // The editor is the only place a query or milestone can change, so a committed
+                // view needs a way back into it short of deleting and recreating the row.
+                Button { model.beginEdit(view.id) } label: { Image(systemName: "pencil") }
+                    .help("Edit this view's query")
+                    .accessibilityIdentifier("settings-view-edit-\(view.id)")
                 Button { model.delete(view.id) } label: { Image(systemName: "trash") }
                     .help("Delete this view")
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings-view-row-\(view.id)")
-        // Prefix marks this payload as a row being reordered, so the "drop here to unpin" area
-        // can tell it apart from a cell dragged off the menu bar.
-        .onDrag { NSItemProvider(object: (Self.poolDragPrefix + view.id) as NSString) }
+        // The origin in the payload marks this as a row being reordered, so the "drop here to
+        // unpin" area can tell it apart from a cell dragged off the menu bar.
+        .onDrag { NSItemProvider(object: SettingsViewsDrop.poolPayload(view.id) as NSString) }
         .dropDestination(for: String.self) { dropped, _ in
-            for item in dropped where item.hasPrefix(Self.poolDragPrefix) {
-                model.move(String(item.dropFirst(Self.poolDragPrefix.count)), before: view.id)
+            for payload in dropped {
+                guard let id = SettingsViewsDrop.viewToMove(payload) else { continue }
+                model.move(id, before: view.id)
             }
             return true
         }

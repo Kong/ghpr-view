@@ -208,3 +208,43 @@ final class SavedViewsFilterRailModelTests: XCTestCase {
     }
 
 }
+
+/// The Settings page's two drop gestures, decided from the payload alone.
+///
+/// Both bugs these cover were payload bugs: a pool row that announced itself as `pool<id>`
+/// (no separator) and a removal area that looked up the whole `bar:<id>` string in a slot
+/// list of bare ids. Each test therefore asserts on the string the gesture actually carries
+/// and on the decision that follows from it, not on a helper that could drift from both.
+final class SettingsViewsDropTests: XCTestCase {
+    func testAPoolRowNamesItsOriginTheWayTheRailReadsIt() {
+        let payload = SettingsViewsDrop.poolPayload("builtin-authored")
+        XCTAssertEqual(payload, "pool:builtin-authored",
+            "A pool drag has to carry the separator the shared decoder splits on")
+        XCTAssertEqual(SavedViewsRail.DragPayload.split(payload).origin, .pool,
+            "Without the separator the preview cannot tell a pool drag from a bar cell")
+        XCTAssertEqual(SavedViewsRail.DragPayload.split(payload).id, "builtin-authored")
+    }
+
+    func testDroppingACellFromTheBarUnpinsIt() {
+        let payload = SavedViewsRail.DragPayload.encode("builtin-ready", from: .bar)
+        XCTAssertEqual(SettingsViewsDrop.viewToUnpin(payload), "builtin-ready",
+            "The removal area has to look up the decoded id, not the payload")
+    }
+
+    func testTheRemovalAreaIgnoresEveryOtherDrag() {
+        XCTAssertNil(SettingsViewsDrop.viewToUnpin(SettingsViewsDrop.poolPayload("custom-1")),
+            "Reordering a pool row is not a request to unpin it")
+        XCTAssertNil(SettingsViewsDrop.viewToUnpin(SavedViewsRail.DragPayload.encode("label", from: .template)))
+        XCTAssertNil(SettingsViewsDrop.viewToUnpin("builtin-ready"),
+            "A bare id from somewhere else names no gesture")
+        XCTAssertNil(SettingsViewsDrop.viewToUnpin(SavedViewsRail.DragPayload.encode("", from: .bar)),
+            "An empty id must not resolve to slot zero")
+    }
+
+    func testOnlyAPoolRowMovesOnAPoolDrop() {
+        XCTAssertEqual(SettingsViewsDrop.viewToMove(SettingsViewsDrop.poolPayload("custom-2")), "custom-2")
+        XCTAssertNil(SettingsViewsDrop.viewToMove(SavedViewsRail.DragPayload.encode("custom-2", from: .bar)),
+            "A cell dragged off the bar is not a reorder")
+        XCTAssertNil(SettingsViewsDrop.viewToMove("custom-2"))
+    }
+}
