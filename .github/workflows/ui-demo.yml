@@ -27,14 +27,14 @@ jobs:
       - name: Capture the selected UI demo
         run: python3 scripts/ui-demo.py "$RUNNER_TEMP/ghpr-ui-demo"
       - name: Upload UI demo
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ui-demo-${{ github.event.pull_request.head.sha }}
           path: ${{ runner.temp }}/ghpr-ui-demo/artifact/
           if-no-files-found: error
       - name: Upload capture diagnostics
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ui-demo-diagnostics
           path: |
