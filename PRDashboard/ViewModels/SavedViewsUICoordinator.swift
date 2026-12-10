@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 // MARK: - Saved Views E · the one entry the two surfaces read from
@@ -34,10 +35,21 @@ final class SavedViewsUICoordinator {
     /// This round's answer per view. A view missing here was **not evaluated**, which is a
     /// different fact from "evaluated and empty" and is why `rendered` returns nil for it.
     private var evaluations: [String: SavedViewEvaluation] = [:]
-    private var load: SavedViewLoadState = .notYetRequested
+    private(set) var load: SavedViewLoadState = .notYetRequested
 
     init(controller: SavedViewUIStateController) {
         self.controller = controller
+    }
+
+    /// Filtering and pinning in either surface changes the workspace projection without a refresh.
+    var rowStateChanges: AnyPublisher<Void, Never> {
+        controller.$state
+            .removeDuplicates { old, new in
+                old.filterByView == new.filterByView && old.pinOrderByView == new.pinOrderByView
+            }
+            .dropFirst()
+            .map { _ in () }
+            .eraseToAnyPublisher()
     }
 
     /// Hand over one round: the views as they now stand, and the evaluation that answers them.

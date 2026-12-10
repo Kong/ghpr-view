@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 // MARK: - Saved Views E · what the workspace's three columns contain
@@ -13,6 +14,8 @@ struct SavedViewWorkspaceColumns: Equatable, Sendable {
     let views: [SavedViewSwitcherItem]
     /// Middle column: pinned rows first, then the rest, exactly as the adapter ordered them.
     let rows: [SavedViewRow]
+    let phase: SavedViewPhase
+    let hasActiveFilter: Bool
     /// Right column: the row the user opened, or nil when nothing is open.
     let detail: SavedViewRow?
 }
@@ -25,6 +28,7 @@ struct SavedViewWorkspaceColumns: Equatable, Sendable {
 @MainActor
 final class SavedViewWorkspaceModel: ObservableObject {
     private let coordinator: SavedViewsUICoordinator
+    private var rowStateSubscription: AnyCancellable?
     /// Per view, because switching views in the left column must not carry one view's open row
     /// into another view's list.
     private var openRow: [String: SavedViewRowRef] = [:]
@@ -34,6 +38,9 @@ final class SavedViewWorkspaceModel: ObservableObject {
 
     init(coordinator: SavedViewsUICoordinator) {
         self.coordinator = coordinator
+        rowStateSubscription = coordinator.rowStateChanges.sink { [weak self] in
+            self?.roundDidChange()
+        }
     }
 
     /// Open a row in the third column.
@@ -73,6 +80,14 @@ final class SavedViewWorkspaceModel: ObservableObject {
         coordinator.switcherItems(on: .workspace)
     }
 
+    var unevaluatedPhase: SavedViewPhase {
+        switch coordinator.load {
+        case .notYetRequested, .received: return .notYetEvaluated
+        case .loading: return .loading
+        case .failed(let reason): return .failed(reason)
+        }
+    }
+
     /// The three columns for one view.
     ///
     /// Nil has exactly one meaning — this round has no evaluation for the view — the same meaning it
@@ -82,6 +97,8 @@ final class SavedViewWorkspaceModel: ObservableObject {
         return SavedViewWorkspaceColumns(
             views: coordinator.switcherItems(on: .workspace),
             rows: rendered.allRows,
+            phase: rendered.phase,
+            hasActiveFilter: rendered.filter.isActive,
             detail: rendered.row(for: openRow[viewID])
         )
     }

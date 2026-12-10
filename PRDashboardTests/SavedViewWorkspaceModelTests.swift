@@ -31,7 +31,8 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
         SavedViewDefinition(id: id, name: id.uppercased(), kind: .builtin)
     }
 
-    private func evaluation(_ id: String, prs: [Int], blockersAt: Set<Int> = []) -> SavedViewEvaluation {
+    private func evaluation(_ id: String, prs: [Int], blockersAt: Set<Int> = [],
+                            membershipKnown: Bool = true, incompleteSources: [String] = []) -> SavedViewEvaluation {
         SavedViewEvaluation(
             id: id,
             name: id.uppercased(),
@@ -56,9 +57,9 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
                     mergedAt: nil
                 )
             },
-            membershipKnown: true,
+            membershipKnown: membershipKnown,
             progress: nil,
-            incompleteSources: []
+            incompleteSources: incompleteSources
         )
     }
 
@@ -83,6 +84,7 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
 
         let empty = model.columns(for: "beta")
         XCTAssertNotNil(empty)
+        XCTAssertEqual(empty?.phase, .ready)
         XCTAssertEqual(empty?.rows, [])
         XCTAssertNil(empty?.detail)
     }
@@ -144,4 +146,39 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
         XCTAssertEqual(model.columns(for: "alpha")?.detail?.ref, ref(1))
         XCTAssertNil(model.columns(for: "beta")?.detail)
     }
+
+    func testColumnsPreserveUnknownIncompleteAndFailedPhases() {
+        let (model, coordinator, _) = makeModel()
+        let views = [definition("alpha"), definition("beta")]
+        let answer = round([evaluation("alpha", prs: [], membershipKnown: false),
+                            evaluation("beta", prs: [1], incompleteSources: ["ci"])])
+        coordinator.update(views: views, evaluation: answer, load: .received)
+        XCTAssertEqual(model.columns(for: "alpha")?.phase, .membershipUnknown)
+        XCTAssertEqual(model.columns(for: "beta")?.phase, .incomplete(["ci"]))
+        XCTAssertEqual(model.columns(for: "beta")?.rows.map(\.ref.number), [1])
+
+        coordinator.update(views: views, evaluation: answer, load: .failed("read failed"))
+        XCTAssertEqual(model.columns(for: "beta")?.phase, .failed("read failed"))
+        coordinator.update(views: views, evaluation: nil, load: .failed("no catalog"))
+        XCTAssertNil(model.columns(for: "beta"))
+        XCTAssertEqual(model.unevaluatedPhase, .failed("no catalog"))
+    }
+
+    func testPanelFilterAndPinsInvalidateAnOpenWorkspaceWithoutANewRound() {
+        let (model, coordinator, controller) = makeModel()
+        coordinator.update(views: [definition("alpha")], evaluation: round([evaluation("alpha", prs: [1, 2])]), load: .received)
+        model.open(ref(2), in: "alpha")
+        let beforePin = model.revision
+        controller.togglePin(ref(1), in: "alpha")
+        XCTAssertGreaterThan(model.revision, beforePin)
+        XCTAssertEqual(model.columns(for: "alpha")?.rows.map(\.ref.number), [1, 2])
+
+        let beforeFilter = model.revision
+        controller.setFilter(SavedViewQuickFilter(text: "1"), for: "alpha")
+        XCTAssertGreaterThan(model.revision, beforeFilter)
+        XCTAssertEqual(model.columns(for: "alpha")?.rows.map(\.ref.number), [1])
+        XCTAssertEqual(model.columns(for: "alpha")?.views.first?.hasFilter, true)
+        XCTAssertNil(model.columns(for: "alpha")?.detail)
+    }
+
 }

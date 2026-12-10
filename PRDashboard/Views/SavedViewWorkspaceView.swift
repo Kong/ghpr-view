@@ -58,15 +58,44 @@ struct SavedViewWorkspaceView: View {
     // MARK: - Middle
 
     private var rowsColumn: some View {
-        Group {
-            if let columns = columns {
-                List {
-                    ForEach(columns.rows, id: \.ref) { row in
-                        rowView(row)
+        let columns = columns
+        let phase = columns?.phase ?? model.unevaluatedPhase
+        return Group {
+            switch phase {
+            case .notYetEvaluated:
+                statusMessage(Text("This view has not been read yet."))
+            case .loading:
+                statusMessage(Text("Loading…"))
+            case .failed(let reason):
+                statusMessage(Text("Could not load: \(reason)"))
+            case .membershipUnknown:
+                statusMessage(Text("This view's PRs are unknown right now"))
+            case .incomplete(let sources):
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Some sources were not read: \(sources.joined(separator: ", "))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                    if let columns, !columns.rows.isEmpty {
+                        rowsList(columns.rows)
+                    } else {
+                        statusMessage(Text("No PRs in the data collected so far."))
                     }
                 }
-            } else {
-                noAnswer
+            case .ready:
+                if let columns, !columns.rows.isEmpty {
+                    rowsList(columns.rows)
+                } else {
+                    statusMessage(columns?.hasActiveFilter == true ? Text("No PRs match this filter") : Text("No PRs"))
+                }
+            }
+        }
+    }
+
+    private func rowsList(_ rows: [SavedViewRow]) -> some View {
+        List {
+            ForEach(rows, id: \.ref) { row in
+                rowView(row)
             }
         }
     }
@@ -121,8 +150,8 @@ struct SavedViewWorkspaceView: View {
         }
     }
 
-    private var noAnswer: some View {
-        Text("This view has not been read yet.")
+    private func statusMessage(_ text: Text) -> some View {
+        text
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
