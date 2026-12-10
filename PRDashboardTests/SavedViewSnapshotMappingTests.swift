@@ -519,6 +519,43 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     /// The positive half that has been missing all along: with every source delivered and the CI
     /// green, the engine's own judgement of this snapshot is `ready`. It is the only test here that
     /// exercises the engine rather than the mapping, and it is what makes the gap tests meaningful.
+    func testAnOldReviewCannotEstablishInactivityWhileCommentsAreUnread() throws {
+        let identifier = "Kong/kong#42"
+        var reviews = payload(for: .reviews)
+        let oldReview = t0.addingTimeInterval(-7 * 24 * 60 * 60)
+        reviews.reviews = [MonitorReview(
+            id: "R1", author: "bob", authorNodeID: nil, state: "COMMENTED", body: "Review note",
+            url: nil, submittedAt: oldReview, commitOID: "sha1"
+        )]
+        func snapshot(missing sourceToOmit: MonitorSourceKind?) throws -> PRSnapshot {
+            let observation = MonitorPRObservation(
+                prNodeID: "PR_42", reference: PullRequestReference(owner: "Kong", repo: "kong", number: 42),
+                observations: MonitorSourceKind.allCases.filter { $0 != sourceToOmit }.map { source in
+                    MonitorSourceObservation(source: source, isComplete: true, incompleteReason: nil,
+                                             payload: source == .reviews ? reviews : payload(for: source), observedAt: t0)
+                },
+                capturedHeadOID: "sha1", capturedAt: t0
+            )
+            let pending = check("unit", conclusion: nil, status: "IN_PROGRESS")
+            let result = SavedViewSnapshotMapping.snapshots(
+                pass: summary([identifier: capture(nodeID: "PR_42", checks: [pending])]),
+                headers: [header(number: 42)], observations: [observation], members: [identifier]
+            )
+            return try XCTUnwrap(result.snapshots[identifier])
+        }
+
+        let incomplete = try snapshot(missing: .conversationComments)
+        let complete = try snapshot(missing: nil)
+        XCTAssertTrue(incomplete.incompleteSources.contains(.conversationComments))
+        XCTAssertNil(incomplete.lastHumanActivityAt)
+        XCTAssertEqual(complete.lastHumanActivityAt, oldReview)
+        for (snapshot, expectedStale) in [(incomplete, false), (complete, true)] {
+            let assessment = BlockerEngine.evaluate(pr: snapshot, rules: BlockerRules(), viewer: ViewerContext(login: "viewer"),
+                                                    now: t0, calendar: Calendar(identifier: .gregorian))
+            XCTAssertEqual(assessment.blockers.contains { $0.kind == .stale }, expectedStale)
+        }
+    }
+
     func testAFullyObservedGreenPRIsJudgedReady() {
         let identifier = "Kong/kong#42"
         var reviews = payload(for: .reviews)

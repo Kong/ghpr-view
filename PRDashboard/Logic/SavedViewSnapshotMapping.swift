@@ -261,20 +261,15 @@ enum SavedViewSnapshotMapping {
         }
     }
 
-    /// The latest human touch this pass can actually point at.
-    ///
-    /// Only sources that were fully read contribute: an incomplete comment read cannot say there
-    /// was no later comment, so its silence is not evidence of inactivity. Bots are excluded by the
-    /// same rule the monitor uses — their pushes and comments keep a PR looking alive.
-    ///
-    /// Commits are deliberately absent: the monitor's timeline is not collected here, so a push is
-    /// not something this mapping can see. The consequence is worth naming — a PR kept alive only
-    /// by pushes will still look stalled until the timeline is mapped.
+    /// The latest human touch across the activity sources this pass models. A gap in any of them
+    /// can hide newer activity, so a partially collected timestamp cannot prove inactivity.
+    /// Timeline pushes are not part of this mapping.
     private static func applyHumanActivity(
         to snapshot: inout PRSnapshot,
         observation: MonitorPRObservation?,
         gaps: Set<SourceKind>
     ) {
+        guard let observation, gaps.isDisjoint(with: [.conversationComments, .reviews, .reviewThreads]) else { return }
         var latest: (Date, HumanActivitySource)?
 
         func consider(_ date: Date?, _ source: HumanActivitySource) {
@@ -283,24 +278,18 @@ enum SavedViewSnapshotMapping {
             latest = (date, source)
         }
 
-        if !gaps.contains(.conversationComments) {
-            let comments = observation?.observation(for: .conversationComments)?.payload?.conversationComments ?? []
-            for comment in comments where !PRActivityEngine.isBotLogin(comment.author) {
+        let comments = observation.observation(for: .conversationComments)?.payload?.conversationComments ?? []
+        for comment in comments where !PRActivityEngine.isBotLogin(comment.author) {
+            consider(comment.lastEditedAt ?? comment.createdAt, .comment)
+        }
+        let reviews = observation.observation(for: .reviews)?.payload?.reviews ?? []
+        for review in reviews where !PRActivityEngine.isBotLogin(review.author) {
+            consider(review.submittedAt, .review)
+        }
+        let threads = observation.observation(for: .reviewThreads)?.payload?.reviewThreads ?? []
+        for thread in threads {
+            for comment in thread.comments where !PRActivityEngine.isBotLogin(comment.author) {
                 consider(comment.lastEditedAt ?? comment.createdAt, .comment)
-            }
-        }
-        if !gaps.contains(.reviews) {
-            let reviews = observation?.observation(for: .reviews)?.payload?.reviews ?? []
-            for review in reviews where !PRActivityEngine.isBotLogin(review.author) {
-                consider(review.submittedAt, .review)
-            }
-        }
-        if !gaps.contains(.reviewThreads) {
-            let threads = observation?.observation(for: .reviewThreads)?.payload?.reviewThreads ?? []
-            for thread in threads {
-                for comment in thread.comments where !PRActivityEngine.isBotLogin(comment.author) {
-                    consider(comment.lastEditedAt ?? comment.createdAt, .comment)
-                }
             }
         }
 
