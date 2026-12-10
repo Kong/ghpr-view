@@ -2141,7 +2141,8 @@ struct SettingsViewsSection: View {
                 // The editor is the only place a query or milestone can change, so a committed
                 // view needs a way back into it short of deleting and recreating the row.
                 Button { model.beginEdit(view.id) } label: { Image(systemName: "pencil") }
-                    .help("Edit this view's query")
+                    .help("Edit this view")
+                    .accessibilityLabel("Edit \(view.name)")
                     .accessibilityIdentifier("settings-view-edit-\(view.id)")
                 Button { model.delete(view.id) } label: { Image(systemName: "trash") }
                     .help("Delete this view")
