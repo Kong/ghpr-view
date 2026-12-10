@@ -134,6 +134,11 @@ final class PanelInteractionCoordinatorTests: XCTestCase {
         XCTAssertNil(coordinator.selectedRowID, "A row that is not on screen must not take the keyboard selection")
         coordinator.moveSelection(-1)
         XCTAssertNil(coordinator.selectedRowID, "Walking backwards off the end is the same mistake")
+        coordinator.isSavedViewListDisplayed = { false }
+        coordinator.moveSelection(1)
+        XCTAssertEqual(coordinator.selectedRowID, rowID(1), "The arrow keys return when the ordinary list does")
+        coordinator.moveSelection(1)
+        XCTAssertEqual(coordinator.selectedRowID, rowID(2), "And they keep moving after that")
     }
 
     func testReturnDoesNotOpenAPRWhileASavedViewListIsDisplayed() {
