@@ -176,7 +176,8 @@ function sendRequest(request: SocketRequest): Promise<SocketResponse> {
       });
     });
 
-    socket.on("data", (chunk) => {
+    socket.on("data", (data) => {
+      const chunk = typeof data === "string" ? Buffer.from(data, "utf8") : data;
       totalBytes += chunk.length;
       if (totalBytes > MAX_RESPONSE_BYTES) {
         clearTimeout(timer);
