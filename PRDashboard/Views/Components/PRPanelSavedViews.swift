@@ -453,15 +453,20 @@ struct PRPanelSavedViewsArea: View {
         }
         .onChange(of: selectedViewID) { id in
             if id != priorityViewID { priorityViewID = nil }
+            interaction?.savedViewListIsDisplayed = id != nil
         }
         .onAppear {
             let priority = $priorityViewID
+            interaction?.savedViewListIsDisplayed = selectedViewID != nil
             interaction?.onClearSavedViewPriority = {
                 guard priority.wrappedValue != nil else { return false }
                 priority.wrappedValue = nil
                 return true
             }
         }
-        .onDisappear { interaction?.onClearSavedViewPriority = nil }
+        .onDisappear {
+            interaction?.onClearSavedViewPriority = nil
+            interaction?.savedViewListIsDisplayed = false
+        }
     }
 }

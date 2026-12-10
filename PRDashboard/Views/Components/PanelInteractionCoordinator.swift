@@ -109,6 +109,13 @@ final class PanelInteractionCoordinator: ObservableObject {
     var onMenuBegin: (() -> Void)?
     var onMenuTrackingChanged: ((Bool) -> Void)?
     var onClearSavedViewPriority: (() -> Bool)?
+    /// Set while a Saved View's own list replaces the ordinary projection.
+    ///
+    /// The arrow keys and Return address rows of the ordinary projection, and those
+    /// rows are not on screen in this state. Standing down is the only honest answer:
+    /// opening a row the reader cannot see is a wrong action, and guessing which
+    /// saved-view row was meant would be a second guess on top of the first.
+    var savedViewListIsDisplayed = false
     var onRefresh: (() -> Void)?
     var onOpenSettings: (() -> Void)?
     var onOpenRow: ((Int) -> Void)?
@@ -621,6 +628,7 @@ final class PanelInteractionCoordinator: ObservableObject {
     }
     func isAvailable(_ id: PRPanelRowID) -> Bool { latestFacts[id.prID] != nil }
     func activate(_ id: PRPanelRowID) {
+        guard !savedViewListIsDisplayed else { return }
         guard isAvailable(id) else { return }
         onOpenRow?(id.prID)
     }
@@ -632,6 +640,7 @@ final class PanelInteractionCoordinator: ObservableObject {
     }
 
     func moveSelection(_ delta: Int) {
+        guard !savedViewListIsDisplayed else { return }
         let rows = visibleRows(in: displayedStructure).filter(isAvailable)
         guard !rows.isEmpty else { return }
         let current = selectedRowID.flatMap { rows.firstIndex(of: $0) }
@@ -714,7 +723,9 @@ final class PanelInteractionCoordinator: ObservableObject {
     private func focusFirstRow() {
         guard focusView != nil, displayedStructure != nil else { return }
         keyboardPresentationPending = false
-        if visibleRows(in: displayedStructure).filter(isAvailable).isEmpty {
+        if savedViewListIsDisplayed || visibleRows(in: displayedStructure).filter(isAvailable).isEmpty {
+            // Nothing the arrow keys can reach is on screen: the list is empty, or a
+            // Saved View's own list is drawn in its place. Never park focus on a hidden row.
             focusTarget = .refresh
         } else {
             if selectedRowID == nil { moveSelection(1) }

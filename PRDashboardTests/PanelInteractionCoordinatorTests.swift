@@ -125,6 +125,32 @@ final class PanelInteractionCoordinatorTests: XCTestCase {
         XCTAssertTrue(coordinator.protectedGeometry.isEmpty)
     }
 
+    func testArrowKeysDoNotSelectRowsWhileASavedViewListIsDisplayed() {
+        let coordinator = PanelInteractionCoordinator()
+        coordinator.receive(snapshot: snapshot([pr(1), pr(2)]))
+        XCTAssertEqual(ids(coordinator), [1, 2], "Precondition: the ordinary projection has rows")
+        coordinator.savedViewListIsDisplayed = true
+        coordinator.moveSelection(1)
+        XCTAssertNil(coordinator.selectedRowID, "A row that is not on screen must not take the keyboard selection")
+        coordinator.moveSelection(-1)
+        XCTAssertNil(coordinator.selectedRowID, "Walking backwards off the end is the same mistake")
+    }
+
+    func testReturnDoesNotOpenAPRWhileASavedViewListIsDisplayed() {
+        let coordinator = PanelInteractionCoordinator()
+        coordinator.receive(snapshot: snapshot([pr(1), pr(2)]))
+        var opened: [Int] = []
+        coordinator.onOpenRow = { opened.append($0) }
+        // Selected while All was on screen; the selection outlives the list it came from.
+        coordinator.select(rowID(1))
+        coordinator.savedViewListIsDisplayed = true
+        coordinator.activate(rowID(1))
+        XCTAssertTrue(opened.isEmpty, "Return must not open a row the reader cannot see")
+        coordinator.savedViewListIsDisplayed = false
+        coordinator.activate(rowID(1))
+        XCTAssertEqual(opened, [1], "The legacy route returns when the ordinary list does")
+    }
+
     func testVanishedSlotCannotActivateOrFallThroughToNeighbor() {
         let coordinator = PanelInteractionCoordinator()
         coordinator.receive(snapshot: snapshot([pr(1), pr(2)]))
