@@ -842,6 +842,8 @@ final class LocalAPITests: XCTestCase {
         // A clean exit leaves the dead file behind on purpose, so the next start must take the path
         // over: this is what makes leaving it alone safe rather than merely tidy.
         owner.stop()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: socketURL.path), "stop leaves the socket file in place")
+        XCTAssertFalse(ListeningSocket.isAccepting(at: socketURL.path), "stop has closed the old listener before returning")
         let successor = LocalSocketServer(
             socketPath: socketURL.path,
             snapshotProvider: { preconditionFailure("unused") },
@@ -853,6 +855,7 @@ final class LocalAPITests: XCTestCase {
             successor.isListeningForTesting(),
             "a start must take over the file a clean exit left behind: \(String(describing: successor.lastStartErrorForTesting()))"
         )
+        XCTAssertTrue(ListeningSocket.isAccepting(at: socketURL.path), "a client can connect to the successor")
     }
 
     /// The second shape, and the one an ownership test cannot catch: a server that *did* create the
@@ -972,7 +975,9 @@ final class LocalAPITests: XCTestCase {
         }
 
         /// Answers what a client experiences, not what the filesystem holds.
-        func isAccepting() -> Bool {
+        func isAccepting() -> Bool { Self.isAccepting(at: path) }
+
+        static func isAccepting(at path: String) -> Bool {
             let probe = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
             guard probe >= 0 else { return false }
             defer { Darwin.close(probe) }
