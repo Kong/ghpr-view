@@ -27,7 +27,7 @@ The app is **PR Dashboard**. This repository is [`kong/ghpr-view`](https://githu
 
 ## Saved Views
 
-The menu has one row of up to four tabs. **All** always occupies the first slot. Pin up to three other views and use `⌘1`–`⌘4` to select them by position. On macOS 26, the tab rail uses Liquid Glass. Inbox opens Mentions from a separate button.
+The menu has one row of up to four tabs. **All** always occupies the first slot. Pin up to three other views and use `⌘1`–`⌘4` to select them by position. A pinned view that cannot be resolved keeps its slot, so the shortcuts can skip a number until you replace or remove it. On macOS 26, the tab rail uses Liquid Glass. Inbox opens Mentions from a separate button.
 
 Open **Settings → Views** to arrange the rail. Drag from the Built-in or Custom pool to pin a view. Drag between slots to reorder, or out of the rail to unpin. A new view inserted into a rail with room shifts the other pins. When all three slots are occupied, dropping a new view on a slot replaces that pin. Dragging a Labels or Milestone template opens an editor. Labels takes one exact label and Milestone takes a repository and milestone. Press **Save** to apply your edits. If you leave or close Settings with edits pending, it asks what to do with them.
 
