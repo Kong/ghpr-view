@@ -204,6 +204,19 @@ enum GHPRCLI {
             )
         }
 
+        // The global socket option can precede a command, just as in the legacy CLI.
+        if let first = arguments.first {
+            let leadingSocket = first == "--socket" || first.hasPrefix("--socket=")
+            let commandIndex = first == "--socket" ? 2 : (leadingSocket ? 1 : 0)
+            if arguments.indices.contains(commandIndex), SavedViewCLI.subcommands.contains(arguments[commandIndex]) {
+                let subcommand = arguments[commandIndex]
+                var remaining = arguments
+                remaining.remove(at: commandIndex)
+                return runSavedViews(subcommand: subcommand, arguments: remaining, environment: environment,
+                                     stdout: stdout, stderr: stderr)
+            }
+        }
+
         if arguments.contains("-h") || arguments.contains("--help") {
             stdout(usage)
             return GHPRCLIExitCode.success.rawValue
@@ -245,7 +258,9 @@ enum GHPRCLI {
         do {
             response = try LocalSocketClient(socketPath: options.socketPath).send(request)
         } catch let error as LocalSocketClientError {
-            stderr(error.localizedDescription)
+            // Both "the app is too old for this command" and "the app is not listening" are
+            // unavailable (2); the hint is what tells a person which of the two it is.
+            stderr("\(error.localizedDescription)\n\(SavedViewCLI.connectionHint(socketPath: options.socketPath))")
             switch error {
             case .unavailable:
                 return GHPRCLIExitCode.unavailable.rawValue
@@ -337,6 +352,61 @@ enum GHPRCLI {
       ghpr skill install PATH [--skills-root DIR] [--json]
       ghpr skill pack PATH [--output FILE] [--json]
     """
+
+    /// Saved Views subcommands share the parse/render halves with the tests and only add the one
+    /// thing a pure function cannot do: open the socket.
+    private static func runSavedViews(
+        subcommand: String,
+        arguments: [String],
+        environment: [String: String],
+        stdout: (String) -> Void,
+        stderr: (String) -> Void
+    ) -> Int32 {
+        let command: SavedViewCLICommand
+        let socketPath: String
+        do {
+            let extracted = try SavedViewCLI.extractSocketOption(from: arguments)
+            command = try SavedViewCLI.parse(subcommand: subcommand, arguments: extracted.arguments)
+            socketPath = extracted.path ?? LocalSocketPath.resolvedPath(environment: environment)
+        } catch let error as SavedViewCLIError {
+            stderr(error.message)
+            return SavedViewCLI.exitCode(for: error).rawValue
+        } catch {
+            stderr(error.localizedDescription)
+            return GHPRCLIExitCode.usage.rawValue
+        }
+
+        let response: LocalAPIResponse
+        do {
+            response = try LocalSocketClient(
+                socketPath: socketPath
+            ).send(SavedViewCLI.request(for: command))
+        } catch let error as LocalSocketClientError {
+            // Both "the app is too old for this command" and "the app is not listening" are
+            // unavailable (2); the hint is what tells a person which of the two it is.
+            stderr("\(error.localizedDescription)\n\(SavedViewCLI.connectionHint(socketPath: socketPath))")
+            switch error {
+            case .unavailable:
+                return GHPRCLIExitCode.unavailable.rawValue
+            case .writeFailed, .readFailed, .emptyResponse, .invalidResponse:
+                return GHPRCLIExitCode.protocolError.rawValue
+            }
+        } catch {
+            stderr(error.localizedDescription)
+            return GHPRCLIExitCode.protocolError.rawValue
+        }
+
+        do {
+            stdout(try SavedViewCLI.render(response, for: command))
+            return GHPRCLIExitCode.success.rawValue
+        } catch let error as SavedViewCLI.SavedViewCLIRenderError {
+            stderr(error.hint.map { "\(error.message)\n\($0)" } ?? error.message)
+            return SavedViewCLI.exitCode(for: error).rawValue
+        } catch {
+            stderr((error as? SavedViewCLI.SavedViewCLIRenderError)?.message ?? error.localizedDescription)
+            return SavedViewCLI.exitCode(for: error).rawValue
+        }
+    }
 
     private static func runContractCommand(
         arguments: [String],

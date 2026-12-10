@@ -1,0 +1,330 @@
+import Foundation
+
+// MARK: - Saved Views E · the one place the app hands the feature to its surfaces
+//
+// Two consumers — the menu bar panel and the workspace window — must read the same `views.json`
+// and the same round of evaluation. This type owns that wiring so neither surface loads the file or
+// evaluates anything itself.
+//
+// What it deliberately does not do:
+//
+// * **No network.** Reading `views.json` and handing over an already-built evaluation touches
+//   nothing outside the process, so opening a panel never causes a fetch.
+// * **No second evaluator.** The evaluation is produced by `SavedViewsRuntime` and passed in; this
+//   type only forwards it.
+// * **No legacy Saved Views.** The UUID/facet views in `PRPanelSnapshot.savedViews` are a different
+//   feature with a different store; they are neither read nor written here.
+
+/// What a test seeds, instead of writing a file and evaluating.
+///
+/// Only `views` and `evaluations` are needed in practice: "in flight" and "failed" are facts about a
+/// whole round, and a single unreadable view already has its own representation inside
+/// `SavedViewEvaluation` (`membershipKnown == false`, non-empty `incompleteSources`). A per-view load
+/// map would let a fixture build a state the app can never reach.
+struct SavedViewsFixtureSeed {
+    var views: [SavedViewDefinition]
+    /// This round's answer per view id. A view missing here was not evaluated.
+    var evaluations: [String: SavedViewEvaluation]
+    var load: SavedViewLoadState
+}
+
+@MainActor
+final class SavedViewsAppContext {
+    /// Handed to the menu bar panel.
+    let coordinator: SavedViewsUICoordinator
+    /// Handed to the workspace window.
+    let workspace: SavedViewWorkspaceModel
+
+    private let store: SavedViewsStore?
+    private let controller: SavedViewUIStateController
+    private(set) var views: [SavedViewDefinition] = []
+    private(set) var lastLoad: SavedViewsLoad?
+    private var catalogIsAuthoritative = false
+    /// The running panel reads committed definitions; Settings runs the same adapter on its draft.
+    var menuBarSlots: PinnedSlots { PinnedSlotsAdapter.slots(from: views) }
+    /// This round's pull requests, built once. `nil` until a round has been handed over.
+    private var lastRowIndex: SavedViewRowSnapshotLookup.Index?
+    private var lastEvaluation: SavedViewsEvaluation?
+    private var lastSlotReadings: [String: SlotReading] = [:]
+
+    func menuBarReading(for viewID: String) -> SlotReading? { lastSlotReadings[viewID] }
+
+    var statusItemBadgeCount: Int? {
+        guard case .received = loadState, let evaluation = lastEvaluation else { return nil }
+        return BadgeCounter.statusItemCount(
+            policy: lastLoad?.document.badgePolicy,
+            views: evaluation.views,
+            pinnedReadings: menuBarSlots.pinnedViewIDs().map { lastSlotReadings[$0] }
+        )
+    }
+    private var loadState: SavedViewLoadState = .notYetRequested
+
+    init(store: SavedViewsStore, controller: SavedViewUIStateController) {
+        self.store = store
+        self.controller = controller
+        let coordinator = SavedViewsUICoordinator(controller: controller)
+        self.coordinator = coordinator
+        self.workspace = SavedViewWorkspaceModel(coordinator: coordinator)
+    }
+
+    /// Re-read `views.json` and hand the same views to both surfaces. No network, no evaluation.
+    func reloadViews() {
+        guard let store else { return }
+        let snapshot = store.snapshot()
+        let loaded: SavedViewsLoad
+        if case .unreadable = snapshot.load.problem {
+            // Preserve the configured recovery path without treating its fallback as a deletion.
+            loaded = store.load()
+        } else {
+            loaded = snapshot.load
+        }
+        lastLoad = loaded
+        views = loaded.document.views
+        // A missing file or a partially decoded catalog cannot establish which views were deleted.
+        catalogIsAuthoritative = snapshot.revision != 0 && snapshot.load.problem == nil
+            && snapshot.load.diagnostics.isEmpty
+        push(evaluation: lastEvaluation, load: loadState)
+    }
+
+    /// Hand over one round of evaluation, and this round's pull requests.
+    ///
+    /// The index is built once by the caller and stored here, so every row of the round asks the same
+    /// table. Building it per row would let two rows of one screen see different lists.
+    func refresh(
+        evaluation: SavedViewsEvaluation,
+        load: SavedViewLoadState = .received,
+        rows: SavedViewRowSnapshotLookup.Index? = nil,
+        slotReadings: [String: SlotReading] = [:]
+    ) {
+        lastEvaluation = evaluation
+        lastSlotReadings = slotReadings
+        lastRowIndex = rows
+        // The workspace queries the same table as the panel: one index, two surfaces.
+        workspace.setRowIndex(rows)
+        loadState = load
+        push(evaluation: evaluation, load: load)
+    }
+
+    /// Record that a read is in flight or failed, without changing the views.
+    func noteLoad(_ load: SavedViewLoadState) {
+        loadState = load
+        push(evaluation: lastEvaluation, load: load)
+    }
+
+    /// The one value the panel takes, built from the state this type already holds.
+    ///
+    /// The mapping is naming only: which views are offered, in what order, and which one is selected
+    /// stay in `SavedViewsUICoordinator`, so the panel cannot grow a second opinion about the list.
+    func panelContext(openViewsSettings: @escaping () -> Void) -> PRPanelSavedViewsContext {
+        PRPanelSavedViewsContext(
+            controller: controller,
+            tabs: { [coordinator] in coordinator.switcherItems(on: .menuBar).map { PRPanelSavedViewTab(id: $0.viewID, name: $0.name) } },
+            rendered: { [coordinator] viewID in coordinator.rendered(viewID: viewID, on: .menuBar) },
+            openViewsSettings: openViewsSettings,
+            // A row's CI and review live in the pull request the app already read; this only looks
+            // them up, and a row this round did not describe stays `nil` so the card reports it as
+            // not collected rather than as green.
+            snapshotRow: { [weak self] repository, number in
+                self?.lastRowIndex?.pullRequest(repository: repository, number: number)
+            },
+            // The bar comes from the list this round saved, through the same adapter Settings uses:
+            // one arrangement, produced once, read at draw time so a reload moves the bar with it.
+            // One producer: the same `menuBarSlots` the status item reads.
+            slots: { [weak self] in self?.menuBarSlots ?? PinnedSlotsAdapter.slots(from: []) },
+            readings: { [weak self] in self?.menuBarReading(for: $0) }
+        )
+    }
+
+    private func push(evaluation: SavedViewsEvaluation?, load: SavedViewLoadState) {
+        coordinator.update(views: views, evaluation: evaluation, load: load,
+                           catalogIsAuthoritative: catalogIsAuthoritative)
+        workspace.roundDidChange()
+    }
+}
+
+#if DEBUG
+extension SavedViewsAppContext {
+    /// Build a context from a seed instead of from disk, for UI tests.
+    ///
+    /// The seed's pieces are constructed in code rather than decoded: `SavedViewEvaluation` is not
+    /// `Codable` and must not grow a second decoder just to be testable.
+    static func applyingFixture(
+        _ seed: SavedViewsFixtureSeed,
+        /// The pull requests the host's All list holds. Passed in so a fixture row can be matched to a
+        /// real pull request: without it every row would read as not collected, and a case could not
+        /// tell a matched row from an unmatched one.
+        rows: PRList? = nil,
+        // A fresh directory per launch: a shared one would carry a previous run's UI state
+        // (a filter still applied, a selection still made) into the next case, and the failure
+        // would look like a broken panel rather than stale state.
+        directory: URL = SavedViewsFixtureMode.fixtureDirectory(),
+        clock: @escaping () -> Date = Date.init
+    ) -> SavedViewsAppContext {
+        let store = SavedViewsStore(directory: directory)
+        let controller = SavedViewUIStateController(store: SavedViewUIStateStore(directory: directory), clock: clock)
+        controller.load()
+        let context = SavedViewsAppContext(store: store, controller: controller)
+        context.views = seed.views
+        context.loadState = seed.load
+        let answer = SavedViewsEvaluation(
+            generatedAt: clock(),
+            views: seed.views.compactMap { seed.evaluations[$0.id] }
+        )
+        let index = rows.map(SavedViewRowSnapshotLookup.index)
+        context.lastRowIndex = index
+        context.workspace.setRowIndex(index)
+        context.lastEvaluation = answer
+        context.lastSlotReadings = SlotReadings.readings(
+            slots: context.menuBarSlots,
+            pullRequests: rows?.allPRs.filter { $0.state == .open } ?? [],
+            openSetComplete: rows != nil,
+            evaluations: answer.views
+        )
+        context.coordinator.update(views: seed.views, evaluation: answer, load: seed.load)
+        context.workspace.roundDidChange()
+        return context
+    }
+}
+#endif
+
+#if DEBUG
+/// The four UI-test modes, named by `GHPR_SAVED_VIEWS_FIXTURE`.
+///
+/// There is no fifth mode for "evaluated but empty": `0of0` already means exactly that once
+/// membership is known and the row list is empty, and a second name for the same state would invite
+/// two fixtures to drift apart.
+enum SavedViewsFixtureMode: String, CaseIterable {
+    case zeroOfZero = "0of0"
+    case twoOfOne = "2of1"
+    case membershipUnknown
+    case filterRows
+
+    /// The identifier a UI case clicks; spelled once so a case cannot point at a view nothing seeds.
+    static let viewID = "fixture-milestone"
+
+    /// The directory this launch seeds into: the one a UI case named, else a fresh temporary one.
+    ///
+    /// A named directory lets a case look inside afterwards for the state its own actions caused,
+    /// which is a stronger and simpler claim than "two log lines differed".
+    static func fixtureDirectory(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        if let named = environment["GHPR_SAVED_VIEWS_FIXTURE_DIR"], !named.isEmpty {
+            return URL(fileURLWithPath: named, isDirectory: true)
+        }
+        return FileManager.default.temporaryDirectory
+            .appendingPathComponent("ghpr-saved-views-fixture-\(UUID().uuidString)", isDirectory: true)
+    }
+
+    /// The decision, with no trap in it, so a test can ask what a name means.
+    ///
+    /// Four valid values are the whole set: a misspelling must not become a fifth mode that seeds
+    /// nothing, because a UI case would then fail on a missing element and look like broken UI.
+    static func mode(for raw: String?) -> SavedViewsFixtureMode? {
+        guard let raw, !raw.isEmpty else { return nil }
+        return SavedViewsFixtureMode(rawValue: raw)
+    }
+
+    /// The mode a launch asked for: `nil` when none was asked for, a loud stop when the name is wrong.
+    ///
+    /// The name is logged before the trap: in a UI-test host `assertionFailure` traps the process and
+    /// the report says the app crashed, which would hide that the argument was simply misspelled.
+    static func named(_ raw: String?, environment: [String: String] = ProcessInfo.processInfo.environment) -> SavedViewsFixtureMode? {
+        let requested = raw ?? environment[environmentKey]
+        guard let requested, !requested.isEmpty else { return nil }
+        guard let mode = mode(for: requested) else {
+            let message = "GHPR_SAVED_VIEWS_FIXTURE=\(requested) is not one of \(allCases.map(\.rawValue))"
+            NSLog("%@", message)
+            assertionFailure(message)
+            return nil
+        }
+        return mode
+    }
+
+    static let environmentKey = "GHPR_SAVED_VIEWS_FIXTURE"
+
+    /// The seed for this mode: one milestone view, visible, pinned so it also carries a shortcut.
+    ///
+    /// Every mode carries an evaluation — a mode with none would exercise "no answer this round",
+    /// which is a different question from any of these four.
+    func seed() -> SavedViewsFixtureSeed {
+        let fetchedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let unknown = self == .membershipUnknown
+        let counts: (merged: Int, open: Int) = self == .zeroOfZero ? (0, 0) : (2, 1)
+        let progress = SavedViewMilestoneProgress(
+            repository: "kong/kong",
+            title: "Milestone 1.0",
+            mergedCount: counts.merged,
+            openCount: counts.open,
+            closedUnmergedCount: 0,
+            fetchedAt: fetchedAt
+        )
+        // These numbers name pull requests the fixture host really loads, so a row in this list can be
+        // matched to a snapshot row and show real CI and review. The last one is deliberately not in
+        // the list: one screen carries both kinds, which is the contrast a matched row has to be read
+        // against. The counts are unchanged, so every existing case still sees the same rows.
+        var rows: [SavedViewEvaluationPR] = self == .zeroOfZero ? [] : [
+            Self.row(number: 1001),
+            Self.row(number: 1002, repository: "example/a-very-long-repository-name-for-native-panel-layout"),
+            Self.row(number: 9999)
+        ]
+        if self == .filterRows {
+            // A tracked row with no native conflict or CI failure exercises the view-rule
+            // badges even when the native indicators have nothing to draw.
+            rows[0] = Self.row(number: 1001, blocked: true)
+        }
+        let answer = SavedViewEvaluation(
+            id: Self.viewID,
+            name: "Milestone",
+            kind: SavedViewKind.milestone.rawValue,
+            scope: SavedViewScope.personal.rawValue,
+            isPinned: true,
+            isHidden: false,
+            lastSyncedAt: fetchedAt,
+            prs: rows,
+            membershipKnown: !unknown,
+            progress: progress,
+            incompleteSources: []
+        )
+        let view = SavedViewDefinition(
+            id: Self.viewID,
+            name: "Milestone",
+            icon: "flag",
+            kind: .milestone,
+            display: ViewDisplay(pinned: true)
+        )
+        var views = [view]
+        var evaluations = [Self.viewID: answer]
+        if self == .filterRows, let mention = rows.last,
+           let mentionsView = BuiltinViews.definitions.first(where: { $0.id == BuiltinViews.mentionsID }) {
+            views.append(mentionsView)
+            evaluations[mentionsView.id] = SavedViewEvaluation(
+                id: mentionsView.id, name: mentionsView.name, kind: mentionsView.kind.rawValue,
+                scope: mentionsView.scope.rawValue, isPinned: false, isHidden: false,
+                lastSyncedAt: fetchedAt, prs: [mention], membershipKnown: true,
+                progress: nil, incompleteSources: []
+            )
+        }
+        return SavedViewsFixtureSeed(views: views, evaluations: evaluations, load: .received)
+    }
+
+    private static func row(
+        number: Int,
+        repository: String = "example/project",
+        blocked: Bool = false
+    ) -> SavedViewEvaluationPR {
+        SavedViewEvaluationPR(
+            repository: repository,
+            number: number,
+            title: "PR \(number)",
+            authorLogin: "alice",
+            url: URL(string: "https://github.com/\(repository)/pull/\(number)")!,
+            stageRaw: PRStage.inReview.rawValue,
+            actorRaw: NextActor.reviewer.rawValue,
+            blockers: blocked ? [BlockerKind.mergeConflict, .ciFailed, .stale, .unassignedReview].map {
+                SavedViewAPIBlocker(kind: $0.rawValue, isBlocking: true, severity: 3, count: nil, since: nil)
+            } : [],
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_000 + Double(number)),
+            mergedAt: nil
+        )
+    }
+}
+#endif

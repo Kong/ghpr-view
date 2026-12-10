@@ -6631,6 +6631,40 @@ extension GitHubAPIClient {
         operation: String,
         variables: [String: Any]? = nil
     ) async throws -> Data {
+        let result = try await monitorExecuteGraphQLToleratingFieldErrors(
+            query: query,
+            operation: operation,
+            variables: variables
+        )
+        if !result.errors.isEmpty {
+            throw MonitorTransportError.graphQLErrors(result.errors, paths: result.paths)
+        }
+        return result.data
+    }
+
+    struct MonitorTolerantGraphQLResult {
+        /// Always present: a response whose `data` was not an object is rejected instead.
+        var data: Data
+        /// `errors[].message` of a field-level error. The response may still carry usable
+        /// partial `data`, which is why this is returned instead of thrown.
+        var errors: [String]
+        /// `errors[].path` for each error, so the caller can tell which field was rejected.
+        var paths: [[String]]
+        /// `X-RateLimit-Remaining` of this response, so a caller can decide whether the
+        /// next, optional request still fits in the budget without racing a published value.
+        var remainingRateLimit: Int?
+
+        var rejectedFieldNames: Set<String> { Set(paths.compactMap { $0.last }) }
+    }
+
+    /// Same transport as `monitorExecuteGraphQL`, except a field-level GraphQL error is
+    /// returned together with whatever `data` came back instead of failing the read.
+    /// Only Saved Views' capture uses this: the monitor's own commit paths stay strict.
+    func monitorExecuteGraphQLToleratingFieldErrors(
+        query: String,
+        operation: String,
+        variables: [String: Any]? = nil
+    ) async throws -> MonitorTolerantGraphQLResult {
         var request = URLRequest(url: graphQLURL)
         request.httpMethod = "POST"
         let requestToken = currentToken()
@@ -6658,19 +6692,29 @@ extension GitHubAPIClient {
                     guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                         throw MonitorTransportError.invalidResponse
                     }
-                    let errors = (json["errors"] as? [[String: Any]])?
-                        .compactMap { $0["message"] as? String } ?? []
+                    let errorObjects = json["errors"] as? [[String: Any]] ?? []
+                    let errors = errorObjects.compactMap { $0["message"] as? String }
+                    if errors.contains(where: Self.isAuthenticationFailureMessage) {
+                        reportUnauthorized(rejectedToken: requestToken)
+                        throw MonitorTransportError.unauthorized
+                    }
+                    let paths = errorObjects.map { object -> [String] in
+                        (object["path"] as? [Any])?.map { "\($0)" } ?? []
+                    }
+                    // A pure field error still leaves usable `data`; the caller decides
+                    // whether that partial read is enough.
+                    if json["data"] is [String: Any] {
+                        return MonitorTolerantGraphQLResult(
+                            data: data,
+                            errors: errors,
+                            paths: paths,
+                            remainingRateLimit: Self.rateLimitInfo(from: httpResponse)?.remaining
+                        )
+                    }
                     if !errors.isEmpty {
-                        if errors.contains(where: Self.isAuthenticationFailureMessage) {
-                            reportUnauthorized(rejectedToken: requestToken)
-                            throw MonitorTransportError.unauthorized
-                        }
-                        throw MonitorTransportError.graphQLErrors(errors)
+                        throw MonitorTransportError.graphQLErrors(errors, paths: paths)
                     }
-                    guard json["data"] is [String: Any] else {
-                        throw MonitorTransportError.invalidResponse
-                    }
-                    return data
+                    throw MonitorTransportError.invalidResponse
                 case 401:
                     reportUnauthorized(rejectedToken: requestToken)
                     throw MonitorTransportError.unauthorized

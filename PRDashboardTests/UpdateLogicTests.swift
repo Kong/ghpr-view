@@ -2886,8 +2886,7 @@ final class UpdateLogicTests: XCTestCase {
             category: .authored,
             reviewThreads: [makeReviewThread(id: "menu-markall-unread")]
         )
-        controller.updateBadge(
-            prList: PRList(
+        controller.updateListContext( PRList(
                 lastUpdated: Date(),
                 pullRequests: [unread],
                 mentionedPullRequests: [],
@@ -2905,7 +2904,7 @@ final class UpdateLogicTests: XCTestCase {
         enabledMenu.performActionForItem(at: markAllIndex)
         XCTAssertEqual(markAllInvocations, 1, "The status menu item must invoke the mark-all callback")
 
-        controller.updateBadge(prList: .empty)
+        controller.updateListContext(.empty)
         XCTAssertFalse(
             controller.makeContextMenu().items[markAllIndex].isEnabled,
             "No authored unread threads must disable the bulk action"

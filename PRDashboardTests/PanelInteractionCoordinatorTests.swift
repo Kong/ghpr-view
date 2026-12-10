@@ -125,6 +125,42 @@ final class PanelInteractionCoordinatorTests: XCTestCase {
         XCTAssertTrue(coordinator.protectedGeometry.isEmpty)
     }
 
+    func testArrowKeysDoNotSelectRowsWhileASavedViewListIsDisplayed() {
+        let coordinator = PanelInteractionCoordinator()
+        coordinator.receive(snapshot: snapshot([pr(1), pr(2)]))
+        XCTAssertEqual(ids(coordinator), [1, 2], "Precondition: the ordinary projection has rows")
+        coordinator.isSavedViewListDisplayed = { true }
+        coordinator.moveSelection(1)
+        XCTAssertNil(coordinator.selectedRowID, "A row that is not on screen must not take the keyboard selection")
+        coordinator.moveSelection(-1)
+        XCTAssertNil(coordinator.selectedRowID, "Walking backwards off the end is the same mistake")
+        coordinator.isSavedViewListDisplayed = { false }
+        coordinator.moveSelection(1)
+        XCTAssertEqual(coordinator.selectedRowID, rowID(1), "The arrow keys return when the ordinary list does")
+        coordinator.moveSelection(1)
+        XCTAssertEqual(coordinator.selectedRowID, rowID(2), "And they keep moving after that")
+    }
+
+    func testReturnDoesNotOpenAPRWhileASavedViewListIsDisplayed() {
+        let coordinator = PanelInteractionCoordinator()
+        coordinator.receive(snapshot: snapshot([pr(1), pr(2)]))
+        var opened: [Int] = []
+        coordinator.onOpenRow = { opened.append($0) }
+        // Selected while All was on screen; the selection outlives the list it came from.
+        coordinator.select(rowID(1))
+        let temporaryDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+        let controller = SavedViewUIStateController(store: SavedViewUIStateStore(directory: temporaryDirectory))
+        controller.viewsDidChange([SavedViewListItem(id: "example", order: 0, isPinned: true, isHidden: false)])
+        coordinator.isSavedViewListDisplayed = { controller.menuBarListViewID != nil }
+        controller.select("example", on: .menuBar)
+        coordinator.activate(rowID(1))
+        XCTAssertTrue(opened.isEmpty, "Return must not open a row the reader cannot see")
+        controller.select(nil, on: .menuBar)
+        coordinator.activate(rowID(1))
+        XCTAssertEqual(opened, [1], "The legacy route returns when the ordinary list does")
+    }
+
     func testVanishedSlotCannotActivateOrFallThroughToNeighbor() {
         let coordinator = PanelInteractionCoordinator()
         coordinator.receive(snapshot: snapshot([pr(1), pr(2)]))

@@ -171,6 +171,8 @@ protocol PRManagerType: AnyObject {
 @MainActor
 final class PRManager: PRManagerType, ObservableObject {
     @Published private(set) var prList: PRList = .empty
+    // A boot-time empty list and the cached projection are not proof of a complete open set.
+    private(set) var lastPublishedOpenPRRoundAt: Date?
     @Published private(set) var refreshState: RefreshState = .idle
     @Published private(set) var rateLimitInfo: RateLimitInfo = .empty
     @Published private(set) var restRateLimitInfo: RateLimitInfo = .empty
@@ -853,6 +855,7 @@ final class PRManager: PRManagerType, ObservableObject {
                 ) else {
                     return
                 }
+                self.lastPublishedOpenPRRoundAt = newPRList.lastUpdated
                 self.prList = newPRList
                 self.applyReadState(to: &self.prList)
                 self.refreshState = .idle
@@ -1540,6 +1543,7 @@ final class PRManager: PRManagerType, ObservableObject {
 
     private func cancelRefreshWork(reason: String) {
         foregroundRefreshGeneration += 1
+        lastPublishedOpenPRRoundAt = nil
         activeRefreshTask?.cancel()
         activeRefreshTask = nil
         queuedRefresh = false

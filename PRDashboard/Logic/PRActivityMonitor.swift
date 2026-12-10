@@ -1340,6 +1340,9 @@ extension PRActionItem {
 ///   configuration switch discards in-flight results from the old generation.
 @MainActor
 final class PRActivityMonitor: ObservableObject {
+    /// Called after every observation pass with what the pass actually read. Nil unless a consumer
+    /// needs the evidence.
+    var onObservationPass: (@MainActor (MonitorSnapshotOutcome, [MonitoredPR]) -> Void)?
     @Published private(set) var snapshot: PRActivitySnapshot = .idle
 
     /// Observation passes are no closer together than this, independent of the UI
@@ -1586,6 +1589,10 @@ final class PRActivityMonitor: ObservableObject {
             )
             guard passGeneration == generation else { return }
             apply(observations: outcome, to: &candidate, viewer: identity, newEvents: &newEvents, now: now)
+            // Handed to whoever needs this pass's evidence. Saved Views maps it into the evaluation
+            // engine's input here rather than re-reading anything: a second read would be a second
+            // answer about the same pass.
+            onObservationPass?(outcome, targets)
             if let deferral = outcome.deferralReason {
                 logger.warning("Monitor pass deferred: \(deferral.kind.rawValue, privacy: .public) \(deferral.detail ?? "", privacy: .public)")
             }

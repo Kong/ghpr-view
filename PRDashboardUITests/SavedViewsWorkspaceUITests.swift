@@ -1,0 +1,18 @@
+import XCTest
+
+/// The rail's management button opens Settings directly on Views, including when All is selected.
+final class SavedViewsWorkspaceUITests: XCTestCase {
+    override func setUpWithError() throws { continueAfterFailure = false }
+
+    func testTheRailShortcutOpensSettingsOnViews() {
+        let app = UIUXPanelLaunch.open(fixture: "2of1", count: 3)
+        let openSettings = app.descendants(matching: .any).matching(identifier: "panel-saved-view-settings").firstMatch
+        XCTAssertTrue(openSettings.waitForExistence(timeout: 10))
+        XCTAssertTrue(openSettings.isHittable)
+        openSettings.click()
+        let settings = app.windows["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10), "The route opens the native Settings window")
+        XCTAssertTrue(settings.descendants(matching: .any).matching(identifier: "settings-views-save").firstMatch
+            .waitForExistence(timeout: 10), "It should land directly on Views, without clicking the sidebar")
+    }
+}

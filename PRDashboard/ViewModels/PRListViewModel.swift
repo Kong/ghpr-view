@@ -328,6 +328,20 @@ final class PRListViewModel: ObservableObject {
         invalidateSnapshot()
     }
 
+    /// The projection the Saved Views panel reads: same list, no legacy facet selections.
+    ///
+    /// Deliberately a second entry point rather than a flag on the first one — the legacy window
+    /// must keep applying its own selections, and two named readers cannot get that backwards.
+    var savedViewsPanelProjection: PRPanelProjection {
+        projectionCache.projection(revision: presentationRevision, mode: .savedViews, now: Date()) { now in
+            PRPanelProjection.make(
+                prList: prList, searchText: searchText,
+                selections: SavedViewsPanelInput.selections(activeFacetSelections, usesLegacyFilters: false),
+                pinnedIdentifiers: pinnedPRIdentifiers, configuration: presentationConfiguration, now: now
+            )
+        }
+    }
+
     var panelProjection: PRPanelProjection {
         projectionCache.projection(revision: presentationRevision, now: Date()) { now in
             PRPanelProjection.make(

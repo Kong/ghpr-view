@@ -7,6 +7,12 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import {
+  registerSavedViewsResources,
+  registerSavedViewsTools,
+  type SavedViewsResponse,
+  type SavedViewsTransport,
+} from "./saved-views.js";
+import {
   registerImportReviewTool,
   type ImportReviewResult,
   type ImportReviewSocketRequest,
@@ -825,6 +831,12 @@ server.tool(
 );
 
 registerImportReviewTool(server, importReviewOverSocket);
+
+// Saved Views: the app evaluates and renders; these tools only carry the request and the answer.
+const savedViewsTransport: SavedViewsTransport = (request) =>
+  sendRequest(request as unknown as SocketRequest) as unknown as Promise<SavedViewsResponse>;
+registerSavedViewsTools(server, savedViewsTransport);
+registerSavedViewsResources(server, savedViewsTransport);
 
 async function main() {
   const transport = new StdioServerTransport();

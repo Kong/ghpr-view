@@ -1,0 +1,44 @@
+import AppKit
+import SwiftUI
+
+/// Opening the workspace window, in one place.
+///
+/// The app route and the UI-test host must not have two versions of "open the workspace": a fixture
+/// that opened the window its own way would prove the fixture, not the app. Both call this.
+@MainActor
+enum SavedViewsWorkspaceWindow {
+    static let accessibilityIdentifier = "saved-views-workspace-window"
+
+    /// Shows the window, creating it on first use and retargeting it afterwards.
+    @discardableResult
+    static func show(
+        viewID: String,
+        model: SavedViewWorkspaceModel,
+        reusing window: inout NSWindow?,
+        delegate: NSWindowDelegate? = nil
+    ) -> NSWindow {
+        let content = NSHostingController(rootView: SavedViewWorkspaceView(model: model, initialViewID: viewID))
+
+        if let existing = window {
+            existing.contentViewController = content
+        } else {
+            let created = NSWindow(contentViewController: content)
+            created.title = String(localized: "Saved Views")
+            created.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            created.setContentSize(NSSize(width: 980, height: 600))
+            created.minSize = NSSize(width: 760, height: 420)
+            created.center()
+            created.isReleasedWhenClosed = false
+            created.delegate = delegate
+            created.setAccessibilityIdentifier(accessibilityIdentifier)
+            window = created
+        }
+
+        if window?.isMiniaturized == true {
+            window?.deminiaturize(nil)
+        }
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        return window!
+    }
+}

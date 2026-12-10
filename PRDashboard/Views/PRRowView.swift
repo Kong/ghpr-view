@@ -64,6 +64,155 @@ final class MenuTracker: ObservableObject {
     }
 }
 
+/// The shared visual layout for a tracked PR and an external Saved View member.
+/// The latter supplies only evidence it actually carries, never a synthetic PullRequest.
+struct PRRowLayout<Title: View, Signals: View, Supplementary: View, Trailing: View>: View {
+    let repository: String
+    let number: Int
+    let author: String?
+    let avatarURL: URL?
+    let time: String
+    let timeHelp: String
+    let isPinned: Bool
+    let query: String
+    @ViewBuilder let title: () -> Title
+    @ViewBuilder let signals: () -> Signals
+    @ViewBuilder let supplementary: () -> Supplementary
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            CachedAvatarView(url: avatarURL, authorInitial: author ?? "?")
+                .frame(width: 28, height: 28)
+                .clipShape(Circle())
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    if isPinned { Image(systemName: "pin.fill").foregroundColor(.orange) }
+                    SearchHighlightedText(text: repository, query: query)
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1).truncationMode(.middle)
+                    SearchHighlightedText(text: "#\(number)", query: query).fixedSize().monospacedDigit()
+                    Spacer(minLength: 4)
+                    Text(time).fixedSize().help(timeHelp).accessibilityLabel(timeHelp)
+                }
+                .font(.system(size: 11))
+                .foregroundColor(.secondary)
+                .allowsHitTesting(false)
+                title()
+                PRSignalLayout(spacing: 8, lineSpacing: 4) {
+                    if let author {
+                        SearchHighlightedText(text: author, query: query)
+                            .foregroundColor(.secondary).allowsHitTesting(false)
+                    }
+                    signals()
+                }
+                .font(.system(size: 11))
+                supplementary()
+            }
+            trailing()
+        }
+        .padding(.vertical, 6)
+        .padding(.horizontal, 8)
+    }
+}
+
+struct SavedViewBlockerSignals: View {
+    let blockers: [SavedViewAPIBlocker]
+    var hasNativeConflict = false
+    var hasNativeCIFailure = false
+
+    nonisolated static func visibleBlockers(
+        _ blockers: [SavedViewAPIBlocker],
+        hasNativeConflict: Bool,
+        hasNativeCIFailure: Bool
+    ) -> [SavedViewAPIBlocker] {
+        var seen = Set<String>()
+        return blockers.filter { blocker in
+            guard blocker.isBlocking else { return false }
+            switch BlockerKind(rawValue: blocker.kind) {
+            case .mergeConflict where hasNativeConflict: return false
+            case .ciFailed where hasNativeCIFailure: return false
+            default: return seen.insert(blocker.kind).inserted
+            }
+        }
+    }
+
+    var body: some View {
+        let visible = Self.visibleBlockers(blockers, hasNativeConflict: hasNativeConflict,
+                                          hasNativeCIFailure: hasNativeCIFailure)
+        ForEach(visible, id: \.kind) { blocker in
+            let badge = Self.presentation(for: blocker.kind)
+            Label(badge.title, systemImage: badge.symbol)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(badge.tint)
+                .fixedSize(horizontal: true, vertical: false)
+                .prRowBadgeSurface(badge.tint.opacity(0.14))
+                .delayedHoverTooltip(String(localized: "\(badge.title) — from this view's rule"))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text("\(badge.title), from this view's rule"))
+                .accessibilityIdentifier("pr-saved-view-blocker-\(blocker.kind)")
+        }
+    }
+
+    private static func presentation(for raw: String) -> (title: String, symbol: String, tint: Color) {
+        switch BlockerKind(rawValue: raw) {
+        case .mergeConflict: return (String(localized: "Conflict"), "exclamationmark.triangle.fill", .red)
+        case .ciFailed: return (String(localized: "CI failed"), "xmark.circle.fill", .red)
+        case .stale: return (String(localized: "Stalled"), "clock", .orange)
+        case .unassignedReview: return (String(localized: "Review overdue"), "person.crop.circle.badge.clock", .orange)
+        case .changesRequested: return (String(localized: "Changes requested"), "arrow.uturn.backward", .orange)
+        case .unresolvedThreads: return (String(localized: "Unresolved threads"), "bubble.left.fill", .orange)
+        default:
+            let title = raw.isEmpty ? String(localized: "Blocked")
+                : raw.replacingOccurrences(of: "_", with: " ").capitalized
+            return (title, "exclamationmark.triangle.fill", .orange)
+        }
+    }
+}
+
+/// External members get native row spacing and an avatar placeholder, not invented review or CI.
+struct ExternalSavedPRRow: View {
+    let row: SavedViewRow
+    let onOpen: () -> Void
+    var onPin: (() -> Void)? = nil
+
+    var body: some View {
+        let time = row.updatedAt.formatted(date: .abbreviated, time: .shortened)
+        PRRowLayout(repository: row.ref.repository, number: row.ref.number, author: row.authorLogin,
+                    avatarURL: nil, time: time, timeHelp: time, isPinned: row.isPinned, query: "") {
+            Text(row.title).font(.system(size: 13, weight: .medium)).lineLimit(2)
+                .lineSpacing(1).fixedSize(horizontal: false, vertical: true)
+                .allowsHitTesting(false)
+        } signals: {
+            Label("CI and review not collected", systemImage: "questionmark.circle")
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("pr-saved-view-evidence-unavailable")
+            SavedViewBlockerSignals(blockers: row.blockers)
+        } supplementary: {
+            EmptyView()
+        } trailing: {
+            // Reserve the same trailing width as the matched row’s detail button.
+            Color.clear.frame(width: 28, height: 28).allowsHitTesting(false)
+        }
+        .background {
+            Button(action: onOpen) { Rectangle().fill(.clear).contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open \(row.ref.repository) #\(row.ref.number), \(row.title)")
+                .accessibilityIdentifier("panel-saved-open-\(row.ref.identifier)")
+        }
+        .contextMenu {
+            Button("Open in Browser", action: onOpen)
+            Button("Copy URL") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(row.url.absoluteString, forType: .string)
+            }
+            if let onPin { Button(row.isPinned ? "Unpin" : "Pin to Top", action: onPin) }
+        }
+    }
+}
+
 struct PRRowView: View {
     let pr: PullRequest
     let onOpen: () -> Void
@@ -96,12 +245,14 @@ struct PRRowView: View {
     var showMyReviewStatus: Bool = false
     var showCmuxStatus: Bool = false
     var jiraMetadataEnabled: Bool = false
+    var showJiraTicket: Bool = true
     var searchText: String = ""
     var onboardingManager: OnboardingManager? = nil
     var approvalOnboardingPRID: Int? = nil
     var reviewStatusOnboardingPRID: Int? = nil
     var now: Date? = nil
     var latestFactsDescription: String? = nil
+    var savedViewBlockers: [SavedViewAPIBlocker] = []
     @Environment(\.allowsRemoteAvatars) private var allowsRemoteAvatars
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -189,117 +340,94 @@ struct PRRowView: View {
         let profile = PerformanceProfile.begin("RowBody")
         defer { PerformanceProfile.end(profile) }
         #endif
-        return HStack(alignment: .top, spacing: 8) {
-                CachedAvatarView(url: pr.authorAvatarURL, authorInitial: pr.author)
-                    .frame(width: 28, height: 28)
-                    .clipShape(Circle())
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        if isPinned {
-                            Image(systemName: "pin.fill").foregroundColor(.orange)
+        return PRRowLayout(
+            repository: pr.repoFullName, number: pr.number, author: pr.author,
+            avatarURL: pr.authorAvatarURL, time: timeDisplay, timeHelp: timeHelp,
+            isPinned: isPinned, query: searchHighlightQuery
+        ) {
+            SearchHighlightedText(text: pr.title, query: searchHighlightQuery)
+                .font(.system(size: 13, weight: .medium))
+                .lineLimit(2)
+                .lineSpacing(1)
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundColor(.primary)
+                .allowsHitTesting(false)
+                .prHoverDetail(
+                    pr,
+                    onOpenJira: onOpenJira,
+                    onUpdateBranchWithRebase: updateBranchWithRebaseAction,
+                    onLoadHoverDetail: onLoadHoverDetail,
+                    isUpdatingBranch: isUpdatingBranch,
+                    isLoadingHoverDetail: isLoadingHoverDetail,
+                    jiraMetadataEnabled: jiraMetadataEnabled,
+                    allowsRemoteAvatars: allowsRemoteAvatars,
+                    reduceMotion: reduceMotion,
+                    focusedRequest: detailRequest
+                )
+        } signals: {
+            if showJiraTicket, let ticket = pr.jiraTicket {
+                Button { onOpenJira(ticket) } label: {
+                    SearchHighlightedText(text: ticket, query: searchHighlightQuery)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.accentColor)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background {
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(reduceTransparency
+                                    ? Color(nsColor: .controlBackgroundColor)
+                                    : Color.accentColor.opacity(0.07))
                         }
-                        SearchHighlightedText(text: pr.repoFullName, query: searchHighlightQuery)
-                            .font(.system(size: 11, weight: .medium))
-                            .lineLimit(1).truncationMode(.middle)
-                        SearchHighlightedText(text: "#\(pr.number)", query: searchHighlightQuery)
-                            .fixedSize()
-                            .monospacedDigit()
-                        Spacer(minLength: 4)
-                        Text(timeDisplay).fixedSize().help(timeHelp).accessibilityLabel(timeHelp)
-                    }
-                    .font(.system(size: 11))
-                    .foregroundColor(.secondary)
-                    .allowsHitTesting(false)
-
-                    SearchHighlightedText(text: pr.title, query: searchHighlightQuery)
-                        .font(.system(size: 13, weight: .medium))
-                        .lineLimit(2)
-                        .lineSpacing(1)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .foregroundColor(.primary)
-                        .allowsHitTesting(false)
-                        .prHoverDetail(
-                            pr,
-                            onOpenJira: onOpenJira,
-                            onUpdateBranchWithRebase: updateBranchWithRebaseAction,
-                            onLoadHoverDetail: onLoadHoverDetail,
-                            isUpdatingBranch: isUpdatingBranch,
-                            isLoadingHoverDetail: isLoadingHoverDetail,
-                            jiraMetadataEnabled: jiraMetadataEnabled,
-                            allowsRemoteAvatars: allowsRemoteAvatars,
-                            reduceMotion: reduceMotion,
-                            focusedRequest: detailRequest
-                        )
-
-                    PRSignalLayout(spacing: 8, lineSpacing: 4) {
-                        SearchHighlightedText(text: pr.author, query: searchHighlightQuery)
-                            .foregroundColor(.secondary).allowsHitTesting(false)
-                        if let ticket = pr.jiraTicket {
-                            Button { onOpenJira(ticket) } label: {
-                                SearchHighlightedText(text: ticket, query: searchHighlightQuery)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(.accentColor)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background {
-                                        RoundedRectangle(cornerRadius: 4)
-                                            .fill(reduceTransparency
-                                                ? Color(nsColor: .controlBackgroundColor)
-                                                : Color.accentColor.opacity(0.07))
-                                    }
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: 4)
-                                            .stroke(colorSchemeContrast == .increased
-                                                ? Color.primary : Color.clear,
-                                                lineWidth: colorSchemeContrast == .increased ? 1 : 0)
-                                    }
-                                    .frame(minHeight: 28)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Open Jira issue \(ticket)")
-                            .delayedHoverTooltip(String(localized: "This is the Jira ticket linked to this PR."))
-                            .accessibilityIdentifier("pr-jira-\(pr.id)")
-                            .panelControlGeometry("jira")
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 4)
+                                .stroke(colorSchemeContrast == .increased
+                                    ? Color.primary : Color.clear,
+                                    lineWidth: colorSchemeContrast == .increased ? 1 : 0)
                         }
-                        coreSignals
-                            .environment(\.compactPRRowBadges, true)
-                            .allowsHitTesting(false)
-                        if isOpening {
-                            if reduceMotion {
-                                Text("Opening…").foregroundColor(.secondary)
-                            } else {
-                                ProgressView().controlSize(.mini)
-                            }
-                        }
-                    }
-                    .font(.system(size: 11))
-
-                    if let searchMatchContext {
-                        SearchMatchContextView(context: searchMatchContext, query: searchHighlightQuery)
-                            .allowsHitTesting(false)
-                    }
-                }
-
-                Button { detailRequest &+= 1 } label: {
-                    Image(systemName: "info.circle")
-                        .font(.system(size: 14))
-                        .frame(width: 28, height: 28)
+                        .frame(minHeight: 28)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Details")
-                .accessibilityLabel("Details for PR #\(pr.number)")
-                .accessibilityIdentifier("pr-details-\(pr.id)")
-                .panelControlGeometry("details")
+                .accessibilityLabel("Open Jira issue \(ticket)")
+                .delayedHoverTooltip(String(localized: "This is the Jira ticket linked to this PR."))
+                .accessibilityIdentifier("pr-jira-\(pr.id)")
+                .panelControlGeometry("jira")
             }
-            .padding(.vertical, 6)
-            .padding(.horizontal, 8)
+            coreSignals
+                .environment(\.compactPRRowBadges, true)
+                .allowsHitTesting(false)
+            if isOpening {
+                if reduceMotion {
+                    Text("Opening…").foregroundColor(.secondary)
+                } else {
+                    ProgressView().controlSize(.mini)
+                }
+            }
+            SavedViewBlockerSignals(
+                blockers: savedViewBlockers,
+                hasNativeConflict: showConflictStatus && pr.hasBaseConflicts,
+                hasNativeCIFailure: showCIStatus && pr.ciStatus == .failure
+            )
+        } supplementary: {
+            if let searchMatchContext {
+                SearchMatchContextView(context: searchMatchContext, query: searchHighlightQuery)
+                    .allowsHitTesting(false)
+            }
+        } trailing: {
+            Button { detailRequest &+= 1 } label: {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 14))
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Details")
+            .accessibilityLabel("Details for PR #\(pr.number)")
+            .accessibilityIdentifier("pr-details-\(pr.id)")
+            .panelControlGeometry("details")
+        }
         .background {
             Button(action: onOpen) {
                 Rectangle().fill(Color.clear).contentShape(Rectangle())
@@ -807,7 +935,10 @@ private enum PRHoverDetailPalette {
     )
     static let shadow = NSColor(calibratedWhite: 0.0, alpha: 0.25)
 }
-private extension View {
+/// Deliberately not private: the hover detail is the All list's own, and the saved-view card
+/// renders the same rows. Sharing the one implementation is what keeps the two lists from
+/// drifting; a second copy here would be the start of two hover details that disagree.
+extension View {
     func prHoverDetail(
         _ pr: PullRequest,
         onOpenJira: @escaping (String) -> Void,

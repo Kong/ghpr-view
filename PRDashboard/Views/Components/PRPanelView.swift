@@ -35,6 +35,12 @@ struct PRPanelView: View {
     @Binding var searchText: String
     @ObservedObject var interaction: PanelInteractionCoordinator
     var onboardingManager: OnboardingManager? = nil
+    /// Saved Views in the menu bar entry, from the new `views.json` runtime. Nil until the app
+    /// wires it: the panel then draws exactly what it drew before this file existed.
+    ///
+    /// Deliberately **not** named `savedViews`: `snapshot.savedViews` is a different, older feature
+    /// (UUID ids, facet selections, `UserDefaults`), also drawn by this panel in `FacetFilterPanel`.
+    var savedViewsContext: PRPanelSavedViewsContext? = nil
     var searchFocusRequest: UInt64 = 0
     var onSearchCompositionChanged: (Bool) -> Void = { _ in }
     var onSearchEscape: (() -> Void)? = nil
@@ -62,7 +68,10 @@ struct PRPanelView: View {
 
     private var layoutSnapshot: PRPanelSnapshot { interaction.displayedSnapshot ?? snapshot }
     private var layoutProjection: PRPanelProjection { interaction.displayedStructure ?? layoutSnapshot.projection }
-    private var selectedCategory: PRPanelCategory { interaction.selectedCategory }
+    /// The category this panel actually honours: the old one only where the old filters still exist.
+    private var selectedCategory: PRPanelCategory {
+        SavedViewsPanelInput.category(interaction.selectedCategory, usesLegacyFilters: showsLegacyFilters)
+    }
     @State private var badgeRects: [PRPanelCategory: CGRect] = [:]
 
     /// An active badge filter adds a glyph to the count, and a three-character count is wider
@@ -193,27 +202,47 @@ struct PRPanelView: View {
         .onPreferenceChange(FirstReviewStatusBadgeIDPreferenceKey.self) { firstVisibleReviewStatusPRID = $0 }
     }
 
+    private var nativeSavedViewsContext: PRPanelSavedViewsContext? {
+        guard var context = savedViewsContext else { return nil }
+        context.nativeRow = { row, pr, togglePin in
+            AnyView(makeRow(nil, pr: pr, savedView: row, onSavedPin: togglePin))
+        }
+        return context
+    }
+
     private func panelContent(facetHeight: CGFloat) -> some View {
         let snapshot = layoutSnapshot
         return VStack(spacing: 0) {
             headerView
-            facetSection(facetHeight: facetHeight)
+            facetSection(facetHeight: showsLegacyFilters ? facetHeight : 0)
             Divider()
 
-            if interaction.selectedCategory == .mentions {
-                prListView
-            } else if snapshot.prList.isLoading && !snapshot.prList.hasUsableData {
-                loadingView
-            } else if !snapshot.prList.hasUsableData, let error = snapshot.prList.error {
-                errorView(error)
-            } else if !snapshot.prList.hasUsableData && selectedCategory == selectedCategory.tab {
-                emptyView
+            if let savedViewsContext = nativeSavedViewsContext {
+                // The Saved Views area observes the controller itself, so a selection change
+                // re-renders here without this view holding a second copy of the selection.
+                PRPanelSavedViewsArea(context: savedViewsContext, fallback: AnyView(listBody(snapshot)))
             } else {
-                prListView
+                listBody(snapshot)
             }
 
             Divider()
             footerView
+        }
+    }
+
+    /// The panel's ordinary body: whatever it drew before Saved Views existed.
+    @ViewBuilder
+    private func listBody(_ snapshot: PRPanelSnapshot) -> some View {
+        if selectedCategory == .mentions {
+            prListView
+        } else if snapshot.prList.isLoading && !snapshot.prList.hasUsableData {
+            loadingView
+        } else if !snapshot.prList.hasUsableData, let error = snapshot.prList.error {
+            errorView(error)
+        } else if !snapshot.prList.hasUsableData && selectedCategory == selectedCategory.tab {
+            emptyView
+        } else {
+            prListView
         }
     }
 
@@ -258,6 +287,7 @@ struct PRPanelView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: PanelMetrics.toolSize)
 
+                if showsLegacyFilters {
                 Button {
                     interaction.toggleFacetPanel()
                 } label: {
@@ -272,6 +302,23 @@ struct PRPanelView: View {
                 .accessibilityValue(interaction.displayedFacetPanel ? "Expanded" : "Collapsed")
                 .accessibilityIdentifier("panel-filter")
                 .panelOnboardingAnchor(onboardingManager, step: .filter)
+                }
+
+                if let controller = savedViewsContext?.controller {
+                    Button {
+                        // The same selection a pinned Mentions slot makes: the body is decided by the
+                        // controller, so a category flag could leave the previous view on screen.
+                        controller.select(BuiltinViews.mentionsID, on: .menuBar)
+                    } label: {
+                        Image(systemName: "tray")
+                            .font(.system(size: PanelMetrics.symbolSize))
+                            .frame(minWidth: PanelMetrics.toolSize, minHeight: PanelMetrics.toolSize)
+                    }
+                    .panelToolButton()
+                    .help("Inbox")
+                    .accessibilityLabel("Inbox")
+                    .accessibilityIdentifier("panel-saved-view-inbox")
+                }
 
                 Button(action: triggerRefresh) {
                     Image(systemName: "arrow.clockwise")
@@ -290,10 +337,15 @@ struct PRPanelView: View {
                 .focused($nativeControlFocus, equals: .refresh)
             }
             .frame(minHeight: PanelMetrics.toolbarHeight)
-            categorySelector
-                .padding(.horizontal, 2)
-                .padding(.top, 4)
-                .padding(.bottom, 4)
+            // One bar, not two: the shared rail draws the selection when Saved Views is wired, so
+            // the old category row would be a second appearance for the same choice. It stays for
+            // the unwired panel, where the rail is not there to replace it.
+            if savedViewsContext == nil {
+                categorySelector
+                    .padding(.horizontal, 2)
+                    .padding(.top, 4)
+                    .padding(.bottom, 4)
+            }
 
             if !searchSuggestions.isEmpty || !snapshot.labelSuggestions.isEmpty || !snapshot.facetChips.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -542,7 +594,7 @@ struct PRPanelView: View {
         return ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if interaction.selectedCategory == .mentions { followedSection }
+                    if selectedCategory == .mentions { followedSection }
                     if let followError {
                         Label(followError, systemImage: "exclamationmark.triangle")
                             .font(.caption)
@@ -550,7 +602,7 @@ struct PRPanelView: View {
                             .padding(8)
                     }
                     if let error = snapshot.prList.error { staleDataBanner(error).panelGeometry(.error) }
-                    if interaction.selectedCategory == .all {
+                    if selectedCategory == .all {
                         PRSummaryView(
                             readyToMerge: summary.summaryReadyToMerge,
                             changesRequested: summary.summaryChangesRequested,
@@ -564,11 +616,11 @@ struct PRPanelView: View {
                         .clipped()
                         .panelGeometry(.summary)
                     }
-                    if (interaction.selectedCategory != .mentions || self.snapshot.followedPRs.isEmpty),
-                       interaction.selectedCategory.sections.allSatisfy({ displayedRowIDs(for: $0).isEmpty }) {
+                    if (selectedCategory != .mentions || self.snapshot.followedPRs.isEmpty),
+                       selectedCategory.sections.allSatisfy({ displayedRowIDs(for: $0).isEmpty }) {
                         noMatchingPRs
                     }
-                    ForEach(interaction.selectedCategory.sections, id: \.self) { section in
+                    ForEach(selectedCategory.sections, id: \.self) { section in
                         sectionBlock(section, count: displayedRowIDs(for: section).count,
                                      onboardingStep: onboardingStep(for: section))
                     }
@@ -630,18 +682,30 @@ struct PRPanelView: View {
     }
 
 
+    /// Whether the panel still offers the pre-Saved-Views filters at all.
+    ///
+    /// With Saved Views wired, the funnel and the old category switches are not in this panel: their
+    /// stored configuration stays on disk, but nothing here reads or applies it, so no old selection
+    /// can quietly narrow what `All` shows.
+    private var showsLegacyFilters: Bool { savedViewsContext == nil }
+
+
     private var noMatchingPRs: some View {
         VStack(spacing: 8) {
             Text(noMatchingPRsTitle).font(.headline)
-            if selectedCategory == .myUnread {
+            if showsLegacyFilters, selectedCategory == .myUnread {
                 Button("Show all my PRs") { interaction.selectCategory(.myPRs) }
-            } else if selectedCategory == .reviewAttention {
+            } else if showsLegacyFilters, selectedCategory == .reviewAttention {
                 Button("Show all review PRs") { interaction.selectCategory(.reviews) }
-            } else if selectedCategory != .all {
+            } else if showsLegacyFilters, selectedCategory != .all {
                 Button("Show all categories") { interaction.selectCategory(.all) }
             }
             if !searchText.isEmpty { Button("Clear query") { updateQuery("") } }
-            if !snapshot.activeFacetSelections.isEmpty { Button("Clear filters", action: actions.clearAllFacets) }
+            // No funnel on this path, so no facet bar to clear from: offering the button would
+            // imply a filter the panel is not applying.
+            if showsLegacyFilters, !snapshot.activeFacetSelections.isEmpty {
+                Button("Clear filters", action: actions.clearAllFacets)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(20)
@@ -809,13 +873,14 @@ struct PRPanelView: View {
         }
     }
 
-    private func makeRow(_ id: PRPanelRowID?, pr: PullRequest, followed explicitFollow: MonitoredPR? = nil) -> PRRowView {
+    private func makeRow(_ id: PRPanelRowID?, pr: PullRequest, followed explicitFollow: MonitoredPR? = nil,
+                         savedView: SavedViewRow? = nil, onSavedPin: (() -> Void)? = nil) -> PRRowView {
         let snapshot = layoutSnapshot
         let row = id.map { interaction.rowActions(for: $0, factory: actions.rowActions) } ?? actions.rowActions(pr.id)
         let extensions = snapshot.rowExtensions[pr.id] ?? PRRowExtensionState()
         let latest = interaction.latestFacts[pr.id] ?? pr
         let latestDescription = "\(latest.title), CI \(latest.ciStatus?.rawValue.lowercased() ?? "unavailable"), \(latest.unresolvedCount) unresolved threads, your review \(latest.myReviewStatus.map { String(describing: $0) } ?? "not requested")"
-        let section = id?.section
+        let section = id?.section ?? (savedView != nil && pr.category.isMyPR ? .authored : nil)
         let canPin = section == .authored || section == .reviewRequests
         let followed = explicitFollow ?? self.snapshot.followedPRs.first {
             $0.reference.identifier.caseInsensitiveCompare(pr.pinIdentifier) == .orderedSame
@@ -829,8 +894,8 @@ struct PRPanelView: View {
             onMarkReviewCommentsUnread: section == .authored ? row.onMarkReviewCommentsUnread : nil,
             onRerunFailedCI: row.onRerunFailedCI,
             onUpdateBranchWithRebase: row.onUpdateBranchWithRebase,
-            onLoadHoverDetail: id != nil || interaction.latestFacts[pr.id] != nil ? row.onLoadHoverDetail : nil,
-            onTogglePin: canPin ? row.onTogglePin : nil,
+            onLoadHoverDetail: id != nil || savedView != nil || interaction.latestFacts[pr.id] != nil ? row.onLoadHoverDetail : nil,
+            onTogglePin: onSavedPin ?? (canPin ? row.onTogglePin : nil),
             onAnalyzeCIFailure: row.onAnalyzeCIFailure,
             onOpenRawDiagnostics: row.onOpenRawDiagnostics,
             onRunSkill: row.onRunSkill,
@@ -843,7 +908,7 @@ struct PRPanelView: View {
             extensionRun: extensions.extensionRun,
             extensionAnalysis: extensions.extensionAnalysis,
             extensionTags: extensions.extensionTags,
-            isPinned: canPin && snapshot.pinnedIdentifiers.contains(pr.pinIdentifier),
+            isPinned: savedView?.isPinned ?? (canPin && snapshot.pinnedIdentifiers.contains(pr.pinIdentifier)),
             isOpening: snapshot.openingPRIDs.contains(pr.id),
             isUpdatingBranch: snapshot.updatingBranchPRIDs.contains(pr.id),
             isLoadingHoverDetail: snapshot.loadingHoverDetailPRIDs.contains(pr.id),
@@ -857,7 +922,8 @@ struct PRPanelView: View {
             approvalOnboardingPRID: firstVisibleApprovalPRID,
             reviewStatusOnboardingPRID: firstVisibleReviewStatusPRID,
             now: snapshot.now,
-            latestFactsDescription: latestDescription
+            latestFactsDescription: latestDescription,
+            savedViewBlockers: savedView?.blockers ?? []
         )
     }
 
@@ -871,7 +937,7 @@ struct PRPanelView: View {
             || interaction.focusTarget == .section(section)
             || interaction.scrollAnchor == .section(section)
         if visible {
-            let style = interaction.selectedCategory.sectionHeaderStyle
+            let style = selectedCategory.sectionHeaderStyle
             Section {
                 if style != .collapsible || interaction.isSectionExpanded(section) {
                     sectionRows(section)
@@ -893,7 +959,7 @@ struct PRPanelView: View {
     }
 
     private func displayedRowIDs(for section: PRSectionID) -> [PRPanelRowID] {
-        layoutProjection.displayedRowIDs(for: section, in: interaction.selectedCategory)
+        layoutProjection.displayedRowIDs(for: section, in: selectedCategory)
     }
 
     private func sectionRows(_ section: PRSectionID) -> some View {

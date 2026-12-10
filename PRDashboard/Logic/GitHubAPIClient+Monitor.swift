@@ -5,7 +5,33 @@ private let monitorLogger = Logger(subsystem: "com.prdashboard", category: "Moni
 
 // MARK: - Limits
 
-private enum MonitorAcquisitionLimit {
+/// Whether another rollup page may be fetched. Kept as a pure decision so every branch —
+/// the lost budget figure, the floor, the last page — is testable without a HTTP fixture.
+enum MonitorPageBudget {
+    enum NextPage: Equatable {
+        case fetch
+        /// The downgraded re-read did not say what is left, so the figure from before it is
+        /// one call older and cannot justify another request.
+        case budgetFigureLost
+        case budgetBelowFloor
+    }
+
+    /// Called only when another page is announced, so the last-page case is the caller's.
+    static func nextPage(
+        downgradeReportedRemaining: Bool,
+        remaining: Int?,
+        floor: Int,
+        stopsWhenBudgetLow: Bool
+    ) -> NextPage {
+        // The monitor's own read keeps its original paging behaviour.
+        guard stopsWhenBudgetLow else { return .fetch }
+        guard downgradeReportedRemaining else { return .budgetFigureLost }
+        if let remaining, remaining < floor { return .budgetBelowFloor }
+        return .fetch
+    }
+}
+
+enum MonitorAcquisitionLimit {
     /// Page size for monitor searches, connections and REST pagination.
     static let pageSize = 100
     /// Aliased sub-queries per batch request.
@@ -68,6 +94,9 @@ private struct MonitorBatchOutcome: Sendable {
     var prNodeID: String
     var source: MonitorSourceKind
     var observation: MonitorSourceObservation
+    /// Saved Views' own view of this read, when the source has one. Travels next to the
+    /// observation instead of inside it, so the monitor's write rules are untouched.
+    var capture: MonitorCICapture?
 }
 
 /// Immutable inputs shared by every source collector of one acquisition pass.
@@ -304,6 +333,10 @@ private struct MonitorHeaderPayload: Decodable {
         let baseRefName: String?
         let headRefName: String?
         let updatedAt: Date
+        let mergeable: String?
+        let mergeStateStatus: String?
+        let reviewDecision: String?
+        let headRefOid: String?
         let repository: RepositoryMeta?
         let commits: MonitorCommitsContainer?
     }
@@ -341,6 +374,50 @@ private struct MonitorReviewNode: Decodable {
     let url: URL?
     let submittedAt: Date?
     let commit: Commit?
+}
+
+private struct MonitorOpinionatedReviewsPayload: Decodable {
+    struct Resolution: Decodable {
+        let nodes: [MonitorReviewNode]
+        let pageInfo: MonitorPageInfo?
+    }
+
+    struct PullRequest: Decodable {
+        let latestOpinionatedReviews: Resolution?
+        let commits: MonitorCommitsContainer?
+    }
+
+    struct Repository: Decodable {
+        let pullRequest: PullRequest?
+    }
+
+    let repository: Repository?
+}
+
+private struct MonitorReadyForReviewPayload: Decodable {
+    struct Event: Decodable {
+        let createdAt: Date?
+    }
+
+    struct TimelineItems: Decodable {
+        let nodes: [Event]
+        let pageInfo: MonitorPageInfo?
+    }
+
+    struct PullRequest: Decodable {
+        let commits: MonitorCommitsContainer?
+        let timelineItems: TimelineItems?
+        /// The PR's own creation time, asked for in this same request. The engine falls back to it
+        /// when the timeline query succeeded and found no draft→ready event, so it has to come from
+        /// a response whose head was checked — not from the display row.
+        let createdAt: Date?
+    }
+
+    struct Repository: Decodable {
+        let pullRequest: PullRequest?
+    }
+
+    let repository: Repository?
 }
 
 private struct MonitorReviewsPayload: Decodable {
@@ -545,9 +622,11 @@ private struct MonitorStandaloneCheckNode: Decodable {
     }
 
     let id: String?
+    let databaseId: Int?
     let name: String?
     let status: String?
     let conclusion: String?
+    let isRequired: Bool?
     let detailsUrl: URL?
     let checkSuite: CheckSuite?
     let context: String?
@@ -556,11 +635,14 @@ private struct MonitorStandaloneCheckNode: Decodable {
 }
 
 private struct MonitorRollupContexts: Decodable {
-    let nodes: [MonitorStandaloneCheckNode]
+    /// Optional elements: a field-level error can null out individual nodes while the
+    /// rest of the page is still usable.
+    let nodes: [MonitorStandaloneCheckNode?]
     let pageInfo: MonitorPageInfo?
 }
 
 private struct MonitorRollup: Decodable {
+    let state: String?
     let contexts: MonitorRollupContexts?
 }
 
@@ -634,6 +716,8 @@ private struct MonitorWorkflowJobsPage: Decodable {
 }
 
 private struct MonitorWorkflowJob: Decodable {
+    /// The Actions job id. Deliberately not used as a check-run identity: the two differ on real
+    /// data, and using this one as a fallback would turn "no match" into "matched the wrong row".
     let id: Int
     let name: String?
     let workflowName: String?
@@ -643,6 +727,9 @@ private struct MonitorWorkflowJob: Decodable {
     let htmlUrl: URL?
     let startedAt: Date?
     let completedAt: Date?
+    /// Names the check run behind this job, so the REST job can be joined to the GraphQL rollup
+    /// entry by id. Third-party check runs have no such URL, and then this stays nil on purpose.
+    let checkRunUrl: URL?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -654,6 +741,7 @@ private struct MonitorWorkflowJob: Decodable {
         case htmlUrl = "html_url"
         case startedAt = "started_at"
         case completedAt = "completed_at"
+        case checkRunUrl = "check_run_url"
     }
 }
 
@@ -958,7 +1046,7 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
                 endCursor: payload.data.search.pageInfo?.endCursor
             )
         } catch {
-            throw MonitorTransportError.graphQLErrors(["monitor search decode failed: \(error)"])
+            throw MonitorTransportError.graphQLErrors(["monitor search decode failed: \(error)"], paths: [])
         }
     }
 
@@ -973,6 +1061,7 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
         let capturedAt = Date()
 
         var collected: [String: [MonitorSourceKind: MonitorSourceObservation]] = [:]
+        var captureByPR: [String: MonitorCICapture] = [:]
         var deferralReason: MonitorIncompleteReason?
 
         // The header is always read: it captures the head every revision-bound source
@@ -987,7 +1076,7 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
                 observedAt: capturedAt
             )
         )
-        monitorMerge(headerPass.outcomes, into: &collected)
+        monitorMerge(headerPass.outcomes, into: &collected, captures: &captureByPR)
 
         var capturedHeads: [String: String] = [:]
         for outcome in headerPass.outcomes {
@@ -1009,7 +1098,7 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
             )
             for source in MonitorSourceKind.allCases where sources.contains(source) && source != .header {
                 let pass = await monitorRunSourcePass(source: source, prs: prs, context: context)
-                monitorMerge(pass.outcomes, into: &collected)
+                monitorMerge(pass.outcomes, into: &collected, captures: &captureByPR)
                 if pass.stoppedForRateLimit {
                     stoppedForRateLimit = true
                     deferralReason = monitorIncomplete(.rateLimited, "rate limit headroom exhausted")
@@ -1071,15 +1160,40 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
             )
         }
 
-        return MonitorSnapshotOutcome(observations: observations, deferralReason: deferralReason)
+        let captures = collected.keys.sorted().compactMap { key in
+            captureByPR[key]
+        }
+        // Asked for after the sources: the head check needs the heads this pass captured, and a
+        // failure here must not change whether the sources above are complete.
+        var readyForReview: [String: MonitorReadyForReviewCapture] = [:]
+        if deferralReason == nil, !cancelled {
+            readyForReview = await monitorCollectReadyForReview(
+                prs: prs,
+                context: MonitorObservationContext(
+                    viewerNodeID: viewer.nodeID,
+                    capturedHeads: capturedHeads,
+                    observedAt: emittedAt
+                )
+            )
+        }
+        return MonitorSnapshotOutcome(
+            observations: observations,
+            captures: captures,
+            readyForReview: readyForReview,
+            deferralReason: deferralReason
+        )
     }
 
     private func monitorMerge(
         _ outcomes: [MonitorBatchOutcome],
-        into collected: inout [String: [MonitorSourceKind: MonitorSourceObservation]]
+        into collected: inout [String: [MonitorSourceKind: MonitorSourceObservation]],
+        captures: inout [String: MonitorCICapture]
     ) {
         for outcome in outcomes {
             collected[outcome.prNodeID, default: [:]][outcome.source] = outcome.observation
+            if let capture = outcome.capture {
+                captures[outcome.prNodeID] = capture
+            }
         }
     }
 
@@ -1209,7 +1323,11 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
                     baseRefName: pullRequest.baseRefName,
                     headRefName: pullRequest.headRefName,
                     updatedAt: pullRequest.updatedAt,
-                    isArchived: pullRequest.repository?.isArchived
+                    isArchived: pullRequest.repository?.isArchived,
+                    mergeable: pullRequest.mergeable,
+                    mergeStateStatus: pullRequest.mergeStateStatus,
+                    reviewDecision: pullRequest.reviewDecision,
+                    headRefOID: pullRequest.headRefOid
                 )
                 return MonitorBatchOutcome(
                     prNodeID: pr.prNodeID,
@@ -1237,6 +1355,19 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
                 prs: prs,
                 indices: indices,
                 fieldSelection: Self.monitorReviewsFields(cursor: false)
+            )
+        }
+
+        // A second, separate request for GitHub's own resolution. It rides alone so that a failure
+        // here — an unsupported field, a rejected argument, a page that continues — costs only the
+        // per-person evidence Saved Views needs, and leaves the review read above untouched.
+        let resolutions = await monitorAliasedFirstPage(
+            prs: prs, payloadType: MonitorOpinionatedReviewsPayload.self
+        ) { indices in
+            Self.monitorBatchRequest(
+                prs: prs,
+                indices: indices,
+                fieldSelection: Self.monitorOpinionatedReviewsFields
             )
         }
 
@@ -1280,12 +1411,47 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
                     }
                 }
 
+                // Only a complete connection counts as an answer: a further page, a missing
+                // `pageInfo`, or a failed read all leave "which verdicts stand" unknown, and the
+                // mapping then reports Saved Views' review evidence as a gap. None of them touch
+                // this source's own completeness or its payload above.
+                // The resolution comes from a second request, so its own head has to prove it still
+                // belongs to this pass: the reviews read's head check cannot vouch for a different
+                // response. A missing or moved head costs only the resolution — the review read
+                // above finished and stays as it is.
+                let opinionated: [MonitorReview]?
+                let resolutionPR = resolutions[index].flatMap { outcome -> MonitorOpinionatedReviewsPayload.PullRequest? in
+                    guard case .payload(let payload) = outcome else { return nil }
+                    return payload.repository?.pullRequest
+                }
+                // Non-empty on both sides, not merely equal: two empty OIDs compare equal and would
+                // let a response that named no revision at all pass as this pass's answer.
+                let resolutionHead = resolutionPR?.commits?.nodes.first?.commit.oid
+                let sameHead: Bool
+                if let resolutionHead, !resolutionHead.isEmpty,
+                   let expectedHead = context.capturedHeads[pr.prNodeID], !expectedHead.isEmpty {
+                    sameHead = resolutionHead == expectedHead
+                } else {
+                    sameHead = false
+                }
+                if sameHead,
+                   let connection = resolutionPR?.latestOpinionatedReviews,
+                   connection.pageInfo != nil,
+                   connection.pageInfo?.hasNextPage == false {
+                    opinionated = Self.monitorReviews(from: connection.nodes)
+                } else {
+                    opinionated = nil
+                }
+
                 outcomes.append(
                     monitorSourceOutcome(
                         pr: pr,
                         source: .reviews,
                         reason: reason,
-                        payload: MonitorSourcePayload(reviews: collected),
+                        payload: MonitorSourcePayload(
+                            reviews: collected,
+                            latestOpinionatedReviews: opinionated
+                        ),
                         at: context.observedAt
                     )
                 )
@@ -1926,17 +2092,66 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
     ) async -> MonitorBatchOutcome {
         let capturedHead = context.capturedHeads[pr.prNodeID]
 
-        // The head the jobs are keyed to. The header pass normally supplies it; when
-        // the header could not be read, a focused read still gives a usable revision.
+        // One refresh shares GitHub's budget with both readers, so the monitor goes first
+        // with exactly the query it has always sent. Nothing Saved Views needs can change
+        // what this read produces.
+        let monitorRead = await monitorReadRollup(
+            pr: pr,
+            capturedHead: capturedHead,
+            includeRequiredness: false
+        )
+        if let reason = monitorRead.stopReason {
+            // The two readers are independent in both directions: a monitor failure that is
+            // not about spending the budget still leaves a capture worth collecting.
+            let capture = await monitorCollectCapture(
+                pr: pr,
+                capturedHead: capturedHead,
+                remainingBudget: await monitorRemainingBudget(monitorRead),
+                after: reason
+            )
+            return monitorIncompleteOutcome(
+                pr: pr,
+                source: .ci,
+                reason: reason,
+                at: context.observedAt,
+                capture: capture
+            )
+        }
+        if monitorRead.headChanged {
+            return monitorIncompleteOutcome(
+                pr: pr,
+                source: .ci,
+                reason: monitorIncomplete(.headChanged, "check rollup belongs to a different commit"),
+                at: context.observedAt
+            )
+        }
+        if let reason = monitorHeadChangeReason(observed: monitorRead.headOID, captured: capturedHead) {
+            return monitorIncompleteOutcome(pr: pr, source: .ci, reason: reason, at: context.observedAt)
+        }
+
+        // The head the jobs are keyed to. The header pass normally supplies it; otherwise
+        // the rollup read above already identified it.
         let headOID: String
         if let capturedHead {
             headOID = capturedHead
+        } else if let observedHead = monitorRead.headOID {
+            headOID = observedHead
         } else {
             switch await monitorReadHead(pr: pr) {
             case .value(let oid):
                 headOID = oid
             case .incomplete(let reason):
-                return monitorIncompleteOutcome(pr: pr, source: .ci, reason: reason, at: context.observedAt)
+                return monitorIncompleteOutcome(
+                    pr: pr,
+                    source: .ci,
+                    reason: reason,
+                    at: context.observedAt,
+                    capture: await monitorCollectCapture(
+                        pr: pr,
+                        capturedHead: capturedHead,
+                        remainingBudget: await monitorRemainingBudget(monitorRead)
+                    )
+                )
             }
         }
 
@@ -1945,23 +2160,31 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
         case .value(let jobs):
             checks.append(contentsOf: jobs)
         case .incomplete(let reason):
-            return monitorIncompleteOutcome(pr: pr, source: .ci, reason: reason, at: context.observedAt)
+            return monitorIncompleteOutcome(
+                pr: pr,
+                source: .ci,
+                reason: reason,
+                at: context.observedAt,
+                capture: await monitorCollectCapture(
+                    pr: pr,
+                    capturedHead: capturedHead ?? monitorRead.headOID,
+                    remainingBudget: await monitorRemainingBudget(monitorRead)
+                )
+            )
         }
+
+        // The monitor's own write is complete at this point, so what is left of the budget
+        // pays for Saved Views' capture: the same rollup with `isRequired`, degrading at
+        // most once per page. Its failures are reported on the capture only.
+        let capture = await monitorCollectCapture(
+            pr: pr,
+            capturedHead: capturedHead ?? monitorRead.headOID,
+            remainingBudget: await monitorRemainingBudget(monitorRead)
+        )
 
         // Standalone checks and statuses come from the rollup; Actions jobs are skipped
         // there because the REST jobs read above already cover them.
-        var observedHead: String?
-        switch await monitorFetchStandaloneChecks(pr: pr) {
-        case .value(let result):
-            checks.append(contentsOf: result.checks)
-            observedHead = result.headOID
-        case .incomplete(let reason):
-            return monitorIncompleteOutcome(pr: pr, source: .ci, reason: reason, at: context.observedAt)
-        }
-
-        if let reason = monitorHeadChangeReason(observed: observedHead, captured: capturedHead) {
-            return monitorIncompleteOutcome(pr: pr, source: .ci, reason: reason, at: context.observedAt)
-        }
+        checks.append(contentsOf: monitorRead.checks)
 
         return MonitorBatchOutcome(
             prNodeID: pr.prNodeID,
@@ -1970,10 +2193,70 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
                 source: .ci,
                 isComplete: true,
                 incompleteReason: nil,
-                payload: MonitorSourcePayload(ci: MonitorCISnapshot(headOID: headOID, checks: checks)),
+                payload: MonitorSourcePayload(
+                    ci: MonitorCISnapshot(headOID: headOID, checks: checks, rollupState: monitorRead.rollupState)
+                ),
                 observedAt: context.observedAt
-            )
+            ),
+            capture: capture
         )
+    }
+
+    /// Collects the evaluation read. Every failure path that wants a capture goes through
+    /// here, so the decision to skip is made once: an explicit authentication failure or a
+    /// spent GraphQL budget cannot be improved by another request, and the monitor's own
+    /// reason already records why. A REST failure is not a reason to skip: the rollup read
+    /// is independent of it.
+    private func monitorCollectCapture(
+        pr: MonitoredPR,
+        capturedHead: String?,
+        remainingBudget: Int,
+        after monitorFailure: MonitorIncompleteReason? = nil
+    ) async -> MonitorCICapture? {
+        if let monitorFailure {
+            switch monitorFailure.kind {
+            case .rateLimited, .notAuthorized:
+                return nil
+            default:
+                break
+            }
+        }
+
+        var evaluation = MonitorRollupRead()
+        if remainingBudget >= MonitorAcquisitionLimit.rateLimitFloor {
+            evaluation = await monitorReadRollup(
+                pr: pr,
+                capturedHead: capturedHead,
+                includeRequiredness: true,
+                stopsWhenBudgetLow: true
+            )
+        } else {
+            evaluation.stopReason = monitorIncomplete(
+                .rateLimited,
+                "no rate limit headroom left for the Saved Views capture"
+            )
+        }
+        guard !evaluation.headChanged else { return nil }
+        return MonitorCICapture(
+            prNodeID: pr.prNodeID,
+            headOID: evaluation.headOID ?? capturedHead,
+            rollupState: evaluation.rollupState,
+            checks: evaluation.checks,
+            evaluationChecks: evaluation.evaluation,
+            incompleteReason: evaluation.stopReason
+                ?? (evaluation.requirednessUnavailable
+                    ? monitorIncomplete(.requirednessUnavailable, "check rollup rejected isRequired; re-read without it")
+                    : nil),
+            requirednessUnavailable: evaluation.requirednessUnavailable
+        )
+    }
+
+    /// Remaining **GraphQL** budget as the rollup response last reported it, falling back to
+    /// the published GraphQL figure. REST has its own limit and its remaining count must
+    /// never be read as GraphQL headroom; the two are tracked separately.
+    private func monitorRemainingBudget(_ read: MonitorRollupRead) async -> Int {
+        if let reported = read.remainingRateLimit { return reported }
+        return await monitorRemainingHeadroom()
     }
 
     private func monitorReadHead(pr: MonitoredPR) async -> MonitorFetched<String> {
@@ -2082,7 +2365,8 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
                             conclusion: job.conclusion,
                             url: job.htmlUrl,
                             startedAt: job.startedAt,
-                            completedAt: job.completedAt
+                            completedAt: job.completedAt,
+                            databaseID: MonitorCheckRun.checkRunDatabaseID(from: job.checkRunUrl)
                         )
                     }
                 )
@@ -2097,72 +2381,283 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
     }
 
     private struct MonitorStandaloneChecks {
+        /// Rollup entries the existing CI path keeps: standalone checks plus status
+        /// contexts, with workflow-backed check runs left to the Actions jobs read. This
+        /// is what events and checkpoints are derived from and must not change.
         var checks: [MonitorCheckRun]
+        /// Every rollup entry, workflow-backed ones included, carrying `isRequired`.
+        /// This is the evaluation input for Saved Views: each entry's requiredness is
+        /// known, so a per-entry unknown can never be mistaken for "optional".
+        var evaluation: [MonitorCheckRun]
         var headOID: String?
     }
 
-    /// Reads the standalone checks and statuses of the PR's current head commit.
-    private func monitorFetchStandaloneChecks(
-        pr: MonitoredPR
-    ) async -> MonitorFetched<MonitorStandaloneChecks> {
+    private struct MonitorRollupPage {
+        var commitOID: String?
+        var rollupState: String?
+        var nodes: [MonitorStandaloneCheckNode]
+        var isLastPage: Bool
+        var endCursor: String?
+        /// True when this page answered without `isRequired` because the field was
+        /// rejected, so its nodes carry no requiredness.
+        var rejectedRequiredness: Bool
+        /// Remaining rate limit GitHub reported for this page, when it said anything.
+        var remainingRateLimit: Int?
+    }
+
+    private struct MonitorRollupRead {
         var checks: [MonitorCheckRun] = []
+        var evaluation: [MonitorCheckRun] = []
         var headOID: String?
+        var rollupState: String?
+        /// True when at least one page had to be read without `isRequired`.
+        var requirednessUnavailable = false
+        /// True when a page reported a different commit than the captured head, so nothing
+        /// read so far describes the revision being evaluated.
+        var headChanged = false
+        /// Why the read stopped before the end. Partial data is kept: the monitor decides
+        /// for itself whether that is usable, and Saved Views keeps what was confirmed.
+        var stopReason: MonitorIncompleteReason?
+        /// Lowest remaining rate limit any page of this read reported.
+        var remainingRateLimit: Int?
+    }
+
+    /// Reads the rollup page by page and never discards what it already has. With
+    /// `includeRequiredness` it also carries the field Saved Views needs; when that field
+    /// is rejected only the current page is re-read without it.
+    ///
+    /// The caller keeps the two audiences apart: the monitor's `checks` must come from the
+    /// read that matches its old query, Saved Views' evaluation may use a partial one.
+    private func monitorReadRollup(
+        pr: MonitoredPR,
+        capturedHead: String?,
+        includeRequiredness: Bool,
+        /// Only the Saved Views read stops early to protect the budget. The monitor's own
+        /// read keeps its pagination and its write exactly as they were.
+        stopsWhenBudgetLow: Bool = false
+    ) async -> MonitorRollupRead {
+        var read = MonitorRollupRead()
+        var merged: [String: MonitorStandaloneCheckNode] = [:]
+        var order: [String] = []
         var cursor: String?
         var visited = Set<String>()
         var pageCount = 0
+        /// Set when the downgraded re-read did not say what budget is left. The figure from
+        /// before that request is stale by one call, so it cannot decide the next page.
+        var budgetUnknownAfterDowngrade = false
 
-        while true {
+        func key(for node: MonitorStandaloneCheckNode, offset: Int) -> String {
+            node.id ?? "position-\(order.count)-\(offset)"
+        }
+
+        /// Merges a page and returns its own order, so the read that has the whole page
+        /// decides the sequence and a field error never reshuffles it.
+        func mergePage(_ nodes: [MonitorStandaloneCheckNode], overwrite: Bool) -> [String] {
+            nodes.enumerated().map { offset, node in
+                let id = key(for: node, offset: offset)
+                if merged[id] != nil {
+                    if overwrite { merged[id] = node }
+                } else {
+                    merged[id] = node
+                }
+                return id
+            }
+        }
+
+        pageLoop: while true {
             guard pageCount < MonitorAcquisitionLimit.maximumPages else {
-                return .incomplete(monitorIncomplete(.missingCursor, "check rollup exceeded the page limit"))
+                read.stopReason = monitorIncomplete(.missingCursor, "check rollup exceeded the page limit")
+                break pageLoop
             }
             pageCount += 1
 
-            let request = Self.monitorRollupRequest(pr: pr, cursor: cursor)
-            let payload: MonitorStatusCheckRollupPayload
-            do {
-                let data = try await monitorExecuteGraphQL(
-                    query: request.query,
-                    operation: "MonitorStandaloneChecks",
-                    variables: request.variables
-                )
-                payload = try monitorDecodeDataObject(data, as: MonitorStatusCheckRollupPayload.self)
-            } catch {
-                return .incomplete(MonitorIncompleteReason.monitorReason(for: error))
-            }
-
-            guard let commit = payload.repository?.pullRequest?.commits?.nodes.first?.commit else {
-                return .incomplete(monitorIncomplete(.missingNode, "check rollup missing"))
-            }
-            if headOID == nil { headOID = commit.oid }
-
-            guard let contexts = commit.statusCheckRollup?.contexts else {
-                // No rollup at all is a legitimate empty result.
-                return .value(MonitorStandaloneChecks(checks: checks, headOID: headOID))
-            }
-            if contexts.nodes.isEmpty, contexts.pageInfo?.hasNextPage == true {
-                return .incomplete(
-                    monitorIncomplete(.nonTerminatingEmptyPage, "check rollup returned an empty page that still reports more")
-                )
-            }
-
-            switch Self.monitorStandaloneChecks(from: contexts.nodes) {
-            case .value(let standalone):
-                checks.append(contentsOf: standalone)
+            let page: MonitorRollupPage
+            switch await monitorReadRollupPage(pr: pr, cursor: cursor, includeRequiredness: includeRequiredness) {
             case .incomplete(let reason):
-                return .incomplete(reason)
+                read.stopReason = reason
+                break pageLoop
+            case .value(let value):
+                page = value
             }
 
-            guard contexts.pageInfo?.hasNextPage == true else {
-                return .value(MonitorStandaloneChecks(checks: checks, headOID: headOID))
+            // Merged locally first: nothing is kept until this page is known to belong to
+            // the revision being evaluated, whatever reason the read stops for.
+            var pageOrder = mergePage(page.nodes, overwrite: false)
+            var pageHeads = [page.commitOID].compactMap { $0 }
+            var isLastPage = page.isLastPage
+            var endCursor = page.endCursor
+            if let remaining = page.remainingRateLimit {
+                read.remainingRateLimit = min(read.remainingRateLimit ?? remaining, remaining)
             }
-            guard let next = contexts.pageInfo?.endCursor, !next.isEmpty else {
-                return .incomplete(monitorIncomplete(.missingCursor, "check rollup reported more pages without a cursor"))
+            if page.rollupState != nil, read.rollupState == nil { read.rollupState = page.rollupState }
+
+            if page.rejectedRequiredness {
+                // Requiredness only: re-read this page once without the rejected field.
+                // The legacy read owns the page order and fills in the entries the partial
+                // read did not return; values the partial read confirmed are kept.
+                read.requirednessUnavailable = true
+                let budgetAllows = !stopsWhenBudgetLow
+                    || (page.remainingRateLimit ?? .max) >= MonitorAcquisitionLimit.rateLimitFloor
+                if budgetAllows {
+                    switch await monitorReadRollupPage(pr: pr, cursor: cursor, includeRequiredness: false) {
+                    case .incomplete(let reason):
+                        read.stopReason = reason
+                    case .value(let legacy):
+                        // The re-read spends budget too: the next page is decided on the
+                        // freshest figure GitHub gave us, not the pre-downgrade one.
+                        if let remaining = legacy.remainingRateLimit {
+                            read.remainingRateLimit = min(read.remainingRateLimit ?? remaining, remaining)
+                        } else {
+                            budgetUnknownAfterDowngrade = true
+                        }
+                        let legacyOrder = mergePage(legacy.nodes, overwrite: false)
+                        pageOrder = legacyOrder + pageOrder.filter { !legacyOrder.contains($0) }
+                        if let legacyHead = legacy.commitOID { pageHeads.append(legacyHead) }
+                        isLastPage = legacy.isLastPage
+                        endCursor = legacy.endCursor ?? endCursor
+                        if legacy.rollupState != nil, read.rollupState == nil { read.rollupState = legacy.rollupState }
+                    }
+                } else {
+                    // The page answered below the floor, so the extra request is not sent.
+                    read.stopReason = monitorIncomplete(
+                        .rateLimited,
+                        "GraphQL budget below the floor before the downgraded re-read"
+                    )
+                }
+            }
+
+            // Every page — and the downgraded re-read of that page — has to belong to the
+            // same revision. This runs before the page is kept, so no exit path (budget,
+            // pagination, field error) can preserve a page from another commit.
+            if Set(pageHeads).count > 1 {
+                read.headChanged = true
+                break
+            }
+            let expectedHead = capturedHead ?? read.headOID
+            if let expectedHead, let pageHead = pageHeads.first, pageHead != expectedHead {
+                read.headChanged = true
+                break
+            }
+            if read.headOID == nil { read.headOID = pageHeads.first }
+
+            for id in pageOrder where !order.contains(id) {
+                order.append(id)
+            }
+            if read.stopReason != nil { break }
+
+            guard !isLastPage else { break }
+            switch MonitorPageBudget.nextPage(
+                downgradeReportedRemaining: !budgetUnknownAfterDowngrade,
+                remaining: read.remainingRateLimit,
+                floor: MonitorAcquisitionLimit.rateLimitFloor,
+                stopsWhenBudgetLow: stopsWhenBudgetLow
+            ) {
+            case .fetch:
+                break
+            case .budgetFigureLost:
+                // The page is kept — it is this head's own answer — but another page is not
+                // requested on a budget the downgraded re-read just made older.
+                read.stopReason = monitorIncomplete(
+                    .rateLimited,
+                    "the downgraded re-read reported no remaining budget"
+                )
+                break pageLoop
+            case .budgetBelowFloor:
+                // Continuing would spend a budget GitHub already says is spent.
+                read.stopReason = monitorIncomplete(
+                    .rateLimited,
+                    "GraphQL budget below the floor before the next rollup page"
+                )
+                break pageLoop
+            }
+            guard let next = endCursor, !next.isEmpty else {
+                read.stopReason = monitorIncomplete(.missingCursor, "check rollup reported more pages without a cursor")
+                break
             }
             guard visited.insert(next).inserted else {
-                return .incomplete(monitorIncomplete(.repeatedCursor, "check rollup repeated cursor \(next)"))
+                read.stopReason = monitorIncomplete(.repeatedCursor, "check rollup repeated cursor \(next)")
+                break
             }
             cursor = next
         }
+
+        let nodes = order.compactMap { merged[$0] }
+        switch Self.monitorStandaloneChecks(from: nodes) {
+        case .value(let parsed):
+            read.checks = parsed.checks
+            read.evaluation = parsed.evaluation
+        case .incomplete(let reason):
+            read.stopReason = read.stopReason ?? reason
+        }
+        return read
+    }
+
+    private func monitorReadRollupPage(
+        pr: MonitoredPR,
+        cursor: String?,
+        includeRequiredness: Bool
+    ) async -> MonitorFetched<MonitorRollupPage> {
+        let request = Self.monitorRollupRequest(pr: pr, cursor: cursor, includeRequiredness: includeRequiredness)
+        let result: MonitorTolerantGraphQLResult
+        do {
+            result = try await monitorExecuteGraphQLToleratingFieldErrors(
+                query: request.query,
+                operation: "MonitorStandaloneChecks",
+                variables: request.variables
+            )
+        } catch let error as MonitorTransportError {
+            // A rejection without usable data still names the field it rejected, which is
+            // all that is needed to decide whether a downgraded re-read is worth sending.
+            if includeRequiredness, case .graphQLErrors(_, paths: let paths) = error,
+               paths.contains(where: { $0.last == "isRequired" }) {
+                return .value(
+                    MonitorRollupPage(
+                        commitOID: nil,
+                        rollupState: nil,
+                        nodes: [],
+                        isLastPage: false,
+                        endCursor: nil,
+                        rejectedRequiredness: true,
+                        remainingRateLimit: nil
+                    )
+                )
+            }
+            return .incomplete(MonitorIncompleteReason.monitorReason(for: error))
+        } catch {
+            return .incomplete(MonitorIncompleteReason.monitorReason(for: error))
+        }
+
+        let rejectedRequiredness = includeRequiredness && result.rejectedFieldNames.contains("isRequired")
+        if !result.errors.isEmpty, !rejectedRequiredness {
+            // Any other GraphQL error keeps the strict behaviour: this read failed.
+            return .incomplete(monitorIncomplete(.graphQLErrors, result.errors.first))
+        }
+
+        let payload: MonitorStatusCheckRollupPayload
+        do {
+            payload = try monitorDecodeDataObject(result.data, as: MonitorStatusCheckRollupPayload.self)
+        } catch {
+            return .incomplete(monitorIncomplete(.graphQLErrors, "check rollup could not be decoded: \(error)"))
+        }
+
+        guard let commit = payload.repository?.pullRequest?.commits?.nodes.first?.commit else {
+            return .incomplete(monitorIncomplete(.missingNode, "check rollup missing"))
+        }
+        let rollup = commit.statusCheckRollup
+        let contexts = rollup?.contexts
+        let nodes = (contexts?.nodes ?? []).compactMap { $0 }
+        let hasNextPage = contexts?.pageInfo?.hasNextPage ?? false
+        return .value(
+            MonitorRollupPage(
+                commitOID: commit.oid,
+                rollupState: rollup?.state,
+                nodes: nodes,
+                isLastPage: !hasNextPage,
+                endCursor: contexts?.pageInfo?.endCursor,
+                rejectedRequiredness: rejectedRequiredness,
+                remainingRateLimit: result.remainingRateLimit
+            )
+        )
     }
 
     /// REST read used by the CI source. Every response records rate-limit headers, and
@@ -2280,7 +2775,8 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
         pr: MonitoredPR,
         source: MonitorSourceKind,
         reason: MonitorIncompleteReason,
-        at observedAt: Date
+        at observedAt: Date,
+        capture: MonitorCICapture? = nil
     ) -> MonitorBatchOutcome {
         MonitorBatchOutcome(
             prNodeID: pr.prNodeID,
@@ -2291,7 +2787,8 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
                 incompleteReason: reason,
                 payload: nil,
                 observedAt: observedAt
-            )
+            ),
+            capture: capture
         )
     }
 
@@ -2424,8 +2921,9 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
 
     private static func monitorStandaloneChecks(
         from nodes: [MonitorStandaloneCheckNode]
-    ) -> MonitorFetched<[MonitorCheckRun]> {
+    ) -> MonitorFetched<(checks: [MonitorCheckRun], evaluation: [MonitorCheckRun])> {
         var checks: [MonitorCheckRun] = []
+        var evaluation: [MonitorCheckRun] = []
 
         for node in nodes {
             guard let nodeID = node.id else {
@@ -2434,48 +2932,54 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
 
             // StatusContext carries `context`/`state`; CheckRun carries `name`/`status`.
             if let state = node.state, node.context != nil || node.name == nil {
-                checks.append(
-                    MonitorCheckRun(
-                        id: "status-\(nodeID)",
-                        origin: .statusContext,
-                        name: node.context ?? "",
-                        workflowName: nil,
-                        runID: nil,
-                        runAttempt: nil,
-                        headOID: nil,
-                        status: Self.monitorStatusContextStatus(state),
-                        conclusion: Self.monitorStatusContextConclusion(state),
-                        url: node.targetUrl,
-                        startedAt: nil,
-                        completedAt: nil
-                    )
-                )
-                continue
-            }
-
-            // Check runs backed by a workflow run are already covered by the Actions
-            // jobs read; keeping them would duplicate the same job under two identities.
-            if node.checkSuite?.workflowRun != nil { continue }
-
-            checks.append(
-                MonitorCheckRun(
-                    id: "check-\(nodeID)",
-                    origin: .checkRun,
-                    name: node.name ?? "",
+                let statusContext = MonitorCheckRun(
+                    id: "status-\(nodeID)",
+                    origin: .statusContext,
+                    name: node.context ?? "",
                     workflowName: nil,
                     runID: nil,
                     runAttempt: nil,
                     headOID: nil,
-                    status: node.status ?? "unknown",
-                    conclusion: node.conclusion,
-                    url: node.detailsUrl,
+                    status: Self.monitorStatusContextStatus(state),
+                    conclusion: Self.monitorStatusContextConclusion(state),
+                    url: node.targetUrl,
                     startedAt: nil,
-                    completedAt: nil
+                    completedAt: nil,
+                    isRequired: node.isRequired,
+                    databaseID: node.databaseId
                 )
+                checks.append(statusContext)
+                evaluation.append(statusContext)
+                continue
+            }
+
+            let checkRun = MonitorCheckRun(
+                id: "check-\(nodeID)",
+                origin: .checkRun,
+                name: node.name ?? "",
+                workflowName: nil,
+                runID: nil,
+                runAttempt: nil,
+                headOID: nil,
+                status: node.status ?? "unknown",
+                conclusion: node.conclusion,
+                url: node.detailsUrl,
+                startedAt: nil,
+                completedAt: nil,
+                isRequired: node.isRequired,
+                databaseID: node.databaseId
             )
+            evaluation.append(checkRun)
+
+            // Check runs backed by a workflow run are already covered by the Actions
+            // jobs read; keeping them in `checks` would duplicate the same job under two
+            // identities. They stay in `evaluation`, which is judged on its own.
+            if node.checkSuite?.workflowRun != nil { continue }
+
+            checks.append(checkRun)
         }
 
-        return .value(checks)
+        return .value((checks: checks, evaluation: evaluation))
     }
 
     /// Status contexts use `PENDING/SUCCESS/FAILURE/ERROR/EXPECTED`; the monitor's
@@ -2496,6 +3000,151 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
         }
     }
 
+    // MARK: Ready for review
+
+    /// One extra batched request per pass, answering "when did this head last become ready for
+    /// review" for every PR the pass is about.
+    ///
+    /// It is not a `MonitorSourceKind`: the monitor itself has no use for this answer, and adding a
+    /// kind would put the request into the source set every pass collects. Every PR that is not
+    /// answered gets a capture saying so — a missing entry means "this pass did not attempt it",
+    /// which is a different fact from "it was attempted and failed".
+    ///
+    /// A failure costs only this answer. The rest of the pass is untouched, and the mapping turns
+    /// the failed capture into a `.timeline` gap, which skips only the review SLA.
+    private func monitorCollectReadyForReview(
+        prs: [MonitoredPR],
+        context: MonitorObservationContext
+    ) async -> [String: MonitorReadyForReviewCapture] {
+        guard !prs.isEmpty else { return [:] }
+
+        // One request per batch, not one for the whole observation set: an aliased query carries a
+        // sub-query per PR, and the acquisition limits cap how many the transport may hold at once.
+        // Chunking here also keeps a failure local — one rejected batch costs the answer for its own
+        // PRs and leaves the others' captures alone.
+        var captures: [String: MonitorReadyForReviewCapture] = [:]
+        for batch in Self.monitorChunk(prs, size: MonitorAcquisitionLimit.batchSize) {
+            let answers = await monitorAliasedFirstPage(
+                prs: batch,
+                payloadType: MonitorReadyForReviewPayload.self
+            ) { indices in
+                Self.monitorBatchRequest(
+                    prs: batch,
+                    indices: indices,
+                    fieldSelection: Self.monitorReadyForReviewFields
+                )
+            }
+            for (index, pr) in batch.enumerated() {
+                let answer: MonitorReadyForReviewPayload.PullRequest?
+                var aliasFailed = false
+                if case .payload(let payload)? = answers[index] {
+                    answer = payload.repository?.pullRequest
+                } else {
+                    answer = nil
+                    aliasFailed = true
+                }
+                let items = answer?.timelineItems
+                captures[pr.reference.identifier] = Self.monitorReadyCapture(
+                    aliasFailed: aliasFailed || answer == nil,
+                    answeredHead: answer?.commits?.nodes.first?.commit.oid,
+                    expectedHead: context.capturedHeads[pr.prNodeID],
+                    createdAt: answer?.createdAt,
+                    eventDates: items.map { $0.nodes.map(\.createdAt) },
+                    hasPageInfo: items?.pageInfo != nil
+                )
+            }
+        }
+        return captures
+    }
+
+    /// Grades one alias answer into a capture.
+    ///
+    /// It takes plain values rather than the decoded payload so the four answers that matter can be
+    /// tested without a network, and so this file keeps its payload types private.
+    ///
+    /// `eventDates == []` and "one element that is `nil`" are different answers and must not
+    /// collapse into one. The first says the PR has no draft→ready event on this head, which lets
+    /// the engine start its SLA at creation. The second says there *was* an event and this response
+    /// could not date it — using the creation time there would date the wait from a moment nobody
+    /// observed, so it is unavailable instead.
+    static func monitorReadyCapture(
+        aliasFailed: Bool,
+        answeredHead: String?,
+        expectedHead: String?,
+        createdAt: Date?,
+        eventDates: [Date?]?,
+        hasPageInfo: Bool
+    ) -> MonitorReadyForReviewCapture {
+        if aliasFailed {
+            return MonitorReadyForReviewCapture(
+                readyForReviewAt: nil,
+                isComplete: false,
+                reason: monitorIncomplete(.unavailable, "ready-for-review alias failed")
+            )
+        }
+        // Two different failures, kept apart on purpose. "This pass has no head to compare against"
+        // is the header read failing, not this response naming another revision; reporting the
+        // second for the first sends a reader looking at the wrong end of the pass.
+        guard let expectedHead, !expectedHead.isEmpty else {
+            return MonitorReadyForReviewCapture(
+                readyForReviewAt: nil,
+                isComplete: false,
+                reason: monitorIncomplete(.unavailable, "this pass captured no head to check against")
+            )
+        }
+        // Non-empty on both sides, not merely equal: two empty OIDs compare equal and would let a
+        // response that named no revision pass as this pass's answer. (An empty `answeredHead` is
+        // answered by the comparison itself.)
+        guard let answeredHead, !answeredHead.isEmpty else {
+            return MonitorReadyForReviewCapture(
+                readyForReviewAt: nil,
+                isComplete: false,
+                reason: monitorIncomplete(.missingNode, "ready-for-review response names no head")
+            )
+        }
+        guard answeredHead == expectedHead else {
+            return MonitorReadyForReviewCapture(
+                readyForReviewAt: nil,
+                isComplete: false,
+                reason: monitorIncomplete(.headChanged, "ready-for-review response is for another head")
+            )
+        }
+        // `pageInfo` is a shape guard: without it the answer is not the connection it claims to be.
+        //
+        // `hasNextPage` is deliberately **not** consulted. The query takes `last: 1`, so the newest
+        // item is the last item of the window and `hasNextPage` is false in any normal answer — a
+        // guard on it would be one that cannot fail, and its comment would describe work it never
+        // does. Truncation in a `last:` window is `hasPreviousPage`, and nothing here needs it:
+        // asking for the newest is the whole point.
+        guard let eventDates, hasPageInfo else {
+            return MonitorReadyForReviewCapture(
+                readyForReviewAt: nil,
+                createdAt: createdAt,
+                isComplete: false,
+                reason: monitorIncomplete(.missingNode, "ready-for-review timeline is not a connection")
+            )
+        }
+        guard let first = eventDates.first else {
+            // Complete and empty: a real answer, and the one that lets the engine fall back to the
+            // PR's creation time. It is carried only from this head-checked response; without it the
+            // engine has no honest starting point and skips the claim.
+            return MonitorReadyForReviewCapture(
+                readyForReviewAt: nil, createdAt: createdAt, isComplete: true, reason: nil
+            )
+        }
+        guard let eventTime = first else {
+            return MonitorReadyForReviewCapture(
+                readyForReviewAt: nil,
+                createdAt: createdAt,
+                isComplete: false,
+                reason: monitorIncomplete(.missingNode, "ready-for-review event carries no time")
+            )
+        }
+        return MonitorReadyForReviewCapture(
+            readyForReviewAt: eventTime, createdAt: createdAt, isComplete: true, reason: nil
+        )
+    }
+
     // MARK: Aliased batch transport
 
     /// Runs one aliased first-page request per batch, isolating a failing alias by
@@ -2510,6 +3159,18 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
         return await monitorAliasedPage(payloadType, indices: indices, makeRequest: makeRequest)
     }
 
+    /// Runs one aliased batch and isolates failing aliases by halving it.
+    ///
+    /// Two things about the transport are easy to get wrong here:
+    ///
+    /// - The suspend-on-error behaviour is the *transport's*, not a limit of the error itself:
+    ///   `MonitorTransportError.graphQLErrors` carries each error's `path`, so a failing alias can
+    ///   be identified directly. Halving is simply what this call site does today.
+    /// - **These requests never reach the rate-limit budget.** `monitorExecuteGraphQL` returns only
+    ///   `data` and drops the parsed `remainingRateLimit`, so `monitorRemainingBudget` sees the
+    ///   rollup's figure and not the 6–7 aliased batches a pass issues. Recorded as a real
+    ///   limitation of acquisition rather than fixed here: changing it changes the number the gate
+    ///   reads, and with it every expectation written against a budget.
     private func monitorAliasedPage<Payload: Decodable>(
         _ payloadType: Payload.Type,
         indices: Set<Int>,
@@ -2525,9 +3186,9 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
             return try monitorDecodeAliases(data, payloadType: payloadType, indices: indices)
         } catch let error as MonitorTransportError {
             if case .graphQLErrors = error, indices.count > 1 {
-                // The strict transport reports only error messages, not their alias
-                // path, so the failing alias is isolated by halving the batch: PRs in
-                // a half that succeeds still commit a complete observation.
+                // The error carries each GraphQL error's `path`, so a failing alias could
+                // be named directly; this call site isolates it by halving the batch instead:
+                // PRs in a half that succeeds still commit a complete observation.
                 let sorted = indices.sorted()
                 let half = sorted.count / 2
                 var merged = await monitorAliasedPage(
@@ -2727,7 +3388,11 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
         return MonitorAliasedRequest(query: query, variables: variables)
     }
 
-    private static func monitorRollupRequest(pr: MonitoredPR, cursor: String?) -> MonitorAliasedRequest {
+    private static func monitorRollupRequest(
+        pr: MonitoredPR,
+        cursor: String?,
+        includeRequiredness: Bool = true
+    ) -> MonitorAliasedRequest {
         var variables: [String: Any] = [
             "owner": pr.reference.owner,
             "name": pr.reference.repo,
@@ -2746,9 +3411,10 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
                   commit {
                     oid
                     statusCheckRollup {
+                      state
                       contexts(first: 100, after: $cursor) {
                         nodes {
-        \(monitorStandaloneCheckFields)
+        \(monitorStandaloneCheckFields(includeRequiredness: includeRequiredness))
                         }
                         pageInfo { hasNextPage endCursor }
                       }
@@ -2817,6 +3483,10 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
           baseRefName
           headRefName
           updatedAt
+          headRefOid
+          mergeable
+          mergeStateStatus
+          reviewDecision
           repository { isArchived }
           commits(last: 1) { nodes { commit { oid } } }
     """
@@ -2844,6 +3514,48 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
           }
         """
     }
+
+    /// GitHub's own resolution of which verdicts still stand after dismissals, asked for in its
+    /// **own** request.
+    ///
+    /// It cannot ride on the reviews query: that request is strict, so a field-level error on this
+    /// connection would fail the whole alias and take the PR's generic review read down with it.
+    /// Here a failure costs exactly the thing that failed — Saved Views' per-person evidence.
+    /// The latest draft→ready event on the PR's current head, asked for in its **own** request.
+    ///
+    /// `last: 1` with the item type filter asks GitHub for the newest one, so a PR that was
+    /// re-opened and marked ready again reports the latest time rather than the first. The head is
+    /// read in the same request because this answer is only usable for the head it names.
+    private static let monitorReadyForReviewFields = """
+          createdAt
+          commits(last: 1) { nodes { commit { oid } } }
+          timelineItems(last: 1, itemTypes: [READY_FOR_REVIEW_EVENT]) {
+            nodes { ... on ReadyForReviewEvent { createdAt } }
+            pageInfo { hasNextPage }
+          }
+        """
+
+    private static let monitorOpinionatedReviewsFields = """
+          commits(last: 1) { nodes { commit { oid } } }
+          latestOpinionatedReviews(first: 100) {
+            nodes {
+              id
+              author {
+                login
+                ... on User { id }
+                ... on Bot { id }
+                ... on Mannequin { id }
+                ... on Organization { id }
+              }
+              state
+              body
+              url
+              submittedAt
+              commit { oid }
+            }
+            pageInfo { hasNextPage }
+          }
+    """
 
     private static func monitorConversationCommentsFields(cursor: Bool) -> String {
         """
@@ -2934,22 +3646,29 @@ extension GitHubAPIClient: MonitorAcquisitionProviding {
         """
     }
 
-    private static let monitorStandaloneCheckFields = """
+    /// `isRequired` needs the PR number and is the only source of requiredness: the
+    /// REST reads have no equivalent field. When it is left out (downgraded re-query)
+    /// every entry's requiredness is unknown, which the caller must report as such.
+    private static func monitorStandaloneCheckFields(includeRequiredness: Bool) -> String {
+        let requiredness = includeRequiredness ? "\n                isRequired(pullRequestNumber: $number)" : ""
+        return """
               ... on CheckRun {
                 id
+                databaseId
                 name
                 status
                 conclusion
-                detailsUrl
+                detailsUrl\(requiredness)
                 checkSuite { workflowRun { databaseId runAttempt } }
               }
               ... on StatusContext {
                 id
                 context
                 state
-                targetUrl
+                targetUrl\(requiredness)
               }
     """
+    }
 
     // MARK: Discovery queries
 

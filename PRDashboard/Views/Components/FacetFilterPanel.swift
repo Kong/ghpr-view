@@ -19,7 +19,7 @@ struct FacetFilterPanel: View {
                 Spacer()
                 Menu {
                     if savedViews.isEmpty {
-                        Text("No Saved Views")
+                        Text("No Filter Presets")
                     } else {
                         ForEach(savedViews) { view in
                             Button(view.name) {
@@ -44,7 +44,7 @@ struct FacetFilterPanel: View {
                         }
                     }
                 } label: {
-                    Label("Views", systemImage: "bookmark")
+                    Label("Presets", systemImage: "bookmark")
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
@@ -55,7 +55,7 @@ struct FacetFilterPanel: View {
                     .font(.caption)
                     .frame(height: 28)
                     .disabled((activeFacetSelections[selectedField] ?? []).isEmpty)
-                Button("Save View", action: onSave)
+                Button("Save Preset", action: onSave)
                     .buttonStyle(.borderless)
                     .font(.caption)
                     .frame(height: 28)
@@ -109,7 +109,7 @@ struct FacetFilterPanel: View {
         .accessibilityIdentifier("panel-facet-panel")
         .sheet(item: $viewBeingRenamed) { view in
             VStack(alignment: .leading, spacing: 12) {
-                Text("Rename Saved View").font(.headline)
+                Text("Rename Filter Preset").font(.headline)
                 TextField("View name", text: $renameName)
                 HStack {
                     Spacer()

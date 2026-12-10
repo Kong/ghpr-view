@@ -25,6 +25,43 @@ The app is **PR Dashboard**. This repository is [`kong/ghpr-view`](https://githu
 
 **It stays on this Mac.** There is no account on our side. If you want the same list somewhere else, a userscript can add a small ghpr menu on a GitHub PR page, and the local `ghpr` command can answer a coding agent. Neither one submits a review to GitHub.
 
+## Saved Views
+
+The menu has one row of up to four tabs. **All** always occupies the first slot. Pin up to three other views and use `⌘1`–`⌘4` to select them by position. A pinned view that cannot be resolved keeps its slot, so the shortcuts can skip a number until you replace or remove it. On macOS 26, the tab rail uses Liquid Glass. Inbox opens Mentions from a separate button.
+
+Open **Settings → Views** to arrange the rail. Drag from the Built-in or Custom pool to pin a view. Drag between slots to reorder, or out of the rail to unpin. A new view inserted into a rail with room shifts the other pins. When all three slots are occupied, dropping a new view on a slot replaces that pin. Dragging a Labels or Milestone template opens an editor. Labels takes one exact label and Milestone takes a repository and milestone. Press **Save** to apply your edits. If you leave or close Settings with edits pending, it asks what to do with them.
+
+My PRs and Reviews start pinned on a fresh setup. A tab can show a count with a small icon for its rule when the app has enough evidence. Click the number to filter to the matching PRs and click it again to clear that filter. **All** shows its total without a number filter. PR rows show rule blockers alongside existing review and CI information.
+
+| View | Membership and count |
+| --- | --- |
+| All | Open PRs tracked by the app, counted once per PR. |
+| My PRs (Authored) | PRs you opened. The number counts open PRs with unread unresolved threads. |
+| Reviews (Review Requested) | PRs that requested your review. The number counts open PRs waiting for your attention. |
+| Mentions | PRs the app collected from mentions and direct mentions. |
+| Blocked | Tracked open PRs that the view's rules assess as blocked. |
+| Ready to Merge | Tracked open PRs assessed as ready to merge. The number counts all Ready PRs. Clicking it shows the Ready PRs idle for more than 24 hours. |
+| CI Failing | Tracked open PRs with CI failures that the view's rules treat as blocking. |
+| Unassigned | Tracked open PRs overdue for a first human review under the view's rules. |
+| Drafts | Tracked open drafts. The number counts drafts past the configured inactivity threshold. |
+
+The status-item badge reflects the Saved Views badge policy. New custom and imported views start with notifications off.
+
+### CLI and MCP
+
+With PR Dashboard running, the CLI reads the app over its local socket.
+
+```sh
+ghpr views list --json
+ghpr view builtin-blocked --format json --limit 20
+ghpr milestone <view-id> --format md
+ghpr digest builtin-authored --template release
+```
+
+`ghpr view` accepts filters and grouping. `ghpr milestone` shows collected progress and risks. `ghpr digest` renders Markdown on demand. `ghpr query` accepts a GitHub search expression. Availability depends on what the running app supports and has collected.
+
+The local `mcp-ghpr` server offers `list_views`, `query_view`, `get_milestone_status`, `get_pr_blockers`, `get_digest`, and `search_prs`. Use the IDs from `list_views` when querying a view. Query results may report incomplete sources or unavailable data. Treat those states separately from a collected empty result. Custom search and milestone membership is not yet populated by the live Saved Views provider, so these views can report unavailable rows and counts even when milestone counters are available.
+
 ## Install
 
 ```bash

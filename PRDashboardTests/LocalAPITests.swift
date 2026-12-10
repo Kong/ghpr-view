@@ -784,6 +784,244 @@ final class LocalAPITests: XCTestCase {
         )
     }
 
+    /// The socket path is one fixed directory on this machine, so every build of the app — the
+    /// installed one, a `--tag dev` preview, an app-hosted test run — asks for the same path. A
+    /// server that lost the race never owned that file, and must not take it with it: the loss is
+    /// silent, and the app that does own it keeps a listening descriptor no client can reach any
+    /// more. What a user sees is "the app is open and the CLI cannot connect".
+    func testStoppingAServerThatNeverListenedLeavesTheOwnerSocketAlone() throws {
+        // `/tmp` directly: `sun_path` is capped at 104 bytes, and the per-user temporary directory
+        // under `/var/folders/...` is long enough that the socket path is refused before the
+        // interesting part of the test can run.
+        let directory = URL(fileURLWithPath: "/tmp")
+            .appendingPathComponent("ghprsock-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let socketURL = directory.appendingPathComponent("cli.sock")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let owner = LocalSocketServer(
+            socketPath: socketURL.path,
+            snapshotProvider: { preconditionFailure("unused") },
+            reviewImporter: { _, _, _ in preconditionFailure("unused") }
+        )
+        owner.start()
+        defer { owner.stop() }
+        XCTAssertTrue(owner.isListeningForTesting(), "the owner must be listening before the loser tries")
+
+        let loser = LocalSocketServer(
+            socketPath: socketURL.path,
+            snapshotProvider: { preconditionFailure("unused") },
+            reviewImporter: { _, _, _ in preconditionFailure("unused") }
+        )
+        loser.start()
+        let loserError = waitForStartError(loser)
+        guard case .alreadyRunning = loserError as? LocalSocketServerError else {
+            return XCTFail("Expected alreadyRunning, got \(String(describing: loserError))")
+        }
+
+        loser.stop()
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: socketURL.path),
+            "a server that never listened must not remove the owner's socket"
+        )
+
+        // The file being there is not the same as the socket being served, so ask a third server:
+        // it can only be refused while the owner is still accepting.
+        let probe = LocalSocketServer(
+            socketPath: socketURL.path,
+            snapshotProvider: { preconditionFailure("unused") },
+            reviewImporter: { _, _, _ in preconditionFailure("unused") }
+        )
+        probe.start()
+        guard case .alreadyRunning = waitForStartError(probe) as? LocalSocketServerError else {
+            return XCTFail("the owner stopped serving although its file is still there")
+        }
+        probe.stop()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: socketURL.path))
+
+        // A clean exit leaves the dead file behind on purpose, so the next start must take the path
+        // over: this is what makes leaving it alone safe rather than merely tidy.
+        owner.stop()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: socketURL.path), "stop leaves the socket file in place")
+        XCTAssertFalse(ListeningSocket.isAccepting(at: socketURL.path), "stop has closed the old listener before returning")
+        let successor = LocalSocketServer(
+            socketPath: socketURL.path,
+            snapshotProvider: { preconditionFailure("unused") },
+            reviewImporter: { _, _, _ in preconditionFailure("unused") }
+        )
+        successor.start()
+        defer { successor.stop() }
+        XCTAssertTrue(
+            successor.isListeningForTesting(),
+            "a start must take over the file a clean exit left behind: \(String(describing: successor.lastStartErrorForTesting()))"
+        )
+        XCTAssertTrue(ListeningSocket.isAccepting(at: socketURL.path), "a client can connect to the successor")
+    }
+
+    /// The second shape, and the one an ownership test cannot catch: a server that *did* create the
+    /// file, whose name was taken from it by something else, so the name now belongs to a newer
+    /// listener. Stopping must not reach across and remove that one.
+    func testStoppingTheOlderServerDoesNotRemoveTheSocketThatReplacedItsOwn() throws {
+        let directory = URL(fileURLWithPath: "/tmp")
+            .appendingPathComponent("ghprsock-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let socketURL = directory.appendingPathComponent("cli.sock")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let older = LocalSocketServer(
+            socketPath: socketURL.path,
+            snapshotProvider: { preconditionFailure("unused") },
+            reviewImporter: { _, _, _ in preconditionFailure("unused") }
+        )
+        older.start()
+        defer { older.stop() }
+        XCTAssertTrue(waitForStart(older, at: socketURL.path))
+
+        // Stand in for whatever took the name away: the older server keeps its descriptor.
+        XCTAssertEqual(unlink(socketURL.path), 0)
+
+        let newer = LocalSocketServer(
+            socketPath: socketURL.path,
+            snapshotProvider: { preconditionFailure("unused") },
+            reviewImporter: { _, _, _ in preconditionFailure("unused") }
+        )
+        newer.start()
+        defer { newer.stop() }
+        XCTAssertTrue(waitForStart(newer, at: socketURL.path), "the newer server binds a fresh file")
+
+        older.stop()
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: socketURL.path),
+            "the older server's teardown must not remove the file that replaced its own"
+        )
+        let probe = LocalSocketServer(
+            socketPath: socketURL.path,
+            snapshotProvider: { preconditionFailure("unused") },
+            reviewImporter: { _, _, _ in preconditionFailure("unused") }
+        )
+        probe.start()
+        guard case .alreadyRunning = waitForStartError(probe) as? LocalSocketServerError else {
+            return XCTFail("the newer server must still be answering after the older one stopped")
+        }
+        probe.stop()
+    }
+
+    /// The same mistake in the other place it can be made: the failure cleanup in `startOnQueue`.
+    /// A start that loses a race with another listener must not remove the winner's file, and the
+    /// race is reachable only in the window between the staleness check and `bind` — so the hook
+    /// puts a real listening socket there rather than pretending the bind failed.
+    func testAStartThatLosestheBindRaceLeavesTheWinnersSocketAlone() throws {
+        let directory = URL(fileURLWithPath: "/tmp")
+            .appendingPathComponent("ghprsock-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let socketURL = directory.appendingPathComponent("cli.sock")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let loser = LocalSocketServer(
+            socketPath: socketURL.path,
+            snapshotProvider: { preconditionFailure("unused") },
+            reviewImporter: { _, _, _ in preconditionFailure("unused") }
+        )
+        // The winner must appear *after* the loser's staleness check and *before* its bind, which
+        // is exactly where the hook sits; creating it earlier would be seen and refused.
+        var winner: ListeningSocket?
+        loser.beforeBindForTesting = { winner = try ListeningSocket(path: socketURL.path) }
+        defer { winner?.shutdown() }
+        loser.start()
+        let error = try XCTUnwrap(waitForStartError(loser), "binding over a live socket must fail")
+        XCTAssertTrue(
+            String(describing: error).contains("bind"),
+            "this must fail at bind, not at the staleness check: \(error)"
+        )
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: socketURL.path),
+            "a failed bind must not remove the file another listener is serving"
+        )
+        XCTAssertEqual(try winner?.isAccepting(), true, "the winner must still be serving")
+    }
+
+    /// A plain listening Unix socket, owned by the test rather than by a `LocalSocketServer`, so the
+    /// "winner" in a bind race is real: it holds the path and answers connections.
+    private final class ListeningSocket {
+        private let fd: Int32
+        private let path: String
+
+        init(path: String) throws {
+            self.path = path
+            let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+            guard fd >= 0 else { throw CocoaError(.featureUnsupported) }
+            self.fd = fd
+
+            var address = sockaddr_un()
+            address.sun_family = sa_family_t(AF_UNIX)
+            address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+            let bytes = Array(path.utf8)
+            guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else {
+                Darwin.close(fd)
+                throw CocoaError(.featureUnsupported)
+            }
+            withUnsafeMutableBytes(of: &address.sun_path) { raw in
+                for (index, byte) in bytes.enumerated() { raw[index] = byte }
+                raw[bytes.count] = 0
+            }
+            let length = socklen_t(MemoryLayout<sockaddr_un>.size)
+            let bound = withUnsafePointer(to: &address) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, length) }
+            }
+            guard bound == 0, Darwin.listen(fd, 4) == 0 else {
+                Darwin.close(fd)
+                throw CocoaError(.featureUnsupported)
+            }
+        }
+
+        /// Answers what a client experiences, not what the filesystem holds.
+        func isAccepting() -> Bool { Self.isAccepting(at: path) }
+
+        static func isAccepting(at path: String) -> Bool {
+            let probe = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+            guard probe >= 0 else { return false }
+            defer { Darwin.close(probe) }
+            var address = sockaddr_un()
+            address.sun_family = sa_family_t(AF_UNIX)
+            address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+            let bytes = Array(path.utf8)
+            withUnsafeMutableBytes(of: &address.sun_path) { raw in
+                for (index, byte) in bytes.enumerated() { raw[index] = byte }
+                raw[bytes.count] = 0
+            }
+            let length = socklen_t(MemoryLayout<sockaddr_un>.size)
+            return withUnsafePointer(to: &address) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(probe, $0, length) }
+            } == 0
+        }
+
+        func shutdown() {
+            Darwin.close(fd)
+        }
+    }
+
+    private func waitForStart(_ server: LocalSocketServer, at path: String, timeout: TimeInterval = 2) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if server.lastStartErrorForTesting() == nil,
+               FileManager.default.fileExists(atPath: path)
+            {
+                return true
+            }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        return false
+    }
+
+    private func waitForStartError(_ server: LocalSocketServer, timeout: TimeInterval = 2) -> Error? {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let error = server.lastStartErrorForTesting() { return error }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        return nil
+    }
+
     func testSocketStartRefusesToReplaceARegularFile() {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("ghpr-socket-\(UUID().uuidString)", isDirectory: true)

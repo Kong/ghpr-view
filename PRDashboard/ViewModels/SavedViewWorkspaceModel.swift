@@ -1,0 +1,105 @@
+import Combine
+import Foundation
+
+// MARK: - Saved Views E · what the workspace's three columns contain
+//
+// The workspace is the only surface with a third column, so the one piece of state that exists
+// nowhere else is *which row that column has open*. View selection, the quick filter and the pin
+// order stay in `SavedViewUIStateController`; the row list and the counters stay in the adapter.
+// Nothing here judges anything — it gathers the three lists a window draws.
+
+/// The three columns, as values. A window renders these and decides nothing itself.
+struct SavedViewWorkspaceColumns: Equatable, Sendable {
+    /// Left column: the views, in `views.json` order.
+    let views: [SavedViewSwitcherItem]
+    /// Middle column: pinned rows first, then the rest, exactly as the adapter ordered them.
+    let rows: [SavedViewRow]
+    let phase: SavedViewPhase
+    let hasActiveFilter: Bool
+    /// Right column: the row the user opened, or nil when nothing is open.
+    let detail: SavedViewRow?
+}
+
+/// Owns the workspace's open row and nothing else.
+///
+/// The open row is stored as a *reference*, never as a copied `SavedViewRow`: the row must come from
+/// this round's answer every time, so a row that disappears under a filter or a refresh closes the
+/// detail instead of lingering as a stale copy of something the list no longer shows.
+@MainActor
+final class SavedViewWorkspaceModel: ObservableObject {
+    private let coordinator: SavedViewsUICoordinator
+    private var rowStateSubscription: AnyCancellable?
+    /// Per view, because switching views in the left column must not carry one view's open row
+    /// into another view's list.
+    private var openRow: [String: SavedViewRowRef] = [:]
+    /// Bumped whenever what `columns` answers may have changed, so a window redraws. A counter
+    /// rather than a copied value: the columns must be derived from the coordinator, never cached.
+    @Published private(set) var revision = 0
+
+    init(coordinator: SavedViewsUICoordinator) {
+        self.coordinator = coordinator
+        rowStateSubscription = coordinator.rowStateChanges.sink { [weak self] in
+            self?.roundDidChange()
+        }
+    }
+
+    /// Open a row in the third column.
+    func open(_ ref: SavedViewRowRef, in viewID: String) {
+        openRow[viewID] = ref
+        revision &+= 1
+    }
+
+    /// Close the third column for one view.
+    func closeDetail(in viewID: String) {
+        openRow.removeValue(forKey: viewID)
+        revision &+= 1
+    }
+
+    /// Called after the coordinator was handed a new round.
+    /// This round's pull requests, built once by the push. Nil until a round has been handed over, and
+    /// the same instance the panel queries, so the two surfaces cannot disagree about a row.
+    private var rowIndex: SavedViewRowSnapshotLookup.Index?
+
+    func setRowIndex(_ index: SavedViewRowSnapshotLookup.Index?) {
+        rowIndex = index
+        revision &+= 1
+    }
+
+    /// The pull request behind a row, or nil when this round did not describe it. Nil is reported to
+    /// the card as not-collected rather than as a verdict.
+    func matchedPR(for row: SavedViewRow) -> PullRequest? {
+        rowIndex?.pullRequest(repository: row.ref.repository, number: row.ref.number)
+    }
+
+    func roundDidChange() {
+        revision &+= 1
+    }
+
+    /// The left column on its own, for a window that has not chosen a view yet.
+    func switcherItems() -> [SavedViewSwitcherItem] {
+        coordinator.switcherItems(on: .workspace)
+    }
+
+    var unevaluatedPhase: SavedViewPhase {
+        switch coordinator.load {
+        case .notYetRequested, .received: return .notYetEvaluated
+        case .loading: return .loading
+        case .failed(let reason): return .failed(reason)
+        }
+    }
+
+    /// The three columns for one view.
+    ///
+    /// Nil has exactly one meaning — this round has no evaluation for the view — the same meaning it
+    /// has in `SavedViewsUICoordinator.rendered`. An empty list is never reported as nil.
+    func columns(for viewID: String) -> SavedViewWorkspaceColumns? {
+        guard let rendered = coordinator.rendered(viewID: viewID, on: .workspace) else { return nil }
+        return SavedViewWorkspaceColumns(
+            views: coordinator.switcherItems(on: .workspace),
+            rows: rendered.allRows,
+            phase: rendered.phase,
+            hasActiveFilter: rendered.filter.isActive,
+            detail: rendered.row(for: openRow[viewID])
+        )
+    }
+}

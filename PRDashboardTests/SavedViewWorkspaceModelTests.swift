@@ -1,0 +1,184 @@
+import XCTest
+@testable import PRDashboard
+
+/// The workspace's three columns, and the one piece of state only it has: the open row.
+@MainActor
+final class SavedViewWorkspaceModelTests: XCTestCase {
+
+    private var directory: URL!
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cb-workspace-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        if let directory { try? FileManager.default.removeItem(at: directory) }
+    }
+
+    // MARK: - Fixtures
+
+    private func makeModel() -> (SavedViewWorkspaceModel, SavedViewsUICoordinator, SavedViewUIStateController) {
+        let store = SavedViewUIStateStore(directory: directory)
+        let controller = SavedViewUIStateController(store: store, clock: { Date(timeIntervalSince1970: 1_700_000_000) })
+        controller.load()
+        let coordinator = SavedViewsUICoordinator(controller: controller)
+        return (SavedViewWorkspaceModel(coordinator: coordinator), coordinator, controller)
+    }
+
+    private func definition(_ id: String) -> SavedViewDefinition {
+        SavedViewDefinition(id: id, name: id.uppercased(), kind: .builtin)
+    }
+
+    private func evaluation(_ id: String, prs: [Int], blockersAt: Set<Int> = [],
+                            membershipKnown: Bool = true, incompleteSources: [String] = []) -> SavedViewEvaluation {
+        SavedViewEvaluation(
+            id: id,
+            name: id.uppercased(),
+            kind: "builtin",
+            scope: "personal",
+            isPinned: false,
+            isHidden: false,
+            lastSyncedAt: Date(timeIntervalSince1970: 1_700_000_500),
+            prs: prs.map { number in
+                SavedViewEvaluationPR(
+                    repository: "kong/kong",
+                    number: number,
+                    title: "PR \(number)",
+                    authorLogin: "alice",
+                    url: URL(string: "https://github.com/kong/kong/pull/\(number)")!,
+                    stageRaw: PRStage.inReview.rawValue,
+                    actorRaw: NextActor.reviewer.rawValue,
+                    blockers: blockersAt.contains(number)
+                        ? [SavedViewAPIBlocker(kind: BlockerKind.ciFailed.rawValue, isBlocking: true, severity: 2, count: nil, since: nil)]
+                        : [],
+                    updatedAt: Date(timeIntervalSince1970: 1_700_000_000 + Double(number)),
+                    mergedAt: nil
+                )
+            },
+            membershipKnown: membershipKnown,
+            progress: nil,
+            incompleteSources: incompleteSources
+        )
+    }
+
+    private func round(_ evaluations: [SavedViewEvaluation]) -> SavedViewsEvaluation {
+        SavedViewsEvaluation(generatedAt: Date(timeIntervalSince1970: 1_700_001_000), views: evaluations)
+    }
+
+    private func ref(_ number: Int) -> SavedViewRowRef {
+        SavedViewRowRef(repository: "kong/kong", number: number)
+    }
+
+    // MARK: - The three columns
+
+    /// Nil means one thing: this round has no evaluation for the view. An evaluated but empty
+    /// view must come back with empty lists rather than nil, or "nothing here" and "no answer yet"
+    /// become the same drawing.
+    func testNoEvaluationIsNilButAnEvaluatedEmptyViewIsNot() {
+        let (model, coordinator, _) = makeModel()
+        coordinator.update(views: [definition("alpha"), definition("beta")], evaluation: round([evaluation("beta", prs: [])]), load: .received)
+
+        XCTAssertNil(model.columns(for: "alpha"))
+
+        let empty = model.columns(for: "beta")
+        XCTAssertNotNil(empty)
+        XCTAssertEqual(empty?.phase, .ready)
+        XCTAssertEqual(empty?.rows, [])
+        XCTAssertNil(empty?.detail)
+    }
+
+    /// The left column comes from the same switcher the menu bar uses, so a view cannot appear in
+    /// one surface's list and not the other's.
+    func testLeftColumnMatchesTheSwitcher() {
+        let (model, coordinator, _) = makeModel()
+        coordinator.update(views: [definition("alpha"), definition("beta")], evaluation: round([evaluation("alpha", prs: [1]), evaluation("beta", prs: [2])]), load: .received)
+
+        XCTAssertEqual(model.columns(for: "alpha")?.views, coordinator.switcherItems(on: .workspace))
+        XCTAssertEqual(model.columns(for: "alpha")?.views.map(\.viewID), ["alpha", "beta"])
+    }
+
+    // MARK: - The open row
+
+    /// Opening a row fills the third column with that row, taken from this round's answer.
+    func testOpeningARowFillsTheThirdColumn() {
+        let (model, coordinator, _) = makeModel()
+        coordinator.update(views: [definition("alpha")], evaluation: round([evaluation("alpha", prs: [1, 2])]), load: .received)
+
+        XCTAssertNil(model.columns(for: "alpha")?.detail)
+
+        model.open(ref(2), in: "alpha")
+
+        XCTAssertEqual(model.columns(for: "alpha")?.detail?.ref, ref(2))
+        model.closeDetail(in: "alpha")
+        XCTAssertNil(model.columns(for: "alpha")?.detail)
+    }
+
+    /// The detail is resolved against the row list every time, so a row the list no longer shows
+    /// closes the third column instead of leaving a stale copy on screen.
+    func testAnOpenRowThatLeavesTheListClosesTheDetail() {
+        let (model, coordinator, _) = makeModel()
+        coordinator.update(views: [definition("alpha")], evaluation: round([evaluation("alpha", prs: [1, 2])]), load: .received)
+        model.open(ref(2), in: "alpha")
+        XCTAssertEqual(model.columns(for: "alpha")?.detail?.ref, ref(2))
+
+        // The next round simply no longer contains PR 2: nothing here knows about filters or
+        // refreshes, only about what the adapter was handed.
+        coordinator.update(views: [definition("alpha")], evaluation: round([evaluation("alpha", prs: [1])]), load: .received)
+
+        XCTAssertNil(model.columns(for: "alpha")?.detail)
+        XCTAssertEqual(model.columns(for: "alpha")?.rows.map(\.ref.number), [1])
+    }
+
+    /// One view's open row must not open in another view: switching in the left column is a
+    /// different list, and carrying the selection across would show a row the user never opened.
+    func testTheOpenRowIsScopedToOneView() {
+        let (model, coordinator, _) = makeModel()
+        coordinator.update(
+            views: [definition("alpha"), definition("beta")],
+            evaluation: round([evaluation("alpha", prs: [1]), evaluation("beta", prs: [1])]),
+            load: .received
+        )
+
+        model.open(ref(1), in: "alpha")
+
+        XCTAssertEqual(model.columns(for: "alpha")?.detail?.ref, ref(1))
+        XCTAssertNil(model.columns(for: "beta")?.detail)
+    }
+
+    func testColumnsPreserveUnknownIncompleteAndFailedPhases() {
+        let (model, coordinator, _) = makeModel()
+        let views = [definition("alpha"), definition("beta")]
+        let answer = round([evaluation("alpha", prs: [], membershipKnown: false),
+                            evaluation("beta", prs: [1], incompleteSources: ["ci"])])
+        coordinator.update(views: views, evaluation: answer, load: .received)
+        XCTAssertEqual(model.columns(for: "alpha")?.phase, .membershipUnknown)
+        XCTAssertEqual(model.columns(for: "beta")?.phase, .incomplete(["ci"]))
+        XCTAssertEqual(model.columns(for: "beta")?.rows.map(\.ref.number), [1])
+
+        coordinator.update(views: views, evaluation: answer, load: .failed("read failed"))
+        XCTAssertEqual(model.columns(for: "beta")?.phase, .failed("read failed"))
+        coordinator.update(views: views, evaluation: nil, load: .failed("no catalog"))
+        XCTAssertNil(model.columns(for: "beta"))
+        XCTAssertEqual(model.unevaluatedPhase, .failed("no catalog"))
+    }
+
+    func testPanelFilterAndPinsInvalidateAnOpenWorkspaceWithoutANewRound() {
+        let (model, coordinator, controller) = makeModel()
+        coordinator.update(views: [definition("alpha")], evaluation: round([evaluation("alpha", prs: [1, 2])]), load: .received)
+        model.open(ref(2), in: "alpha")
+        let beforePin = model.revision
+        controller.togglePin(ref(1), in: "alpha")
+        XCTAssertGreaterThan(model.revision, beforePin)
+        XCTAssertEqual(model.columns(for: "alpha")?.rows.map(\.ref.number), [1, 2])
+
+        let beforeFilter = model.revision
+        controller.setFilter(SavedViewQuickFilter(text: "1"), for: "alpha")
+        XCTAssertGreaterThan(model.revision, beforeFilter)
+        XCTAssertEqual(model.columns(for: "alpha")?.rows.map(\.ref.number), [1])
+        XCTAssertEqual(model.columns(for: "alpha")?.views.first?.hasFilter, true)
+        XCTAssertNil(model.columns(for: "alpha")?.detail)
+    }
+
+}

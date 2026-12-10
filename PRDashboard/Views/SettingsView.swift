@@ -11,6 +11,7 @@ enum SettingsWindowMetrics {
 enum SettingsTab: String, CaseIterable, Identifiable {
     case general
     case pullRequests
+    case views
     case alerts
     case integrations
     case advanced
@@ -21,6 +22,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "General"
         case .pullRequests: return "Pull Requests"
+        case .views: return "Views"
         case .alerts: return "Alerts"
         case .integrations: return "Integrations"
         case .advanced: return "Advanced"
@@ -31,6 +33,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "gearshape"
         case .pullRequests: return "list.bullet.rectangle"
+        case .views: return "bookmark"
         case .alerts: return "bell"
         case .integrations: return "puzzlepiece.extension"
         case .advanced: return "wrench.and.screwdriver"
@@ -41,6 +44,31 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 @MainActor
 final class SettingsNavigation: ObservableObject {
     @Published var tab: SettingsTab = .general
+    /// Created once per Settings window: the Views draft has to survive a tab switch, and the
+    /// window's own Save and red button have to reach the very same model.
+    private var storedViewsModel: SettingsViewsModel?
+
+    func viewsModel(
+        previewProvider: SettingsViewsModel.PreviewProvider?,
+        onSaved: (() -> Void)?
+    ) -> SettingsViewsModel {
+        if let storedViewsModel { return storedViewsModel }
+        let model = SettingsViewsModel(previewProvider: previewProvider, onSaved: onSaved)
+        storedViewsModel = model
+        return model
+    }
+
+    /// Asked by the window delegate before the red button takes the window away.
+    var hasUnsavedViewsWork: Bool { storedViewsModel?.hasUnsavedWork == true }
+
+    @discardableResult
+    func saveViews() -> Bool { storedViewsModel?.saveNow() ?? true }
+
+    func discardViews() { storedViewsModel?.discardEverything() }
+
+    /// Called when the Settings window goes away: the next visit must read the file again rather
+    /// than inherit whatever the last visit's draft happened to be.
+    func releaseViewsModel() { storedViewsModel = nil }
 }
 
 
@@ -133,6 +161,10 @@ struct SettingsView: View {
     @ObservedObject var extensionPlatformController: ExtensionPlatformController
     @ObservedObject var navigation: SettingsNavigation
     var presentationCoordinator: AppPresentationCoordinator? = nil
+    /// Called after Saved Views were saved to disk, so the app can re-read what its surfaces draw.
+    var onSavedViewsChanged: (() -> Void)? = nil
+    /// Injected by the app so the Views page reuses its own read-only evaluation for previews.
+    var savedViewsPreview: SettingsViewsModel.PreviewProvider? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var launchAtLogin: Bool = SMAppService.mainApp.status == .enabled
@@ -145,8 +177,10 @@ struct SettingsView: View {
     @State private var agentInstallError: String?
 
     var body: some View {
-        SettingsContent(draft: $draft, status: status, navigation: navigation, actions: actions,
-                        raftExternalAgentIntegration: RaftExternalAgentIntegration.shared)
+        SettingsContent(onSavedViewsChanged: onSavedViewsChanged,
+                        draft: $draft, status: status, navigation: navigation, actions: actions,
+                        raftExternalAgentIntegration: RaftExternalAgentIntegration.shared,
+                        savedViewsPreview: savedViewsPreview)
             .onAppear(perform: loadCurrentSettings)
             .onDisappear {
                 jiraConnectionTestTask?.cancel()
@@ -500,12 +534,19 @@ struct SettingsView: View {
 }
 
 struct SettingsContent: View {
+    /// Reaches the Saved Views page so a successful save can re-read what the app draws.
+    var onSavedViewsChanged: (() -> Void)? = nil
     @Binding var draft: SettingsDraft
     var status: SettingsStatus
     @ObservedObject var navigation: SettingsNavigation
     var actions: SettingsActions
     var raftExternalAgentIntegration: RaftExternalAgentIntegration? = nil
+    /// Injected by the app so the Views page reuses its own read-only evaluation for previews.
+    var savedViewsPreview: SettingsViewsModel.PreviewProvider? = nil
     @State private var showPATSwitchSheet = false
+    @StateObject private var viewsLeave = SettingsViewsLeaveGuard()
+    @State private var showLeaveConfirmation = false
+    @State private var viewsModel: SettingsViewsModel?
     @State private var showClearCacheConfirmation = false
     @State private var showAllEventCategories = false
 
@@ -521,7 +562,15 @@ struct SettingsContent: View {
     private var sidebarSelection: Binding<SettingsTab?> {
         Binding(
             get: { navigation.tab },
-            set: { if let tab = $0 { navigation.tab = tab } }
+            set: { newTab in
+                guard let tab = newTab else { return }
+                // A dirty Views draft survives a tab switch only by accident today, so ask first.
+                if viewsLeave.requestLeave(to: .tab(tab)) {
+                    showLeaveConfirmation = true
+                } else {
+                    navigation.tab = tab
+                }
+            }
         )
     }
 
@@ -551,24 +600,78 @@ struct SettingsContent: View {
                 Divider()
 
                 HStack {
-                    Button("Cancel", role: .cancel, action: actions.cancel)
+                    Button("Cancel", role: .cancel) {
+                        if viewsLeave.requestLeave(to: .close) {
+                            showLeaveConfirmation = true
+                        } else {
+                            navigation.discardViews()
+                            actions.cancel()
+                        }
+                    }
                         .keyboardShortcut(.cancelAction)
                     Spacer()
-                    Button("Save") { actions.save(draft) }
+                    Button("Save") {
+                        // One Save for the whole window, and it is synchronous: a refused edit
+                        // keeps the user on the Views page with the draft still in hand.
+                        guard navigation.saveViews() else {
+                            navigation.tab = .views
+                            return
+                        }
+                        actions.save(draft)
+                    }
                         .keyboardShortcut(.defaultAction)
                         .buttonStyle(.borderedProminent)
                         .disabled(showPATSwitchSheet)
+                        .accessibilityIdentifier("settings-window-save")
                 }
                 .padding()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: SettingsWindowMetrics.width, minHeight: SettingsWindowMetrics.height)
+        .onAppear {
+            let model = navigation.viewsModel(previewProvider: savedViewsPreview, onSaved: onSavedViewsChanged)
+            viewsModel = model
+            viewsLeave.isDirty = { model.hasUnsavedWork }
+        }
         .sheet(isPresented: $showPATSwitchSheet) { patSwitchSheet }
+        .confirmationDialog(
+            "This view has unsaved changes.",
+            isPresented: $showLeaveConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Save") { finishLeaving(.save) }
+            Button("Discard Changes", role: .destructive) { finishLeaving(.discard) }
+            Button("Cancel", role: .cancel) { _ = viewsLeave.answer(.cancel) }
+        } message: {
+            Text("Save them before leaving, or discard them.")
+        }
         .environment(\.openURL, OpenURLAction { url in
             actions.browser.openURL(url)
             return .handled
         })
+    }
+
+    /// Acts on the user's answer: write or drop the draft, then go where they wanted to go. A save
+    /// that fails leaves the page open and the draft intact, which is the whole point of asking.
+    private func finishLeaving(_ answer: SettingsViewsLeaveGuard.Answer) {
+        let destination = viewsLeave.answer(answer)
+        guard let destination else { return }
+        switch answer {
+        case .save:
+            guard navigation.saveViews() else {
+                navigation.tab = .views
+                return
+            }
+        case .discard:
+            navigation.discardViews()
+        case .cancel:
+            return
+        }
+        switch destination {
+        case .tab(let tab): navigation.tab = tab
+        case .close: actions.cancel()
+        }
     }
 
     private var settingsForm: some View {
@@ -578,6 +681,10 @@ struct SettingsContent: View {
                 generalSettings
             case .pullRequests:
                 pullRequestSettings
+            case .views:
+                if let viewsModel {
+                    SettingsViewsSection(model: viewsModel)
+                }
             case .alerts:
                 alertSettings
             case .integrations:
@@ -1335,5 +1442,912 @@ private struct EventCategoryFlowLayout: Layout {
         }
 
         return (CGSize(width: min(contentWidth, width), height: subviews.isEmpty ? 0 : y + rowHeight), frames)
+    }
+}
+
+// MARK: - Saved views page
+
+/// Draft-first model for Settings → Views: the page edits a local copy, and only
+/// `save()` touches the store, so cancelling leaves `views.json` untouched.
+@MainActor
+/// What a drag payload dropped inside the Settings page asks for.
+///
+/// Both gestures arrive as strings on the same shared format, so the decision is a pure
+/// function of the payload: a cell dragged off the menu bar removes a pin, a pool row being
+/// reordered moves one. Keeping it here rather than inline in the two drop handlers means the
+/// rules can be tested without a window, which is where the two payload bugs lived.
+enum SettingsViewsDrop {
+    /// The payload a pool row starts its drag with. It goes through the shared encoder so the
+    /// menu-bar preview reads the same `pool:` origin the rail's own cells use: a hand-built
+    /// `pool<id>` never matched, and dragging a pool row onto a slot pinned nothing.
+    nonisolated static func poolPayload(_ id: String) -> String {
+        SavedViewsRail.DragPayload.encode(id, from: .pool)
+    }
+
+    /// The view a drop on the removal area unpins, or nil when the drag began in a pool.
+    nonisolated static func viewToUnpin(_ payload: String) -> String? {
+        let (origin, id) = SavedViewsRail.DragPayload.split(payload)
+        guard origin == .bar, !id.isEmpty else { return nil }
+        return id
+    }
+
+    /// The view a drop on a pool row moves, or nil when the drag began anywhere else.
+    nonisolated static func viewToMove(_ payload: String) -> String? {
+        let (origin, id) = SavedViewsRail.DragPayload.split(payload)
+        guard origin == .pool, !id.isEmpty else { return nil }
+        return id
+    }
+}
+
+final class SettingsViewsModel: ObservableObject {
+    @Published private(set) var saved: [SavedViewDefinition] = []
+    @Published private(set) var draft: [SavedViewDefinition] = []
+    @Published private(set) var isReadOnly = false
+    @Published private(set) var loadProblem: String?
+    @Published var errorMessage: String?
+
+    private let store: SavedViewsStore
+    /// Called after a save has actually been written, so the app can re-read the views it draws.
+    /// Set by whoever owns the surfaces; the settings page does not reach into them.
+    private let onSaved: (() -> Void)?
+    /// The revision the draft was read at, so saving can refuse to overwrite newer work.
+    /// Set when a template was dropped on a slot: the slot waits for the editor to produce a
+    /// valid view, and only then does it get filled. Dropping a template must not occupy a slot
+    /// with nothing, so the slot holds no value until the draft passes validation.
+    @Published var pendingSlot: Int?
+    /// True while the editor was opened by the Labels template, which allows exactly one label.
+    @Published var templateRequestsOneLabel = false
+    private var baseRevision: UInt64 = 0
+    /// The document the draft was read from, so validating a new view can see the IDs already
+    /// in use without going back to disk.
+    private var currentDocument: SavedViewsDocument?
+
+    /// Reads an evaluation for a draft definition. It is injected by the app's Settings
+    /// construction point so the editor reuses the app's own read-only path instead of
+    /// opening a second one. Nil means this build cannot preview, and the page says so.
+    typealias PreviewProvider = (SavedViewDefinition) -> SavedViewEvaluation?
+
+    private let previewProvider: PreviewProvider?
+
+    init(store: SavedViewsStore? = nil, previewProvider: PreviewProvider? = nil, onSaved: (() -> Void)? = nil) {
+        self.store = store ?? Self.defaultStore()
+        // An explicitly requested Debug fixture takes precedence over the wired app provider.
+        self.previewProvider = Self.fixturePreviewProvider() ?? previewProvider
+        self.onSaved = onSaved
+        reload()
+    }
+
+    /// A UI test can ask for a fixed preview without any app wiring. Debug only, and it is
+    /// still a real evaluation of the draft's definition, not a canned screen.
+    private static func fixturePreviewProvider() -> PreviewProvider? {
+        #if DEBUG
+        if let mode = ProcessInfo.processInfo.environment["GHPR_VIEWS_PREVIEW_FIXTURE"], !mode.isEmpty {
+            return { definition in SettingsPreviewFixture.preview(mode: mode, for: definition) }
+        }
+        #endif
+        return nil
+    }
+
+    /// A UI test points `GHPR_VIEWS_DIR` at a temporary directory so a save never
+    /// touches the real `views.json`; the shipped build always uses the default.
+    private static func defaultStore() -> SavedViewsStore {
+        #if DEBUG
+        if let path = ProcessInfo.processInfo.environment["GHPR_VIEWS_DIR"], !path.isEmpty {
+            return SavedViewsStore(directory: URL(fileURLWithPath: path, isDirectory: true))
+        }
+        #endif
+        return SavedViewsStore()
+    }
+
+    var hasChanges: Bool { draft != saved }
+
+    /// Dirtiness as the user experiences it: an edit still sitting in the editor counts, because
+    /// closing the window would throw that away just as surely as an unwritten draft.
+    var hasUnsavedWork: Bool { hasChanges || editor != nil }
+
+    /// The one write path both Save buttons and the close confirmation use. Returns whether the
+    /// draft reached the store, so a caller can stay on the page when it did not.
+    @discardableResult
+    func saveNow() -> Bool {
+        // A read-only file was never writable, so "saved" would be a lie even though nothing threw.
+        guard !(isReadOnly && hasChanges) else { return false }
+        commitEditing()
+        // A refused edit leaves an open editor behind: that is a failed save, not a silent one.
+        guard editor == nil else { return false }
+        guard hasChanges else { return true }
+        save()
+        return errorMessage == nil
+    }
+
+    /// The menu shortcut preview follows physical positions in the same draft rail.
+    var shortcuts: [String: Int] {
+        let slots = draftSlots
+        return Dictionary(uniqueKeysWithValues: slots.pinnedViewIDs().compactMap { id in
+            slots.slot(of: id).map { (id, $0 + 1) }
+        })
+    }
+
+    func reload() {
+        cancelEditing()
+        errorMessage = nil
+        readCatalog()
+    }
+
+    private func readCatalog() {
+        let snapshot = store.snapshot()
+        currentDocument = snapshot.load.document
+        saved = snapshot.load.document.views
+        draft = saved
+        baseRevision = snapshot.revision
+        isReadOnly = snapshot.load.isReadOnly
+        loadProblem = snapshot.load.problem.map { String(describing: $0) }
+    }
+
+    func cancel() {
+        draft = saved
+        errorMessage = nil
+    }
+
+    /// Throws away everything the page is holding, not just the list: an open editor, the slot a
+    /// template was waiting for, and the intent behind it. Discarding while leaving those behind
+    /// means the next visit to the page shows an edit the user already said no to.
+    func discardEverything() {
+        cancelEditing()
+        cancel()
+    }
+
+    /// The one reorder. The arrow buttons and a drag both describe a destination; neither writes
+    /// the array itself, so the two gestures cannot end up with different ideas of the order.
+    func reorder(_ id: String, to destination: Int) {
+        guard let index = draft.firstIndex(where: { $0.id == id }),
+              draft.indices.contains(destination),
+              index != destination
+        else { return }
+        let moved = draft.remove(at: index)
+        draft.insert(moved, at: destination)
+    }
+
+    func move(_ id: String, by offset: Int) {
+        guard let index = draft.firstIndex(where: { $0.id == id }) else { return }
+        reorder(id, to: index + offset)
+    }
+
+    /// Reorders the pool so `id` lands where `targetID` sits, pushing the rest along. The list
+    /// order is what the next save writes, so a drag must land exactly where the ↑/↓ buttons
+    /// would put it — same array, one place that knows how to move a row.
+    func move(_ id: String, before targetID: String) {
+        guard id != targetID,
+              let from = draft.firstIndex(where: { $0.id == id }),
+              let target = draft.firstIndex(where: { $0.id == targetID })
+        else { return }
+        // Dropping a row on another row means "in front of it", which is a destination index.
+        reorder(id, to: from < target ? target - 1 : target)
+    }
+
+    func togglePin(_ id: String) {
+        guard let index = draft.firstIndex(where: { $0.id == id }) else { return }
+        draft[index].display.pinned.toggle()
+    }
+
+    func rename(_ id: String, to name: String) {
+        guard let index = draft.firstIndex(where: { $0.id == id }), !draft[index].isBuiltin else { return }
+        draft[index].name = name
+    }
+
+    func delete(_ id: String) {
+        guard let view = draft.first(where: { $0.id == id }), !view.isBuiltin else { return }
+        draft.removeAll { $0.id == id }
+    }
+
+    // MARK: - Editing one view
+
+    /// The view being edited, or nil when the editor is closed. Editing never touches the
+    /// store: only `commitEditing` puts the result into the draft, and only Save writes it.
+    @Published var editor: SavedViewDraft?
+    /// Why the last commit was refused. Shown inside the editor, and it never reaches the file.
+    @Published private(set) var editorIssues: [DraftValidationIssue] = []
+
+    func beginNewView(kind: SavedViewKind = .search) {
+        beginEditing(SavedViewDraft(kind: kind))
+    }
+
+    func beginEdit(_ id: String) {
+        guard let view = draft.first(where: { $0.id == id }), !view.isBuiltin else { return }
+        beginEditing(SavedViewDraft(editing: view))
+    }
+
+    private func beginEditing(_ draft: SavedViewDraft) {
+        // A template's slot and validation only apply to that editor. The drop handler sets them
+        // after opening a new editor, and opening any unrelated editor clears both.
+        pendingSlot = nil
+        templateRequestsOneLabel = false
+        editorIssues = []
+        preview = nil
+        previewUnavailable = false
+        editor = draft
+    }
+
+    func cancelEditing() {
+        editor = nil
+        editorIssues = []
+        preview = nil
+        previewUnavailable = false
+        // A cancelled template drop must not leave a slot waiting: otherwise the next unrelated
+        // new or edited view would land in the slot this one gave up.
+        pendingSlot = nil
+        templateRequestsOneLabel = false
+    }
+
+    /// The preview of the editor's current draft, or nil before one was asked for. It only
+    /// reads: no write, no reminder, no request of its own.
+    @Published private(set) var preview: SavedViewDraftPreview?
+    /// True when this build has no provider, so the page must say so instead of showing 0.
+    @Published private(set) var previewUnavailable = false
+
+    /// The identifiers the page's draft already uses. Validation reads this beside the saved
+    /// document, so a view added but not yet saved still reserves its ID for the next one.
+    private var draftIDs: Set<String> {
+        Set(draft.map(\.id))
+    }
+
+    func requestPreview() {
+        guard let editor else { return }
+        guard case .ok(let definition, _) = SavedViewsDraftValidator.validate(editor, existing: currentDocument, takenIDs: draftIDs) else {
+            editorIssues = {
+                if case .invalid(let issues) = SavedViewsDraftValidator.validate(editor, existing: currentDocument, takenIDs: draftIDs) { return issues }
+                return []
+            }()
+            preview = nil
+            previewUnavailable = false
+            return
+        }
+        guard let previewProvider, let evaluation = previewProvider(definition) else {
+            preview = nil
+            previewUnavailable = true
+            return
+        }
+        previewUnavailable = false
+        preview = SavedViewDraftPreview(evaluation: evaluation)
+    }
+
+    /// Validates the whole draft in one pass and puts the result into the page's draft.
+    /// An invalid draft is refused here, before any store call, so the editor can explain
+    /// itself without the file being involved at all.
+    /// The bar the page's draft implies. The preview and the drag handling both read this, and the
+    /// menu bar reads the same adapter, so there is one answer to "which views are in the bar".
+    var draftSlots: PinnedSlots {
+        PinnedSlotsAdapter.slots(from: draft)
+    }
+
+    /// One entry point for every pin change, whether a drag, a button or a keyboard shortcut: the
+    /// gesture decides which call, not how the draft is written.
+    func pinView(_ id: String, at slot: Int) {
+        applySlots(draftSlots.pin(id, at: slot))
+    }
+
+    /// Use the same admission and effect for a hover and the actual drop.
+    func dropEffect(_ viewID: String, on slot: Int, fromPool: Bool) -> PinnedSlots.DropEffect {
+        guard !isReadOnly, viewID != PinnedSlots.allID else { return .none }
+        let slots = draftSlots
+        if fromPool {
+            guard draft.contains(where: { $0.id == viewID && !$0.isHidden }) else { return .none }
+        } else {
+            guard slots.pinnedViewIDs().contains(viewID) else { return .none }
+        }
+        return slots.dropEffect(of: viewID, on: slot, fromPool: fromPool)
+    }
+
+    @discardableResult
+    func dropView(_ viewID: String, on slot: Int, fromPool: Bool) -> Bool {
+        guard dropEffect(viewID, on: slot, fromPool: fromPool).changesAnything else { return false }
+        applySlots(draftSlots.dropping(viewID, on: slot, fromPool: fromPool))
+        return true
+    }
+
+    /// Templates are not views until their editor commits; this is only the predicted shape.
+    func templateDropEffect(on slot: Int) -> PinnedSlots.DropEffect {
+        guard !isReadOnly, slot > 0, slot < PinnedSlots.slotCount else { return .none }
+        return draftSlots.pinnedViewIDs().count == PinnedSlots.pinnedCapacity ? .replaces : .inserts
+    }
+
+    func unpinSlot(at slot: Int) {
+        applySlots(draftSlots.unpin(at: slot))
+    }
+
+    func moveSlot(from: Int, to: Int) {
+        applySlots(draftSlots.move(from: from, to: to))
+    }
+
+    private func applySlots(_ slots: PinnedSlots) {
+        draft = PinnedSlotsAdapter.applying(slots, to: draft)
+    }
+
+    func commitEditing() {
+        guard let editor else { return }
+        // A label template is one label, not a search box: anything that would produce zero or
+        // several labels is refused here, so an "empty" label view can never reach the bar.
+        if templateRequestsOneLabel {
+            let labels = SearchQueryConditions(query: editor.query).labels
+            guard labels.count == 1 else {
+                editorIssues = [.labelTemplateNeedsOneLabel]
+                return
+            }
+        }
+        switch SavedViewsDraftValidator.validate(editor, existing: currentDocument, takenIDs: draftIDs) {
+        case .invalid(let issues):
+            editorIssues = issues
+        case .ok(let definition, _):
+            if let index = draft.firstIndex(where: { $0.id == definition.id }) {
+                draft[index] = definition
+            } else {
+                draft.append(definition)
+            }
+            let created = definition.id
+            self.editor = nil
+            editorIssues = []
+            templateRequestsOneLabel = false
+            if let slot = pendingSlot {
+                pendingSlot = nil
+                dropView(created, on: slot, fromPool: true)
+            }
+        }
+    }
+
+    /// Saves the draft in one store transaction. On a stale draft the file is left alone and
+    /// the draft stays on screen, so the user does not lose the edits they just made.
+    func save() {
+        guard !isReadOnly else { return }
+        do {
+            try store.applyViews(draft, expectedRevision: baseRevision)
+            errorMessage = nil
+            readCatalog()
+            // Only after the write succeeded: a failed save leaves the previous views in force, and
+            // re-evaluating then would draw a change the user does not have.
+            onSaved?()
+        } catch SavedViewsStoreError.previewIsStale {
+            errorMessage = "The saved views changed elsewhere; reload before saving your edits."
+        } catch {
+            errorMessage = Self.describe(error)
+        }
+    }
+
+    /// The store reports a stable code, so the page shows a sentence instead of a
+    /// stringified Swift error.
+    private static func describe(_ error: Error) -> String {
+        if let storeError = error as? SavedViewsStoreError {
+            switch storeError {
+            case .readOnly:
+                return "The saved views file was written by a newer version and is read-only."
+            case .lockUnavailable(let reason):
+                return "Could not lock the saved views file (\(reason)). Try again."
+            case .fileUnreadable:
+                return "The saved views file exists but cannot be read, so it was left untouched."
+            case .invalidDraft(let violations):
+                return Self.describe(violations)
+            default:
+                return "Saving the views failed: \(storeError)"
+            }
+        }
+        return "Saving the views failed: \(error)"
+    }
+
+    /// Each violation already carries a stable case, so the sentence is built from those
+    /// rather than from whatever text the store happened to print.
+    private static func describe(_ violations: [SavedViewsDefinitionViolation]) -> String {
+        let reasons = violations.map { violation -> String in
+            switch violation {
+            case .missingName:
+                return "a view has no name"
+            case .nameTooLong(let length):
+                return "a name is too long (\(length) characters)"
+            case .invalidIdentifier(let identifier):
+                return "\"\(identifier)\" is not a valid identifier"
+            case .duplicateIdentifier(let identifier):
+                return "\"\(identifier)\" is used by two views"
+            }
+        }
+        return "Nothing was saved: " + Set(reasons).sorted().joined(separator: "; ") + "."
+    }
+}
+
+/// Keeps the Views draft from being thrown away without a word.
+///
+/// The page owns the draft, the window owns the buttons, so the two need one place that answers
+/// "is this dirty?" and "where was the user going?". Answers are kept here rather than in the
+/// window because they have to survive the confirmation sheet opening and closing.
+final class SettingsViewsLeaveGuard: ObservableObject {
+    /// Where the user tried to go. Empty means no question is open.
+    enum Destination: Equatable {
+        case tab(SettingsTab)
+        case close
+    }
+
+    enum Answer: Equatable {
+        case save
+        case discard
+        case cancel
+    }
+
+    /// The page that knows what is dirty. A stored copy would go stale the moment the editor is
+    /// opened without typing, so the guard asks rather than remembers.
+    var isDirty: () -> Bool = { false }
+
+    @Published private(set) var pendingDestination: Destination?
+
+    var hasUnsavedChanges: Bool { isDirty() }
+
+    /// Records where the user wanted to go. Returns whether the question has to be asked.
+    @discardableResult
+    func requestLeave(to destination: Destination) -> Bool {
+        guard isDirty() else { return false }
+        pendingDestination = destination
+        return true
+    }
+
+    /// Takes the answer and returns where the user may now go, or `nil` when they chose to stay.
+    func answer(_ answer: Answer) -> Destination? {
+        let destination = pendingDestination
+        pendingDestination = nil
+        switch answer {
+        case .cancel:
+            return nil
+        case .save, .discard:
+            return destination
+        }
+    }
+}
+
+struct SettingsViewsSection: View {
+    /// Owned by the Settings window, not by this page: a draft has to outlive a tab switch, and the
+    /// window's own Save and close button have to reach the same model.
+    @ObservedObject var model: SettingsViewsModel
+
+    var body: some View {
+        Section("Saved Views") {
+            if model.isReadOnly {
+                Text("This file was written by a newer version of the app, so the views cannot be edited here.")
+                    .foregroundStyle(.secondary)
+            }
+            if let problem = model.loadProblem, !model.isReadOnly {
+                Text("Started with the built-in views: \(problem)")
+                    .foregroundStyle(.secondary)
+            }
+            pinnedPreview
+            // Templates are not views: dropping one on a slot opens the editor, and the slot
+            // stays free until a valid definition exists. They are never listed as views, so an
+            // unconfigured template can never reach the bar or the CLI.
+            HStack(spacing: 12) {
+                Label("Labels", systemImage: "tag").draggable(Self.templatePrefix + "label")
+                    .accessibilityIdentifier("settings-views-template-label")
+                Label("Milestone", systemImage: "flag").draggable(Self.templatePrefix + "milestone")
+                    .accessibilityIdentifier("settings-views-template-milestone")
+                Text("Drag a template onto a slot").font(.caption2).foregroundStyle(.secondary)
+            }
+            // Two pools: what the app ships, and what the user made. Dragging from either one is
+            // the same gesture, so both rows go through the same model calls as the buttons.
+            // Dropping a pinned view outside the preview takes it off the bar. The rail's cells
+            // start the drag with the view id, so this area only has to translate that id back
+            // into the slot it currently sits in — and the same `unpinSlot` the button uses.
+            HStack {
+                Image(systemName: "rectangle.slash")
+                Text("Drop a pinned view here to remove it from the menu bar")
+                    .font(.caption2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(6)
+            .background(RoundedRectangle(cornerRadius: 6).strokeBorder(.secondary.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [4])))
+            .accessibilityIdentifier("settings-views-drop-out")
+            .dropDestination(for: String.self) { dropped, _ in
+                var removed = false
+                for payload in dropped {
+                    guard let id = SettingsViewsDrop.viewToUnpin(payload) else { continue }
+                    if let slot = model.draftSlots.slot(of: id) {
+                        model.unpinSlot(at: slot)
+                        removed = true
+                    }
+                }
+                return removed
+            }
+
+            Text("Built-in Views").font(.caption).foregroundStyle(.secondary)
+                .accessibilityIdentifier("settings-views-pool-builtin")
+            ForEach(model.draft.filter(\.isBuiltin), id: \.id) { view in
+                row(view)
+            }
+            Text("Custom Views").font(.caption).foregroundStyle(.secondary)
+                .accessibilityIdentifier("settings-views-pool-custom")
+            ForEach(model.draft.filter { !$0.isBuiltin }, id: \.id) { view in
+                row(view)
+            }
+            HStack {
+                Button("Save") { model.save() }
+                    .accessibilityIdentifier("settings-views-save")
+                    .disabled(!model.hasChanges || model.isReadOnly)
+                Button("Cancel") { model.cancel() }
+                    .accessibilityIdentifier("settings-views-cancel")
+                    .disabled(!model.hasChanges)
+                // The stale-save message asks the user to reload, so the page has to offer it:
+                // only this button throws the draft away, never the failure that reported it.
+                Button("Reload") { model.reload() }
+                    .help("Read the saved views again and discard the draft")
+                    .accessibilityIdentifier("settings-views-reload")
+            }
+            HStack {
+                Button("New Search View") { model.beginNewView(kind: .search) }
+                    .accessibilityIdentifier("settings-views-new-search")
+                Button("New Milestone View") { model.beginNewView(kind: .milestone) }
+                    .accessibilityIdentifier("settings-views-new-milestone")
+            }
+            if let error = model.errorMessage {
+                Text(error).foregroundStyle(.red)
+                    .accessibilityIdentifier("settings-views-error")
+            }
+            if model.editor != nil {
+                SettingsViewEditor(model: model)
+            }
+        }
+    }
+
+    /// The menu bar as this draft would leave it. It draws the shared rail, so the page shows the
+    /// same four cells the bar will, and the shortcut it labels each cell with comes from the slot
+    /// the draft puts it in — the preview never registers a shortcut of its own.
+    private var pinnedPreview: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("Menu bar").font(.caption).foregroundStyle(.secondary)
+                Text("Shortcuts take effect after saving").font(.caption2).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("settings-views-preview-note")
+            }
+            SavedViewsFilterRail(
+                items: railItems,
+                selection: nil,
+                isPreview: true,
+                isEnabled: !model.isReadOnly,
+                onSelect: { _ in },
+                onToggleNumber: { _ in },
+                keyHint: { id in
+                    // `slot(of:)` is zero-based while the keys are one-based: the fixed
+                    // whole-list cell in place 0 is ⌘1, so the number is the slot plus one.
+                    model.draftSlots.slot(of: id).map { $0 + 1 }
+                },
+                drag: RailDragSupport(
+                    canDrag: { index in index > 0 },
+                    payload: { index in
+                        let occupants = model.draftSlots.occupants
+                        guard index < occupants.count else { return "" }
+                        switch occupants[index] {
+                        // The bar says where the drag came from, so the drop never has to guess.
+                        // Through the encoder, so a cell dragged off the bar and a pool row
+                        // cannot drift into two different spellings of their origin.
+                        case .view(let id), .unknown(let id):
+                            return SavedViewsRail.DragPayload.encode(id, from: .bar)
+                        case .fixed, .empty: return ""
+                        }
+                    },
+                    effect: { index, payload in
+                        // The rail draws exactly what the drop will do: one answer, two callers.
+                        if Self.templateKind(of: payload) != nil {
+                            return model.templateDropEffect(on: index)
+                        }
+                        let split = SavedViewsRail.DragPayload.split(payload)
+                        guard split.origin == .bar || split.origin == .pool else { return .none }
+                        return model.dropEffect(
+                            split.id,
+                            on: index,
+                            fromPool: split.origin == .pool
+                        )
+                    },
+                    drop: { index, payload in
+                        // A template is not a view yet: it opens the editor and the slot stays
+                        // free until a valid definition exists. Everything else lands here.
+                        if let kind = Self.templateKind(of: payload) {
+                            guard model.templateDropEffect(on: index).changesAnything else { return false }
+                            model.beginNewView(kind: kind)
+                            model.pendingSlot = index
+                            model.templateRequestsOneLabel = (kind == .search && payload == Self.templatePrefix + "label")
+                            return true
+                        }
+                        let split = SavedViewsRail.DragPayload.split(payload)
+                        guard split.origin == .bar || split.origin == .pool else { return false }
+                        return model.dropView(split.id, on: index, fromPool: split.origin == .pool)
+                    }
+                )
+            )
+            .frame(width: 400)
+            .accessibilityIdentifier("settings-views-preview")
+        }
+    }
+
+    /// Encoding and decoding both live in the rail, so a payload written by the bar and read by
+    /// this page can never drift into two rules for what `template:` means.
+    static let templatePrefix = SavedViewsRail.DragPayload.encode("", from: .template)
+
+    /// The kind a dragged template starts, or nil when the payload names a real view.
+    static func templateKind(of payload: String) -> SavedViewKind? {
+        guard payload.hasPrefix(templatePrefix) else { return nil }
+        switch payload.dropFirst(templatePrefix.count) {
+        case "label": return .search
+        case "milestone": return .milestone
+        default: return nil
+        }
+    }
+
+    private var railItems: [SavedViewsRailItem] {
+        SavedViewsRail.items(
+            slots: model.draftSlots,
+            isPreview: true,
+            title: { id in
+                // The fixed cell's id never appears in the draft, so it has no definition to look up.
+                if id == PinnedSlots.allID {
+                    return String(localized: "All")
+                }
+                guard let view = model.draft.first(where: { $0.id == id }) else { return id }
+                if view.isBuiltin, let key = view.titleKey {
+                    return NSLocalizedString(key, comment: "Saved view name")
+                }
+                return view.name
+            },
+            // The page has no evaluation of its own, so it reports "unknown" rather than zero:
+            // a number the page invents would be a claim about data it never read.
+            reading: { _ in nil },
+            isSubFilterOn: { _ in false }
+        )
+    }
+
+    @ViewBuilder
+    private func row(_ view: SavedViewDefinition) -> some View {
+        let shortcut = model.shortcuts[view.id]
+        HStack(spacing: 8) {
+            // A visible handle: the row has been draggable for a while, but nothing on it said so.
+            // Six dots, laid out here rather than borrowed from a symbol, so the shape is the same
+            // on every macOS version.
+            VStack(spacing: 2) {
+                ForEach(0..<3, id: \.self) { _ in
+                    HStack(spacing: 2) {
+                        ForEach(0..<2, id: \.self) { _ in
+                            Circle().fill(.secondary).frame(width: 2.5, height: 2.5)
+                        }
+                    }
+                }
+            }
+            .frame(width: 12)
+            .contentShape(Rectangle())
+            .help("Drag to reorder, or drag onto the menu bar to pin")
+            .accessibilityIdentifier("settings-view-grip-\(view.id)")
+            Image(systemName: view.icon ?? "bookmark")
+                .foregroundStyle(.secondary)
+            if view.isBuiltin {
+                // Built-in titles are product names: the page renders the localisation key
+                // rather than the name stored in the file.
+                Text(LocalizedStringKey(view.titleKey ?? view.name))
+            } else {
+                TextField("Name", text: Binding(
+                    get: { model.draft.first { $0.id == view.id }?.name ?? view.name },
+                    set: { model.rename(view.id, to: $0) }
+                ))
+                .textFieldStyle(.plain)
+            }
+            Spacer()
+            if let shortcut {
+                Text("⌘\(shortcut)")
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("settings-view-shortcut-\(view.id)")
+            }
+            Button(view.display.pinned ? "Unpin" : "Pin") { model.togglePin(view.id) }
+                .help(view.display.pinned ? "Remove from the menu bar order" : "Pin to the menu bar order")
+            Button { model.move(view.id, by: -1) } label: { Image(systemName: "chevron.up") }
+                .help("Move up")
+            Button { model.move(view.id, by: 1) } label: { Image(systemName: "chevron.down") }
+                .help("Move down")
+            if !view.isBuiltin {
+                // The editor is the only place a query or milestone can change, so a committed
+                // view needs a way back into it short of deleting and recreating the row.
+                Button { model.beginEdit(view.id) } label: { Image(systemName: "pencil") }
+                    .help("Edit this view")
+                    .accessibilityLabel("Edit \(view.name)")
+                    .accessibilityIdentifier("settings-view-edit-\(view.id)")
+                Button { model.delete(view.id) } label: { Image(systemName: "trash") }
+                    .help("Delete this view")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings-view-row-\(view.id)")
+        // The origin in the payload marks this as a row being reordered, so the "drop here to
+        // unpin" area can tell it apart from a cell dragged off the menu bar.
+        .onDrag { NSItemProvider(object: SettingsViewsDrop.poolPayload(view.id) as NSString) }
+        .dropDestination(for: String.self) { dropped, _ in
+            for payload in dropped {
+                guard let id = SettingsViewsDrop.viewToMove(payload) else { continue }
+                model.move(id, before: view.id)
+            }
+            return true
+        }
+    }
+}
+
+
+/// Previews a UI test can ask for without any app wiring. Debug only: each mode is a real
+/// evaluation shape of the draft's own definition, so the page still renders what it would
+/// in production for that data.
+#if DEBUG
+enum SettingsPreviewFixture {
+    static func preview(mode: String, for definition: SavedViewDefinition) -> SavedViewEvaluation? {
+        let count: Int
+        var membershipKnown = true
+        var incompleteSources: [String] = []
+        switch mode {
+        case "3of5":
+            count = 5
+        case "membershipUnknown":
+            count = 0
+            membershipKnown = false
+        case "sourcesUnreadable":
+            count = 2
+            incompleteSources = ["authored"]
+        default:
+            return nil
+        }
+        let prs = (1...max(count, 1)).prefix(count).map { number in
+            SavedViewEvaluationPR(
+                repository: "kong/insomnia",
+                number: number,
+                title: "PR \(number)",
+                authorLogin: nil,
+                url: URL(string: "https://github.com/kong/insomnia/pull/\(number)")!,
+                stageRaw: "open",
+                actorRaw: "reviewer",
+                blockers: [],
+                updatedAt: Date(timeIntervalSince1970: 0),
+                mergedAt: nil
+            )
+        }
+        return SavedViewEvaluation(
+            id: definition.id,
+            name: definition.name,
+            kind: definition.kind.rawValue,
+            scope: definition.scope.rawValue,
+            isPinned: definition.display.pinned,
+            isHidden: false,
+            lastSyncedAt: nil,
+            prs: Array(prs),
+            membershipKnown: membershipKnown,
+            progress: nil,
+            incompleteSources: incompleteSources
+        )
+    }
+}
+#endif
+
+/// The editor for one view. It edits a copy: nothing here touches the store, and closing it
+/// without committing leaves both the page's draft and `views.json` as they were.
+private struct SettingsViewEditor: View {
+    @ObservedObject var model: SettingsViewsModel
+    /// A click on the name field does not make it the first responder, while a click on the
+    /// fields below it does, so the editor hands the field focus when it appears: the field
+    /// the user came for is the field they type into.
+    @FocusState private var nameHasFocus: Bool
+
+    var body: some View {
+        if let draft = model.editor {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(draft.existingID == nil ? "New view" : "Edit \(draft.existingID ?? "")")
+                    .font(.headline)
+
+                TextField("Name", text: binding(\.name, fallback: ""))
+                    .focused($nameHasFocus)
+                    .accessibilityIdentifier("settings-view-editor-name")
+
+                Picker("Kind", selection: binding(\.kind, fallback: .search)) {
+                    Text("Search").tag(SavedViewKind.search)
+                    Text("Milestone").tag(SavedViewKind.milestone)
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("settings-view-editor-kind")
+
+                switch draft.kind {
+                case .search:
+                    TextField("Query", text: binding(\.query, fallback: ""))
+                        .accessibilityIdentifier("settings-view-editor-query")
+                    // The same query seen as conditions. Both directions write through the one
+                    // raw string, so what the user typed and what the form shows never diverge.
+                    Picker("State", selection: conditionsBinding(\.state, fallback: nil)) {
+                        Text("Any").tag(SearchQueryConditions.State?.none)
+                        Text("Open").tag(SearchQueryConditions.State?.some(.open))
+                        Text("Closed").tag(SearchQueryConditions.State?.some(.closed))
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("settings-view-editor-state")
+                    Toggle("Assigned to me", isOn: conditionsBinding(\.assignedToViewer, fallback: false))
+                        .accessibilityIdentifier("settings-view-editor-assignee")
+                    Toggle("Review requested from me",
+                           isOn: conditionsBinding(\.reviewRequestedFromViewer, fallback: false))
+                        .accessibilityIdentifier("settings-view-editor-review-requested")
+                case .milestone:
+                    TextField("Repository (owner/name)", text: binding(\.milestoneRepo, fallback: ""))
+                        .accessibilityIdentifier("settings-view-editor-milestone-repo")
+                    TextField("Milestone", text: binding(\.milestoneTitle, fallback: ""))
+                        .accessibilityIdentifier("settings-view-editor-milestone-title")
+                    TextField("Milestone number", value: binding(\.milestoneNumber, fallback: nil),
+                              format: .number)
+                        .accessibilityIdentifier("settings-view-editor-milestone-number")
+                    Toggle("Count merged pull requests", isOn: binding(\.includeMerged, fallback: true))
+                        .accessibilityIdentifier("settings-view-editor-include-merged")
+                    TextField("Additional query", text: binding(\.additionalQuery, fallback: ""))
+                        .accessibilityIdentifier("settings-view-editor-additional-query")
+                case .builtin:
+                    EmptyView()
+                }
+
+                ForEach(model.editorIssues, id: \.code) { issue in
+                    Text(issue.message).foregroundStyle(.red)
+                }
+
+                HStack {
+                    Button("Commit") { model.commitEditing() }
+                        .accessibilityIdentifier("settings-view-editor-commit")
+                    Button("Cancel") { model.cancelEditing() }
+                        .accessibilityIdentifier("settings-view-editor-cancel")
+                    Button("Preview") { model.requestPreview() }
+                        .accessibilityIdentifier("settings-view-editor-preview")
+                }
+
+                if model.previewUnavailable {
+                    Text("A preview is not available in this build.")
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("settings-view-preview-unavailable")
+                }
+                if let preview = model.preview {
+                    Text(preview.summary)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("settings-view-preview-summary")
+                    ForEach(Array(preview.shown.enumerated()), id: \.offset) { index, pr in
+                        Text("\(pr.repository)#\(pr.number) \(pr.title)")
+                            .accessibilityIdentifier("settings-view-preview-row-\(index)")
+                    }
+                    if !preview.isComplete {
+                        Text("This list may be incomplete.")
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("settings-view-preview-incomplete")
+                    }
+                }
+            }
+            .task {
+                // The form lays the editor out after the first pass; focusing any earlier is
+                // dropped on the floor. This is the delay that makes the field take focus.
+                do {
+                    try await Task.sleep(nanoseconds: 80_000_000)
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                nameHasFocus = true
+            }
+        }
+    }
+
+    /// A binding into the query's conditions: setting one rewrites the raw query, so the text
+    /// field above and these controls always describe the same query.
+    private func conditionsBinding<Value>(
+        _ keyPath: WritableKeyPath<SearchQueryConditions, Value>,
+        fallback: Value
+    ) -> Binding<Value> {
+        Binding(
+            get: { SearchQueryConditions(query: model.editor?.query ?? "")[keyPath: keyPath] },
+            set: { newValue in
+                guard var draft = model.editor else { return }
+                var conditions = SearchQueryConditions(query: draft.query)
+                conditions[keyPath: keyPath] = newValue
+                draft.query = conditions.query
+                model.editor = draft
+            }
+        )
+    }
+
+    /// Writes through to the model's editor, so the page keeps a single copy of the draft.
+    private func binding<Value>(_ keyPath: WritableKeyPath<SavedViewDraft, Value>, fallback: Value) -> Binding<Value> {
+        Binding(
+            get: { model.editor?[keyPath: keyPath] ?? fallback },
+            set: { model.editor?[keyPath: keyPath] = $0 }
+        )
     }
 }
