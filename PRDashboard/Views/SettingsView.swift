@@ -2276,7 +2276,12 @@ private struct SettingsViewEditor: View {
             .task {
                 // The form lays the editor out after the first pass; focusing any earlier is
                 // dropped on the floor. This is the delay that makes the field take focus.
-                try? await Task.sleep(nanoseconds: 80_000_000)
+                do {
+                    try await Task.sleep(nanoseconds: 80_000_000)
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
                 nameHasFocus = true
             }
         }

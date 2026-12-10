@@ -346,7 +346,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                             views: SavedViewsStore().load().document.views,
                             snapshot: local,
                             viewer: local.auth.username.map { ViewerContext(login: $0) },
-                            openSetComplete: self.hasCompleteSavedViewsOpenSet(snapshot: local)
+                            openSetComplete: self.hasCompleteSavedViewsOpenSet(snapshot: local),
+                            lastCollectionAt: self.prManager?.lastPublishedOpenPRRoundAt
                         )
                     },
                     search: { input in
@@ -713,7 +714,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                         views: [definition],
                         snapshot: local,
                         viewer: local.auth.username.map { ViewerContext(login: $0) },
-                        openSetComplete: self.hasCompleteSavedViewsOpenSet(snapshot: local)
+                        openSetComplete: self.hasCompleteSavedViewsOpenSet(snapshot: local),
+                        lastCollectionAt: self.prManager?.lastPublishedOpenPRRoundAt
                     )
                     return evaluation.views.first { $0.id == definition.id }
                 }
@@ -814,7 +816,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             views: context.views,
             snapshot: local,
             viewer: local.auth.username.map { ViewerContext(login: $0) },
-            openSetComplete: openSetComplete
+            openSetComplete: openSetComplete,
+            lastCollectionAt: prManager?.lastPublishedOpenPRRoundAt
         )
         // A views file that could not be read is a failure to state, not an empty answer to draw.
         let load: SavedViewLoadState = context.lastLoad?.problem == nil
@@ -836,7 +839,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func hasCompleteSavedViewsOpenSet(snapshot: LocalSnapshot) -> Bool {
-        prManager?.hasPublishedOpenPRRound == true && snapshot.auth.isAuthenticated
+        prManager?.lastPublishedOpenPRRoundAt != nil && snapshot.auth.isAuthenticated
             && !snapshot.refresh.isLoading && snapshot.refresh.status == "idle" && snapshot.refresh.error == nil
     }
 

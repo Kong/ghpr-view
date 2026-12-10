@@ -32,6 +32,7 @@ enum SavedViewsBridge {
         incompleteSources: Set<SourceKind>,
         evaluations: [String: SavedViewEvaluationInput] = [:],
         derivedMembershipKnown: Bool = false,
+        lastCollectionAt: Date? = nil,
         now: Date = Date()
     ) -> SavedViewsEvaluation {
         // `generatedAt` answers "when was this answer built", not "when did the data arrive".
@@ -55,7 +56,7 @@ enum SavedViewsBridge {
                     scope: definition.scope.rawValue,
                     isPinned: definition.display.pinned,
                     isHidden: definition.isHidden,
-                    lastSyncedAt: snapshot?.generatedAt,
+                    lastSyncedAt: membership == nil ? nil : lastCollectionAt,
                     prs: membership ?? [],
                     // A view this build can locate in a snapshot section lists those PRs; anything
                     // else reports its membership as unknown.

@@ -633,3 +633,24 @@ test("the three resources answer from the same app data as the tools", async () 
     await close();
   }
 });
+
+
+test("list_views renders omitted counts as unknown and preserves real zero", async () => {
+  const base = { name: "View", kind: "search", scope: "personal", isPinned: false, isHidden: false };
+  const response: SavedViewsResponse = { ok: true, views: { views: [
+    { ...base, id: "unknown" },
+    { ...base, id: "partial", totalCount: 3 },
+    { ...base, id: "empty", totalCount: 0, blockedCount: 0 },
+  ] } };
+  const { client, close } = await withTools(async () => response);
+  try {
+    const result = await client.callTool({ name: "list_views", arguments: {} });
+    const text = (result.content as { type: string; text: string }[])[0].text;
+    assert.match(text, /unknown  View  search  counts unknown/);
+    assert.match(text, /partial  View  search  3 PRs, blocked unknown/);
+    assert.match(text, /empty  View  search  0 PRs, 0 blocked/);
+    assert.doesNotMatch(text, /undefined/);
+  } finally {
+    await close();
+  }
+});

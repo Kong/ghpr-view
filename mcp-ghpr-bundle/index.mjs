@@ -36950,7 +36950,7 @@ function clampLimit(value) {
 }
 var limitSchema = (what) => external_exports.number().int().min(1).optional().describe(`${what} Defaults to ${DEFAULT_LIMIT}; anything above ${MAXIMUM_LIMIT} is cut to ${MAXIMUM_LIMIT}.`);
 function summaryText(view) {
-  const counts = view.totalCount === null ? "counts unknown" : `${view.totalCount} PRs, ${view.blockedCount === null ? "blocked unknown" : `${view.blockedCount} blocked`}`;
+  const counts = view.totalCount == null ? "counts unknown" : `${view.totalCount} PRs, ${view.blockedCount == null ? "blocked unknown" : `${view.blockedCount} blocked`}`;
   return `${view.id}  ${view.name}  ${view.kind}  ${counts}`;
 }
 function itemText(item) {

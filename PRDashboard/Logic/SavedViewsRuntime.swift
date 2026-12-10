@@ -149,7 +149,8 @@ final class SavedViewsRuntime {
         // Whether this round actually read the whole open set. Defaults to false so a caller that has not
         // said cannot be mistaken for one that did: an empty candidate pool on its own is not evidence of a
         // complete read, and must not turn an unread round into a confident zero.
-        openSetComplete: Bool = false
+        openSetComplete: Bool = false,
+        lastCollectionAt: Date? = nil
     ) -> SavedViewsEvaluation {
         let mapping = snapshots(headers: Self.allRows(in: snapshot))
 
@@ -231,6 +232,7 @@ final class SavedViewsRuntime {
                 incompleteSources: gaps,
                 evaluations: evaluations,
                 derivedMembershipKnown: derivedViewAnswered && openSetComplete,
+                lastCollectionAt: lastCollectionAt,
                 now: now
             ).views)
         }

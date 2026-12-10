@@ -564,6 +564,22 @@ final class SavedViewsRuntimeTests: XCTestCase {
     /// With no snapshot, `generatedAt` is when this answer was built, and `lastSyncedAt` says
     /// nothing was synced. Epoch here would claim the data is from 1970 while the same payload says
     /// it was never synced — two answers to one question, and the reader believes the date.
+    func testAnAnswerDoesNotMakeAnUncollectedOrStaleViewFresh() async {
+        let subject = SavedViewsRuntime()
+        let snapshot = localSnapshot(authored: [row()])
+        let definition = view(id: BuiltinViews.authoredID, rules: ViewBlockerRules())
+        let viewer = ViewerContext(login: "viewer")
+        let collectedAt = now.addingTimeInterval(-600)
+
+        let cold = subject.evaluation(views: [definition], snapshot: snapshot, viewer: viewer)
+        XCTAssertNil(cold.views.first?.lastSyncedAt, "the snapshot can exist before a successful collection")
+        let cached = subject.evaluation(views: [definition], snapshot: snapshot, viewer: viewer,
+                                        openSetComplete: false, lastCollectionAt: collectedAt)
+        XCTAssertEqual(cached.views.first?.lastSyncedAt, collectedAt)
+        XCTAssertEqual(cached.generatedAt, snapshot.generatedAt)
+        XCTAssertNotEqual(cached.views.first?.lastSyncedAt, cached.generatedAt)
+    }
+
     func testWithNoSnapshotGeneratedAtIsNowAndLastSyncedIsNil() async {
         let subject = SavedViewsRuntime()
         let definition = view(id: BuiltinViews.authoredID, rules: ViewBlockerRules())

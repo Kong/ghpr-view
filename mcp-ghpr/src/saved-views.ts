@@ -44,9 +44,9 @@ export interface SavedViewSummary {
   isPinned: boolean;
   isHidden: boolean;
   /** null: this round could not confirm which PRs belong to the view. */
-  totalCount: number | null;
-  blockedCount: number | null;
-  readyCount: number | null;
+  totalCount?: number | null;
+  blockedCount?: number | null;
+  readyCount?: number | null;
   lastSyncedAt?: string;
 }
 
@@ -158,9 +158,9 @@ const limitSchema = (what: string) =>
 
 function summaryText(view: SavedViewSummary): string {
   const counts =
-    view.totalCount === null
+    view.totalCount == null
       ? "counts unknown"
-      : `${view.totalCount} PRs, ${view.blockedCount === null ? "blocked unknown" : `${view.blockedCount} blocked`}`;
+      : `${view.totalCount} PRs, ${view.blockedCount == null ? "blocked unknown" : `${view.blockedCount} blocked`}`;
   return `${view.id}  ${view.name}  ${view.kind}  ${counts}`;
 }
 
