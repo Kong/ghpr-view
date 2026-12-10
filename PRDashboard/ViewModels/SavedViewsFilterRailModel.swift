@@ -28,6 +28,11 @@ struct SavedViewsRailItem: Identifiable, Equatable {
     /// The digit as it is drawn, through the one shared 99+ formatter; `nil` exactly when
     /// `count` is `nil`, so a renderer cannot draw a number without a count.
     let countText: String?
+    /// The glyph drawn inside the number's pill, in front of the digits.
+    ///
+    /// `nil` means no glyph. The fixed whole-list cell counts everything behind it, so a symbol
+    /// there would claim a meaning it does not have — and the owner asked for exactly that.
+    let badgeSymbol: String?
     /// Whether clicking the number does anything. A cell with no filter, or with no number,
     /// must not offer a hit area that quietly does nothing.
     let hasSubFilter: Bool
@@ -38,6 +43,32 @@ struct SavedViewsRailItem: Identifiable, Equatable {
 }
 
 enum SavedViewsRail {
+    /// Which glyph a number carries. One table, asked by every renderer, so the menu bar and
+    /// Settings' preview cannot disagree about what a number means.
+    ///
+    /// Built-ins are named by id: it is the only stable handle here. A title can be localised and a
+    /// custom view may be called anything, so neither can select a symbol. Anything not built in is
+    /// a view the user made, and those share one glyph rather than inventing one per kind — a
+    /// symbol that guessed would be a claim about a view the app did not design.
+    static func badgeSymbol(for viewID: String) -> String? {
+        switch viewID {
+        case PinnedSlots.allID: return nil
+        // The native pair from the panel's category badges: unread is a speech bubble, attention
+        // is a checklist (`PRPanelView.swift:496`).
+        case BuiltinViews.authoredID: return "bubble.left.fill"
+        // The review tab's own glyph, from the panel's category badges (PR #28,
+        // `PRPanelView.swift:496`): the badge says "checklist" for attention, not the tab's `eye`.
+        case BuiltinViews.reviewRequestedID: return "checklist"
+        case BuiltinViews.mentionsID: return "at"
+        case BuiltinViews.blockedID: return "exclamationmark.octagon.fill"
+        case BuiltinViews.readyID: return "checkmark.circle.fill"
+        case BuiltinViews.ciFailingID: return "xmark.circle.fill"
+        case BuiltinViews.unassignedID: return "person.badge.clock"
+        case BuiltinViews.draftsID: return "clock.fill"
+        default: return "exclamationmark.triangle.fill"
+        }
+    }
+
     /// The cells to draw, in slot order.
     ///
     /// - Parameters:
@@ -67,6 +98,7 @@ enum SavedViewsRail {
                     title: title(viewID),
                     count: reading(viewID)?.count,
                     countText: reading(viewID)?.count.map(badgeCountText),
+                    badgeSymbol: Self.badgeSymbol(for: viewID),
                     hasSubFilter: false,
                     isSubFilterOn: false
                 ))
@@ -79,6 +111,7 @@ enum SavedViewsRail {
                     title: title(viewID),
                     count: cellReading?.count,
                     countText: cellReading?.count.map(badgeCountText),
+                    badgeSymbol: Self.badgeSymbol(for: viewID),
                     // A reading that did not answer carries no number, so there is nothing for a
                     // click to filter: `hasSubFilter` follows the number rather than the rule.
                     hasSubFilter: cellReading?.hasSubFilter == true && cellReading?.count != nil,
@@ -94,6 +127,7 @@ enum SavedViewsRail {
                     title: title(viewID),
                     count: nil,
                     countText: nil,
+                    badgeSymbol: nil,
                     hasSubFilter: false,
                     isSubFilterOn: false
                 ))
@@ -106,6 +140,7 @@ enum SavedViewsRail {
                     title: "",
                     count: nil,
                     countText: nil,
+                    badgeSymbol: nil,
                     hasSubFilter: false,
                     isSubFilterOn: false
                 ))

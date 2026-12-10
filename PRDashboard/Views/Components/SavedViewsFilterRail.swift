@@ -309,9 +309,18 @@ private struct RailCell: View {
         Button {
             onToggleNumber(item.id)
         } label: {
-            Text(countText)
-                .monospacedDigit()
-                .font(.system(size: 10))
+            HStack(spacing: 2) {
+                // Decorative: the number's own label already says what this counts, and an image
+                // element here would add a stop of its own to an assistive reader.
+                if let symbol = item.badgeSymbol {
+                    Image(systemName: symbol)
+                        .imageScale(.small)
+                        .accessibilityHidden(true)
+                }
+                Text(countText)
+                    .monospacedDigit()
+                    .font(.system(size: 10))
+            }
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1)
                 .background {

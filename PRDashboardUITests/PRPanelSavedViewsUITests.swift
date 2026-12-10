@@ -426,6 +426,50 @@ final class PRPanelSavedViewsUITests: XCTestCase {
         XCTAssertTrue(wholeList.label.contains("Selected"))
     }
 
+    /// The number's pill carries its view's glyph, and filling it does not move or resize it.
+    ///
+    /// Two facts, and the second is the one a person notices: the pill turns solid when its filter
+    /// is on. Nothing about a fill should change the layout, so the height and the vertical centre
+    /// are compared across the click. The width is only compared when the digits are unchanged —
+    /// a count that legitimately loses a digit would move the pill for an honest reason, and
+    /// asserting otherwise would forbid that.
+    ///
+    /// "The whole-list number carries no glyph" is asserted here by width, because the glyph itself
+    /// is decorative and deliberately absent from the accessibility tree: two badges with the same
+    /// digits differ by exactly the glyph and its gap. That precondition is checked first, so a
+    /// fixture whose two counts differ in length fails loudly instead of comparing two widths that
+    /// have nothing to do with each other.
+    func testTheNumberPillCarriesAGlyphAndKeepsItsPlaceWhenItFills() {
+        let app = launch(fixture: "filterRows")
+        let allBadge = element(app, "rail-count-builtin-all")
+        let milestoneBadge = element(app, "rail-count-\(Self.fixtureViewID)")
+        for badge in [allBadge, milestoneBadge] { XCTAssertTrue(badge.waitForExistence(timeout: 5)) }
+
+        let allWords = text(allBadge) ?? ""
+        let milestoneWords = text(milestoneBadge) ?? ""
+        XCTAssertEqual(allWords.filter(\.isNumber).count, milestoneWords.filter(\.isNumber).count,
+                       "Comparing the two pills by width needs the same digits: All=\(allWords), "
+                       + "milestone=\(milestoneWords)")
+        XCTAssertGreaterThan(milestoneBadge.frame.width - allBadge.frame.width, 6,
+                             "A pill with a glyph must be wider than one without: All "
+                             + "\(allBadge.frame.width)pt, milestone \(milestoneBadge.frame.width)pt")
+
+        let before = milestoneBadge.frame
+        milestoneBadge.click()
+        let afterFill = milestoneBadge.frame
+        XCTAssertEqual(afterFill.midY, before.midY, accuracy: 0.5, "Filling must not shift the pill")
+        XCTAssertEqual(afterFill.height, before.height, accuracy: 0.5, "Filling must not resize the pill")
+        if text(milestoneBadge) == milestoneWords {
+            XCTAssertEqual(afterFill.width, before.width, accuracy: 0.5, "Same digits, same width")
+            XCTAssertEqual(afterFill.minX, before.minX, accuracy: 0.5, "Same digits, same place")
+        }
+
+        milestoneBadge.click()
+        XCTAssertEqual(text(milestoneBadge), milestoneWords, "A second click drops the filter")
+        XCTAssertEqual(milestoneBadge.frame.midY, before.midY, accuracy: 0.5)
+        XCTAssertEqual(milestoneBadge.frame.height, before.height, accuracy: 0.5)
+    }
+
     /// The number and the title are separate buttons, and pressing one must not press the other.
     ///
     /// Falsifiable on this fixture: pressing the badge of a view that is **not** selected would

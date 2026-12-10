@@ -163,4 +163,48 @@ final class SavedViewsFilterRailModelTests: XCTestCase {
         XCTAssertEqual(encoded, "bar:builtin-authored")
         XCTAssertEqual(SavedViewsRail.DragPayload.split(encoded).id, "builtin-authored")
     }
+
+    // MARK: - The glyph inside a number
+
+    /// The table is the only place a symbol is chosen, so it is the only place a symbol can be
+    /// wrong. Each built-in is named with the symbol the owner asked for; the fixed whole-list cell
+    /// has none, and a view the app did not design gets the one shared glyph rather than a guess.
+    func testEachBuiltInNumberCarriesItsOwnGlyph() {
+        XCTAssertEqual(SavedViewsRail.badgeSymbol(for: BuiltinViews.authoredID), "bubble.left.fill")
+        XCTAssertEqual(SavedViewsRail.badgeSymbol(for: BuiltinViews.reviewRequestedID), "checklist")
+        XCTAssertEqual(SavedViewsRail.badgeSymbol(for: BuiltinViews.mentionsID), "at")
+        XCTAssertEqual(SavedViewsRail.badgeSymbol(for: BuiltinViews.blockedID), "exclamationmark.octagon.fill")
+        XCTAssertEqual(SavedViewsRail.badgeSymbol(for: BuiltinViews.readyID), "checkmark.circle.fill")
+        XCTAssertEqual(SavedViewsRail.badgeSymbol(for: BuiltinViews.ciFailingID), "xmark.circle.fill")
+        XCTAssertEqual(SavedViewsRail.badgeSymbol(for: BuiltinViews.unassignedID), "person.badge.clock")
+        XCTAssertEqual(SavedViewsRail.badgeSymbol(for: BuiltinViews.draftsID), "clock.fill")
+    }
+
+    /// The whole-list cell counts everything and means nothing narrower, so it carries no glyph.
+    /// Asserted as a nil, not as "some other symbol": an empty pill is the decision.
+    func testTheWholeListCellCarriesNoGlyph() {
+        XCTAssertNil(SavedViewsRail.badgeSymbol(for: PinnedSlots.allID))
+    }
+
+    /// A view the user made is not a rule the app designed, so it takes the shared glyph instead of
+    /// borrowing one from a rule it resembles.
+    func testAViewTheAppDidNotDesignSharesOneGlyph() {
+        XCTAssertEqual(SavedViewsRail.badgeSymbol(for: "user-milestone-1"), "exclamationmark.triangle.fill")
+        XCTAssertEqual(SavedViewsRail.badgeSymbol(for: "user-search-1"), "exclamationmark.triangle.fill")
+        // The two must not drift into different symbols by accident.
+        XCTAssertEqual(SavedViewsRail.badgeSymbol(for: "user-milestone-1"),
+                       SavedViewsRail.badgeSymbol(for: "user-search-1"))
+    }
+
+    /// The cell carries what the table says, and only when it has a number to put it beside.
+    func testACellCarriesTheGlyphOnlyBesideANumber() {
+        let row = slots([BuiltinViews.blockedID])
+        let laid = items(row, readings: [allID: reading(count: 4, hasSubFilter: false)])
+        XCTAssertEqual(laid.count, 2)
+        XCTAssertNil(laid[0].badgeSymbol, "The whole-list cell counts everything; it carries no glyph")
+        XCTAssertEqual(laid[1].badgeSymbol, "exclamationmark.octagon.fill")
+        XCTAssertNil(laid[1].countText, "No reading means no digits")
+        XCTAssertFalse(laid[1].hasSubFilter, "And no number means nothing to click")
+    }
+
 }
