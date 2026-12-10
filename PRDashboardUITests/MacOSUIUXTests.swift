@@ -6,8 +6,9 @@ import CoreGraphics
 final class MacOSUIUXTests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
-    private func launch(count: Int = 20, appearance: String? = nil, reduceMotion: Bool = false, extraArguments: [String] = []) -> XCUIApplication {
+    private func launch(count: Int = 20, appearance: String? = nil, reduceMotion: Bool = false, extraArguments: [String] = [], environment: [String: String] = [:]) -> XCUIApplication {
         let app = XCUIApplication()
+        app.launchEnvironment.merge(environment) { _, new in new }
         app.launchArguments = ["--ui-testing-uiux", "--uiux-count=\(count)"]
         if let appearance { app.launchArguments.append("--uiux-appearance=\(appearance)") }
         if reduceMotion { app.launchArguments.append("--uiux-reduce-motion") }
@@ -757,7 +758,9 @@ final class MacOSUIUXTests: XCTestCase {
         filter.click()
         let facet = element(app, "panel-facet-panel")
         XCTAssertTrue(facet.waitForExistence(timeout: 5), "One click alone must reveal the filter section")
-        let saveView = app.buttons["Save View"]
+        // The facet panel's own presets: labelled "Filter Preset" so it cannot be confused with the
+        // separate Saved Views layer the menu bar entry now carries.
+        let saveView = app.buttons["Save Preset"]
         XCTAssertTrue(saveView.waitForExistence(timeout: 5), "The revealed section must be the real filter panel")
         let clickable = NSPredicate { _, _ in saveView.isHittable }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: clickable, object: nil)], timeout: 5), .completed,
@@ -882,6 +885,417 @@ final class MacOSUIUXTests: XCTestCase {
         page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
     }
 
+    /// A directory of its own, so a save here never touches the human's views.json.
+    private func viewsDirectory(_ name: String) throws -> URL {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("ghpr-views-\(name)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// The built-in row both tests drive. Pinning anything else would let an
+    /// unrelated view satisfy a global "is anything pinned" check.
+    private static let authoredRow = "settings-view-row-builtin-authored"
+
+    private func openViewsPage(_ app: XCUIApplication) {
+        app.windows["UIUX Fixtures"].buttons["uiux-open-settings"].click()
+        XCTAssertTrue(app.windows["Settings"].waitForExistence(timeout: 5))
+        selectSettingsPage(app, rawValue: "views")
+        XCTAssertTrue(element(app, "settings-views-save").waitForExistence(timeout: 5))
+    }
+
+    /// The pin control inside one row, plus the label it will carry once clicked.
+    private func pinToggle(in row: XCUIElement) -> (control: XCUIElement, afterClick: String) {
+        let pin = row.buttons["Pin"].firstMatch
+        if pin.exists { return (pin, "Unpin") }
+        let unpin = row.buttons["Unpin"].firstMatch
+        XCTAssertTrue(unpin.waitForExistence(timeout: 3), "A view row offers a pin toggle")
+        return (unpin, "Pin")
+    }
+
+    /// Save writes the Views page's draft to the directory the test handed the app.
+    /// It says nothing about isolation of the real file: under XCTest every store
+    /// lands in a pid-stamped directory, so that claim needs a non-XCTest run.
+    func testViewsSaveWritesTheDraftToItsOwnDirectory() throws {
+        let dir = try viewsDirectory("save")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("views.json")
+
+        let app = launch(count: 3, environment: ["GHPR_VIEWS_DIR": dir.path])
+        defer { app.terminate() }
+        openViewsPage(app)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path),
+            "The directory starts empty, so an unedited page has written nothing")
+
+        // Edit before saving, otherwise a store that just rewrites the built-in
+        // defaults would pass this test.
+        let row = element(app, Self.authoredRow)
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "The authored built-in row is listed")
+        let toggle = pinToggle(in: row)
+        toggle.control.click()
+        XCTAssertTrue(row.buttons[toggle.afterClick].firstMatch.waitForExistence(timeout: 3),
+            "The row must flip to the other pin state before saving")
+
+        element(app, "settings-views-save").click()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path),
+            "Save must write views.json into the directory the app was given")
+
+        let document = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
+        let views = document?["views"] as? [[String: Any]] ?? []
+        let saved = views.first { ($0["id"] as? String) == "builtin-authored" }
+        XCTAssertEqual((saved?["display"] as? [String: Any])?["pinToMenuBar"] as? Bool, true,
+            "Save must persist the pin this row's draft added")
+    }
+
+    func testViewsTabAsksBeforeDiscardAndWindowSaveWritesTheViewsDraft() throws {
+        let dir = try viewsDirectory("leave-and-save")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("views.json")
+        let app = launch(count: 3, environment: ["GHPR_VIEWS_DIR": dir.path])
+        defer { app.terminate() }
+        openViewsPage(app)
+
+        let row = element(app, Self.authoredRow)
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        let first = pinToggle(in: row)
+        let expectedPin = first.afterClick == "Unpin"
+        first.control.click()
+        XCTAssertTrue(row.buttons[first.afterClick].waitForExistence(timeout: 3))
+
+        selectSettingsPage(app, rawValue: "general")
+        let discard = app.windows["Settings"].buttons["Discard Changes"].firstMatch
+        XCTAssertTrue(discard.waitForExistence(timeout: 5), "A dirty Views draft must ask before leaving")
+        discard.click()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "Discard must not write Views")
+        selectSettingsPage(app, rawValue: "views")
+        let second = pinToggle(in: row)
+        XCTAssertEqual(second.afterClick, first.afterClick, "The discarded edit must not come back")
+        second.control.click()
+        XCTAssertTrue(row.buttons[second.afterClick].waitForExistence(timeout: 3))
+
+        let windowSave = element(app, "settings-window-save")
+        XCTAssertTrue(windowSave.waitForExistence(timeout: 5))
+        windowSave.click()
+        let document = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        let views = try XCTUnwrap(document["views"] as? [[String: Any]])
+        let saved = views.first { $0["id"] as? String == "builtin-authored" }
+        XCTAssertEqual((saved?["display"] as? [String: Any])?["pinToMenuBar"] as? Bool, expectedPin)
+    }
+
+    /// Cancel keeps the stored file and puts the same row back the way it was.
+    func testViewsCancelKeepsTheStoredFileAndTheOldOrder() throws {
+        let dir = try viewsDirectory("cancel")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("views.json")
+
+        let app = launch(count: 3, environment: ["GHPR_VIEWS_DIR": dir.path])
+        defer { app.terminate() }
+        openViewsPage(app)
+        let row = element(app, Self.authoredRow)
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "The authored built-in row is listed")
+
+        // Save once so the file exists and Cancel has something to leave alone.
+        let first = pinToggle(in: row)
+        first.control.click()
+        XCTAssertTrue(row.buttons[first.afterClick].firstMatch.waitForExistence(timeout: 3))
+        element(app, "settings-views-save").click()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        let saved = try Data(contentsOf: file)
+
+        // Edit again, then cancel: the row must come back and the file stay put.
+        let second = pinToggle(in: row)
+        second.control.click()
+        XCTAssertTrue(row.buttons[second.afterClick].firstMatch.waitForExistence(timeout: 3))
+        element(app, "settings-views-cancel").click()
+        XCTAssertTrue(row.buttons[first.afterClick].firstMatch.waitForExistence(timeout: 5),
+            "Cancel must restore this row's saved pin state")
+        XCTAssertEqual(try Data(contentsOf: file), saved,
+            "Cancel must not write the store")
+    }
+
+    /// A restart with the same directory keeps the saved pin order and its shortcut.
+    func testViewsKeepThePinOrderAcrossARestart() throws {
+        let dir = try viewsDirectory("restart")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let first = launch(count: 3, environment: ["GHPR_VIEWS_DIR": dir.path])
+        openViewsPage(first)
+        let row = element(first, Self.authoredRow)
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        let toggle = pinToggle(in: row)
+        toggle.control.click()
+        XCTAssertTrue(row.buttons[toggle.afterClick].firstMatch.waitForExistence(timeout: 3))
+        element(first, "settings-views-save").click()
+        let shortcut = element(first, "settings-view-shortcut-builtin-authored")
+        XCTAssertTrue(shortcut.waitForExistence(timeout: 5),
+            "A pinned view shows its menu bar shortcut")
+        let savedShortcut = shortcut.staticTexts.firstMatch.exists
+            ? shortcut.staticTexts.firstMatch.label
+            : (controlValue(shortcut) ?? shortcut.label)
+        XCTAssertEqual(savedShortcut, "\u{2318}1",
+            "The only pinned view takes the first shortcut")
+        first.terminate()
+
+        let second = launch(count: 3, environment: ["GHPR_VIEWS_DIR": dir.path])
+        defer { second.terminate() }
+        openViewsPage(second)
+        let reopened = element(second, Self.authoredRow)
+        XCTAssertTrue(reopened.waitForExistence(timeout: 5))
+        XCTAssertTrue(reopened.buttons[toggle.afterClick].firstMatch.waitForExistence(timeout: 5),
+            "The saved pin survives a restart")
+        let reopenedShortcut = element(second, "settings-view-shortcut-builtin-authored")
+        XCTAssertTrue(reopenedShortcut.waitForExistence(timeout: 5),
+            "The saved shortcut survives a restart")
+        let reopenedLabel = reopenedShortcut.staticTexts.firstMatch.exists
+            ? reopenedShortcut.staticTexts.firstMatch.label
+            : (controlValue(reopenedShortcut) ?? reopenedShortcut.label)
+        XCTAssertEqual(reopenedLabel, savedShortcut,
+            "The shortcut this row carries is unchanged after a restart")
+    }
+
+    /// Saving a draft whose revision is behind the file is refused and the file keeps
+    /// the other writer's bytes. Editing first matters twice: Save is disabled on an
+    /// unedited page, and the refusal needs a draft that would otherwise be accepted.
+    func testViewsRefuseADraftTheFileHasOvertaken() throws {
+        let dir = try viewsDirectory("stale")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("views.json")
+
+        let app = launch(count: 3, environment: ["GHPR_VIEWS_DIR": dir.path])
+        defer { app.terminate() }
+        openViewsPage(app)
+        let row = element(app, Self.authoredRow)
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+
+        // 1. Edit and save, so the file exists and the page holds a revision.
+        let first = pinToggle(in: row)
+        first.control.click()
+        XCTAssertTrue(row.buttons[first.afterClick].firstMatch.waitForExistence(timeout: 3))
+        element(app, "settings-views-save").click()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path),
+            "An edited page writes the file")
+        let before = try Data(contentsOf: file)
+
+        // 2. Another writer reorders the views while this page holds its draft. The
+        //    document stays valid, otherwise the store refuses it for another reason.
+        var document = try JSONSerialization.jsonObject(with: before) as? [String: Any] ?? [:]
+        let views = document["views"] as? [[String: Any]] ?? []
+        XCTAssertGreaterThan(views.count, 1, "The swap below needs at least two views")
+        let orderBefore = views.compactMap { $0["id"] as? String }
+        var swapped = views
+        swapped.swapAt(0, 1)
+        document["views"] = swapped
+        let overtaken = try JSONSerialization.data(withJSONObject: document)
+        try overtaken.write(to: file)
+        let rewritten = try JSONSerialization.jsonObject(with: overtaken) as? [String: Any] ?? [:]
+        let orderAfter = (rewritten["views"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+        XCTAssertEqual(orderAfter.prefix(2).reversed(), Array(orderBefore.prefix(2)),
+            "The premise is that the other writer really reordered the views")
+
+        // 3. Edit again so Save is enabled, then save the now-overtaken draft.
+        let second = pinToggle(in: row)
+        second.control.click()
+        XCTAssertTrue(row.buttons[second.afterClick].firstMatch.waitForExistence(timeout: 3))
+        let saveButton = element(app, "settings-views-save")
+        XCTAssertTrue(saveButton.isEnabled,
+            "An edited page must offer Save, or this test proves nothing about refusal")
+        saveButton.click()
+
+        // Bytes first: this line alone separates "refused but unlabelled" from
+        // "the save overwrote the other writer", and only the first is about wording.
+        let afterSave = try Data(contentsOf: file)
+        // Labels come back empty for these rows, so the page names the message.
+        let refusal = element(app, "settings-views-error")
+        XCTAssertEqual(afterSave, overtaken,
+            "A refused save must leave the other writer's bytes alone")
+        XCTAssertTrue(refusal.waitForExistence(timeout: 5),
+            "The page must say the draft is stale")
+    }
+
+    /// A draft the store cannot accept is refused in the page and on disk. The seed is
+    /// a valid custom view, so the refusal comes from the empty name, not a bad file.
+    func testViewsRefuseACustomViewWithNoName() throws {
+        let dir = try viewsDirectory("invalid")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("views.json")
+        let seed = #"{"version":1,"views":[{"id":"settings-test-search","name":"Settings test search","kind":"search","source":{"query":"is:open"}}]}"#
+        try Data(seed.utf8).write(to: file)
+        let seeded = try Data(contentsOf: file)
+
+        let app = launch(count: 3, environment: ["GHPR_VIEWS_DIR": dir.path])
+        defer { app.terminate() }
+        openViewsPage(app)
+        let row = element(app, "settings-view-row-settings-test-search")
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "The seeded custom view is listed")
+
+        let nameField = row.textFields.firstMatch
+        XCTAssertTrue(nameField.waitForExistence(timeout: 3), "A custom view offers its name")
+        nameField.click()
+        nameField.typeKey("a", modifierFlags: .command)
+        nameField.typeKey(.delete, modifierFlags: [])
+
+        element(app, "settings-views-save").click()
+        XCTAssertEqual(try Data(contentsOf: file), seeded,
+            "A refused draft must leave the file alone")
+        XCTAssertTrue(element(app, "settings-views-error").waitForExistence(timeout: 5),
+            "The page must say why the draft was refused")
+    }
+
+    /// The editor previews through the app's own evaluation path, and shows three of the
+    /// five rows it fetched while stating the real total.
+    func testViewsEditorPreviewsThreeOfFiveFetchedRows() throws {
+        let dir = try viewsDirectory("preview")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let app = launch(count: 3, environment: [
+            "GHPR_VIEWS_DIR": dir.path,
+            "GHPR_VIEWS_PREVIEW_FIXTURE": "3of5",
+        ])
+        defer { app.terminate() }
+        openViewsPage(app)
+
+        element(app, "settings-views-new-search").click()
+        let name = element(app, "settings-view-editor-name")
+        XCTAssertTrue(name.waitForExistence(timeout: 5), "The editor opens for a new view")
+        name.click()
+        name.typeText("Preview check")
+        let query = element(app, "settings-view-editor-query")
+        query.click()
+        query.typeText("is:pr is:open")
+
+        element(app, "settings-view-editor-preview").click()
+
+        let summary = element(app, "settings-view-preview-summary")
+        XCTAssertTrue(summary.waitForExistence(timeout: 5), "The preview states what it fetched")
+        XCTAssertEqual(controlValue(summary), "3 of 5 fetched, 5 matches")
+        XCTAssertTrue(app.staticTexts.matching(identifier: "settings-view-preview-row-2").firstMatch.exists,
+            "The third shown row is there")
+        XCTAssertFalse(app.staticTexts.matching(identifier: "settings-view-preview-row-3").firstMatch.exists,
+            "A fourth row is not shown even though five were fetched")
+        XCTAssertFalse(element(app, "settings-view-preview-incomplete").exists,
+            "A complete answer must not warn that it may be incomplete")
+    }
+
+    /// An unknown membership reaches the screen as "unknown", never as a zero result.
+    func testViewsEditorPreviewSaysUnknownInsteadOfZero() throws {
+        let dir = try viewsDirectory("preview-unknown")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let app = launch(count: 3, environment: [
+            "GHPR_VIEWS_DIR": dir.path,
+            "GHPR_VIEWS_PREVIEW_FIXTURE": "membershipUnknown",
+        ])
+        defer { app.terminate() }
+        openViewsPage(app)
+
+        element(app, "settings-views-new-search").click()
+        let name = element(app, "settings-view-editor-name")
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.click()
+        name.typeText("Unknown check")
+        let query = element(app, "settings-view-editor-query")
+        query.click()
+        query.typeText("is:pr")
+
+        element(app, "settings-view-editor-preview").click()
+
+        let summary = element(app, "settings-view-preview-summary")
+        XCTAssertTrue(summary.waitForExistence(timeout: 5))
+        XCTAssertEqual(controlValue(summary), "0 of 0 fetched, total unknown",
+            "An unknown total must not be shown as 0 matches")
+        XCTAssertTrue(element(app, "settings-view-preview-incomplete").exists,
+            "An incomplete answer has to say so")
+    }
+
+    /// Asking for a preview is a read: it must not write the file, even with a draft that
+    /// was never saved.
+    func testViewsEditorPreviewLeavesTheFileAlone() throws {
+        let dir = try viewsDirectory("preview-readonly")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("views.json")
+        let seed = #"{"version":1,"views":[{"id":"settings-test-search","name":"Settings test search","kind":"search","source":{"query":"is:open"}}]}"#
+        try Data(seed.utf8).write(to: file)
+        let before = try Data(contentsOf: file)
+
+        let app = launch(count: 3, environment: [
+            "GHPR_VIEWS_DIR": dir.path,
+            "GHPR_VIEWS_PREVIEW_FIXTURE": "3of5",
+        ])
+        defer { app.terminate() }
+        openViewsPage(app)
+
+        element(app, "settings-views-new-search").click()
+        let name = element(app, "settings-view-editor-name")
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.click()
+        name.typeText("Unsaved draft")
+        let query = element(app, "settings-view-editor-query")
+        query.click()
+        query.typeText("is:pr")
+        // The draft has to be valid before a preview can exist, so prove the text landed
+        // instead of blaming the preview when the field never received it.
+        XCTAssertEqual(controlValue(query), "is:pr", "The query field has to hold what was typed")
+
+        // The button sits at the bottom of a scrolling form, so it has to be brought into
+        // view before the click can land; clicking an off-screen point proves nothing.
+        let preview = element(app, "settings-view-editor-preview")
+        let form = app.scrollViews.firstMatch
+        for _ in 0..<2 where !preview.isHittable {
+            form.scroll(byDeltaX: 0, deltaY: -350)
+        }
+        XCTAssertTrue(preview.isHittable, "The Preview button has to be reachable before clicking it")
+        preview.click()
+        let summary = element(app, "settings-view-preview-summary")
+        if !summary.waitForExistence(timeout: 5) {
+            let labels = app.staticTexts.allElementsBoundByIndex.map { $0.label }
+            XCTFail("The preview did not appear for a valid draft; labels: \(labels)")
+        }
+
+        XCTAssertEqual(try Data(contentsOf: file), before,
+            "A preview must not write anything to disk")
+    }
+
+    /// The conditions and the raw query are two views of one string: editing either has to
+    /// move the other, or the page would show one query and search for another.
+    func testViewsEditorKeepsConditionsAndQueryInStep() throws {
+        let dir = try viewsDirectory("conditions")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let app = launch(count: 3, environment: [
+            "GHPR_VIEWS_DIR": dir.path,
+            "GHPR_VIEWS_PREVIEW_FIXTURE": "3of5",
+        ])
+        defer { app.terminate() }
+        openViewsPage(app)
+
+        element(app, "settings-views-new-search").click()
+        let name = element(app, "settings-view-editor-name")
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.click()
+        name.typeText("Conditions check")
+        let query = element(app, "settings-view-editor-query")
+        query.click()
+        query.typeText("is:pr is:open")
+        XCTAssertEqual(controlValue(query), "is:pr is:open")
+
+        // Control → text.
+        let state = element(app, "settings-view-editor-state")
+        state.radioButtons["Closed"].click()
+        XCTAssertEqual(controlValue(query), "is:closed is:pr",
+            "Choosing a state has to rewrite the query, keeping what the form does not model")
+        element(app, "settings-view-editor-assignee").click()
+        XCTAssertEqual(controlValue(query), "is:closed assignee:@me is:pr")
+
+        // Text → control: the reverse direction is what a one-way sync would fail.
+        query.click()
+        query.typeKey("a", modifierFlags: .command)
+        query.typeText("is:open")
+        let openSegment = state.radioButtons["Open"]
+        XCTAssertTrue(openSegment.isSelected,
+            "Typing a state back into the query has to select it in the form")
+        XCTAssertFalse(state.radioButtons["Closed"].isSelected)
+    }
+
     func testSettingsFivePagesAndWindowReuseResetNavigation() {
         let app = launch(count: 3)
         defer { app.terminate() }
@@ -893,13 +1307,23 @@ final class MacOSUIUXTests: XCTestCase {
         // intercepts hit testing, so it cannot serve as the measurement here.
         let pages: [(String, String)] = [
             ("general", "settings-launch-at-login"), ("pullRequests", "settings-show-drafts"),
+            ("views", "settings-views-reload"),
             ("alerts", "settings-enable-notifications"), ("integrations", "settings-jira"),
             ("advanced", "settings-show-onboarding-again")
         ]
+        // Move off the page Settings opens on, so the first absence check below is real.
+        selectSettingsPage(app, rawValue: "advanced")
         for (page, landmark) in pages {
+            // A landmark that is already there before the switch proves nothing: the
+            // assertion would pass on every page and the walk could break silently.
+            XCTAssertFalse(element(app, landmark).exists,
+                "Settings landmark \(landmark) was already present before selecting \(page)")
             selectSettingsPage(app, rawValue: page)
             XCTAssertTrue(element(app, landmark).waitForExistence(timeout: 5), "Missing settings landmark \(landmark)")
         }
+        // The arrow walk below is only load-bearing because the loop above proved each
+        // landmark belongs to one page. Delete that guard and these statements fall back
+        // to always-true, since any page could satisfy the next landmark.
         selectSettingsPage(app, rawValue: "general")
         for (_, landmark) in pages.dropFirst() {
             app.typeKey(.downArrow, modifierFlags: [])

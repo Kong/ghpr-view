@@ -145,6 +145,165 @@ final class MonitorAcquisitionTests: XCTestCase {
         XCTAssertEqual(stored.map(\.id), ["R1", "R3"], "the second page is collected and a PENDING review is never stored")
     }
 
+    /// The connection the mapping needs to stop guessing about dismissals has to be **asked for**
+    /// and **carried**, or the mapping silently falls back to its weaker reading forever.
+    func testReviewsCaptureCarriesGitHubsOwnResolutionOfWhichVerdictsStand() async {
+        // The mapping can only stop guessing if the request is actually made, so the outgoing query
+        // texts are part of the evidence rather than the fixture's goodwill.
+        final class Queries: @unchecked Sendable {
+            private let lock = NSLock()
+            private var values: [String] = []
+            func append(_ value: String) { lock.lock(); values.append(value); lock.unlock() }
+            var all: [String] { lock.lock(); defer { lock.unlock() }; return values }
+        }
+        let queries = Queries()
+        MonitorAcquisitionFixture.reset { request in
+            let text = MonitorAcquisitionFixture.queryText(request)
+            queries.append(text)
+            if text.contains("latestOpinionatedReviews") {
+                return MonitorAcquisitionFixture.aliasedPullRequest([
+                    "latestOpinionatedReviews": [
+                        "nodes": [Self.review(id: "R3", state: "APPROVED")],
+                        "pageInfo": ["hasNextPage": false]
+                    ],
+                    "commits": Self.commits("sha1")
+                ])
+            }
+            if text.contains("reviews(first:") {
+                return MonitorAcquisitionFixture.aliasedPullRequest([
+                    "reviews": [
+                        "nodes": [
+                            Self.review(id: "R1", state: "CHANGES_REQUESTED"),
+                            Self.review(id: "R2", state: "DISMISSED"),
+                        ],
+                        "pageInfo": ["hasNextPage": false, "endCursor": nil]
+                    ],
+                    "commits": Self.commits("sha1")
+                ])
+            }
+            return Self.headerResponse()
+        }
+
+        let outcome = await makeClient().fetchMonitorObservations(
+            for: [monitoredPR()], viewer: viewer, sources: [.reviews]
+        )
+
+        let payload = outcome.observations.first?.observation(for: .reviews)?.payload
+        XCTAssertEqual(payload?.reviews?.map(\.id), ["R1", "R2"])
+        XCTAssertEqual(payload?.latestOpinionatedReviews?.map(\.id), ["R3"],
+                       "GitHub resolved the dismissal to a standing approval")
+        XCTAssertEqual(outcome.observations.first?.observation(for: .reviews)?.isComplete, true)
+        XCTAssertTrue(queries.all.contains { $0.contains("latestOpinionatedReviews") },
+                      "the request must ask for the connection; otherwise this capture can never happen")
+    }
+
+    /// Two empty OIDs compare equal, so equality alone would accept a response that named no
+    /// revision. The head contract in this file is non-empty; the carriage test has to obey it.
+    func testTwoEmptyHeadsAreNotTheSameHead() async {
+        MonitorAcquisitionFixture.reset { request in
+            let text = MonitorAcquisitionFixture.queryText(request)
+            if text.contains("latestOpinionatedReviews") {
+                return MonitorAcquisitionFixture.aliasedPullRequest([
+                    "latestOpinionatedReviews": ["nodes": [Self.review(id: "R1", state: "APPROVED")],
+                                                 "pageInfo": ["hasNextPage": false]],
+                    "commits": Self.commits("")
+                ])
+            }
+            if text.contains("reviews(first:") {
+                return MonitorAcquisitionFixture.aliasedPullRequest([
+                    "reviews": ["nodes": [Self.review(id: "R1", state: "APPROVED")],
+                                "pageInfo": ["hasNextPage": false, "endCursor": nil]],
+                    "commits": Self.commits("")
+                ])
+            }
+            return Self.headerResponse(head: "")
+        }
+
+        let outcome = await makeClient().fetchMonitorObservations(
+            for: [monitoredPR()], viewer: viewer, sources: [.reviews]
+        )
+        let reviews = outcome.observations.first?.observation(for: .reviews)
+        XCTAssertEqual(reviews?.isComplete, true)
+        XCTAssertNil(reviews?.payload?.latestOpinionatedReviews,
+                     "an empty head names no revision, so it cannot vouch for this pass")
+    }
+
+    /// The resolution is a separate request precisely so that failing costs only the evidence it
+    /// carries. A rejected field must leave the review read complete, with its payload intact.
+    func testARejectedResolutionLeavesTheReviewsSourceComplete() async {
+        MonitorAcquisitionFixture.reset { request in
+            let text = MonitorAcquisitionFixture.queryText(request)
+            if text.contains("latestOpinionatedReviews") {
+                return MonitorAcquisitionFixture.http(status: 200, body: MonitorAcquisitionFixture.encode([
+                    "errors": [["message": "Field 'latestOpinionatedReviews' doesn't exist on type 'PullRequest'"]],
+                    "data": ["pr_0": ["pullRequest": [:] as [String: Any]]]
+                ]))
+            }
+            if text.contains("reviews(first:") {
+                return MonitorAcquisitionFixture.aliasedPullRequest([
+                    "reviews": [
+                        "nodes": [Self.review(id: "R1", state: "APPROVED")],
+                        "pageInfo": ["hasNextPage": false, "endCursor": nil]
+                    ],
+                    "commits": Self.commits("sha1")
+                ])
+            }
+            return Self.headerResponse()
+        }
+
+        let outcome = await makeClient().fetchMonitorObservations(
+            for: [monitoredPR()], viewer: viewer, sources: [.reviews]
+        )
+
+        let reviews = outcome.observations.first?.observation(for: .reviews)
+        XCTAssertEqual(reviews?.isComplete, true, "the review read finished; the extra field's failure is not its failure")
+        XCTAssertEqual(reviews?.payload?.reviews?.map(\.id), ["R1"])
+        XCTAssertNil(reviews?.payload?.latestOpinionatedReviews)
+    }
+
+    /// A resolution page that continues, a missing `pageInfo`, or no connection at all: none is an
+    /// answer, and none may be read as "GitHub says nobody holds a verdict".
+    func testAnUnfinishedAbsentOrStaleHeadResolutionIsNotAnEmptyAnswer() async {
+        let resolutions: [[String: Any]] = [
+            ["latestOpinionatedReviews": ["nodes": [Self.review(id: "R1", state: "APPROVED")],
+                                          "pageInfo": ["hasNextPage": true]],
+             "commits": Self.commits("sha1")],
+            ["latestOpinionatedReviews": ["nodes": [Self.review(id: "R1", state: "APPROVED")]],
+             "commits": Self.commits("sha1")],
+            ["commits": Self.commits("sha1")],
+            // And the head cases: no head at all, or a head that moved between the two requests.
+            ["latestOpinionatedReviews": ["nodes": [Self.review(id: "R1", state: "APPROVED")],
+                                          "pageInfo": ["hasNextPage": false]]],
+            ["latestOpinionatedReviews": ["nodes": [Self.review(id: "R1", state: "APPROVED")],
+                                          "pageInfo": ["hasNextPage": false]],
+             "commits": Self.commits("sha2")],
+        ]
+        for resolution in resolutions {
+            MonitorAcquisitionFixture.reset { request in
+                let text = MonitorAcquisitionFixture.queryText(request)
+                if text.contains("latestOpinionatedReviews") {
+                    return MonitorAcquisitionFixture.aliasedPullRequest(resolution)
+                }
+                if text.contains("reviews(first:") {
+                    return MonitorAcquisitionFixture.aliasedPullRequest([
+                        "reviews": ["nodes": [Self.review(id: "R1", state: "APPROVED")],
+                                    "pageInfo": ["hasNextPage": false, "endCursor": nil]],
+                        "commits": Self.commits("sha1")
+                    ])
+                }
+                return Self.headerResponse()
+            }
+
+            let outcome = await makeClient().fetchMonitorObservations(
+                for: [monitoredPR()], viewer: viewer, sources: [.reviews]
+            )
+            let reviews = outcome.observations.first?.observation(for: .reviews)
+            XCTAssertEqual(reviews?.isComplete, true)
+            XCTAssertNil(reviews?.payload?.latestOpinionatedReviews,
+                         "\(resolution.keys) is 'not known', never 'nobody holds one'")
+        }
+    }
+
     // MARK: - Thread comment pagination
 
     func testThreadCommentPaginationCollectsRepliesBeyondTheFirstPage() async {
@@ -454,6 +613,1000 @@ final class MonitorAcquisitionTests: XCTestCase {
     }
 
 
+    // MARK: - Rollup evaluation input
+
+    /// Saved Views judges requiredness from the rollup only. The rollup therefore has to
+    /// carry it for both node types, and a check that belongs to a workflow run must stay
+    /// in the evaluation array even though `checks` keeps its old shape.
+    func testRollupEvaluationCarriesRequirednessForCheckRunsAndStatusContexts() async {
+        MonitorAcquisitionFixture.reset { request in
+            let path = request.url?.path ?? ""
+            if path.contains("/actions/runs"), path.contains("/jobs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.jobsBody())
+            }
+            if path.contains("/actions/runs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.runsBody())
+            }
+            if MonitorAcquisitionFixture.queryName(request) == "MonitorStandaloneChecks" {
+                return MonitorAcquisitionFixture.repositoryPullRequest([
+                    "commits": ["nodes": [["commit": [
+                        "oid": "sha1",
+                        "statusCheckRollup": ["contexts": [
+                            "nodes": [
+                                Self.requiredStandaloneCheck(),
+                                Self.optionalWorkflowBackedCheck(),
+                                Self.requiredStatusContext()
+                            ],
+                            "pageInfo": ["hasNextPage": false, "endCursor": nil]
+                        ]]
+                    ]]]]
+                ])
+            }
+            return Self.headerResponse()
+        }
+
+        let outcome = await makeClient().fetchMonitorObservations(
+            for: [monitoredPR()],
+            viewer: viewer,
+            sources: [.ci]
+        )
+
+        let ci = outcome.observations.first?.observation(for: .ci)
+        XCTAssertEqual(ci?.isComplete, true)
+        let checks = ci?.payload?.ci?.checks ?? []
+        XCTAssertFalse(checks.contains { $0.id == "check-901" }, "the existing checks array still leaves workflow-backed runs to the jobs read")
+
+        let capture = outcome.captures.first
+        XCTAssertEqual(capture?.prNodeID, "PR_NODE_1")
+        XCTAssertNil(capture?.incompleteReason, "a rollup read with isRequired is a complete capture")
+        let evaluation = capture?.evaluationChecks
+        XCTAssertEqual(evaluation?.count, 3, "every rollup context is evaluation input, workflow-backed runs included")
+        XCTAssertTrue(
+            (evaluation ?? []).allSatisfy { $0.isRequired != nil },
+            "a rollup captured with isRequired never reports unknown requiredness"
+        )
+        let lint = evaluation?.first { $0.id == "check-900" }
+        XCTAssertEqual(lint?.isRequired, true)
+        XCTAssertEqual(lint?.databaseID, 900, "the REST check run id is kept as the join key")
+        let build = evaluation?.first { $0.id == "check-901" }
+        XCTAssertEqual(build?.isRequired, false, "an optional workflow-backed check is not dropped from evaluation")
+        XCTAssertEqual(build?.databaseID, 901)
+        let context = evaluation?.first { $0.origin == .statusContext }
+        XCTAssertEqual(context?.isRequired, true)
+        XCTAssertEqual(context?.name, "ci/legacy")
+    }
+
+    func testRollupQueryAsksBothTypesForRequirednessWithThePRNumber() async {
+        var seen: [String] = []
+        MonitorAcquisitionFixture.reset { request in
+            let path = request.url?.path ?? ""
+            if path.contains("/actions/runs"), path.contains("/jobs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.jobsBody())
+            }
+            if path.contains("/actions/runs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.runsBody())
+            }
+            if MonitorAcquisitionFixture.queryName(request) == "MonitorStandaloneChecks" {
+                seen.append(MonitorAcquisitionFixture.queryText(request))
+                return MonitorAcquisitionFixture.repositoryPullRequest([
+                    "commits": ["nodes": [["commit": [
+                        "oid": "sha1",
+                        "statusCheckRollup": ["contexts": [
+                            "nodes": [Self.requiredStandaloneCheck()],
+                            "pageInfo": ["hasNextPage": false, "endCursor": nil]
+                        ]]
+                    ]]]]
+                ])
+            }
+            return Self.headerResponse()
+        }
+
+        _ = await makeClient().fetchMonitorObservations(
+            for: [monitoredPR()],
+            viewer: viewer,
+            sources: [.ci]
+        )
+
+        let query = seen.last ?? ""
+        XCTAssertEqual(
+            query.components(separatedBy: "isRequired(pullRequestNumber: $number)").count - 1,
+            2,
+            "CheckRun and StatusContext both need their own requiredness"
+        )
+        XCTAssertTrue(query.contains("databaseId"), "the REST join key is selected from the rollup")
+    }
+
+    /// A rejected `isRequired` must not be read as "nothing here is required": the
+    /// downgraded re-query is reported as an incomplete CI source with its own reason.
+    func testRollupRejectingRequirednessReportsItInsteadOfAssumingUnknownMeansOptional() async {
+        var rollupQueries: [String] = []
+        MonitorAcquisitionFixture.reset { request in
+            let path = request.url?.path ?? ""
+            if path.contains("/actions/runs"), path.contains("/jobs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.jobsBody())
+            }
+            if path.contains("/actions/runs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.runsBody())
+            }
+            if MonitorAcquisitionFixture.queryName(request) == "MonitorStandaloneChecks" {
+                let text = MonitorAcquisitionFixture.queryText(request)
+                rollupQueries.append(text)
+                if text.contains("isRequired") {
+                    return MonitorAcquisitionFixture.http(status: 200, body: MonitorAcquisitionFixture.encode([
+                        "errors": [[
+                            "message": "Field 'isRequired' doesn't exist on type 'CheckRun'",
+                            "path": ["repository", "pullRequest", "commits", "nodes", 0, "commit",
+                                     "statusCheckRollup", "contexts", "nodes", 0, "isRequired"]
+                        ]]
+                    ]))
+                }
+                return MonitorAcquisitionFixture.repositoryPullRequest([
+                    "commits": ["nodes": [["commit": [
+                        "oid": "sha1",
+                        "statusCheckRollup": ["contexts": [
+                            "nodes": [
+                                ["__typename": "CheckRun", "id": "900", "name": "lint", "status": "COMPLETED", "conclusion": "FAILURE"]
+                            ],
+                            "pageInfo": ["hasNextPage": false, "endCursor": nil]
+                        ]]
+                    ]]]]
+                ])
+            }
+            return Self.headerResponse()
+        }
+
+        let outcome = await makeClient().fetchMonitorObservations(
+            for: [monitoredPR()],
+            viewer: viewer,
+            sources: [.ci]
+        )
+
+        XCTAssertEqual(
+            rollupQueries.map { $0.contains("isRequired") },
+            [false, true, false],
+            "the monitor's own read, the capture read, then exactly one downgraded page re-query"
+        )
+        XCTAssertFalse(rollupQueries.first?.contains("isRequired") == true, "the monitor's read keeps its old selection")
+        XCTAssertFalse(rollupQueries.last?.contains("isRequired") == true, "the re-query must not ask for the rejected field")
+
+        let ci = outcome.observations.first?.observation(for: .ci)
+        XCTAssertEqual(ci?.isComplete, true, "a rejected isRequired field must not cost the monitor its CI write")
+        XCTAssertEqual(
+            ci?.payload?.ci?.checks.contains { $0.id == "check-900" },
+            true,
+            "the checks from the re-read are still committed for events and checkpoints"
+        )
+
+        let capture = outcome.captures.first
+        XCTAssertEqual(capture?.incompleteReason?.kind, .requirednessUnavailable, "Saved Views is told requiredness is unknown")
+        XCTAssertEqual(capture?.evaluationChecks.count, 1, "the checks themselves are still handed to evaluation")
+        XCTAssertNil(capture?.evaluationChecks.first?.isRequired, "a page read without the field carries no requiredness")
+    }
+
+    /// Regression: one entry on the page is a required failure, another entry of the same
+    /// page hits the field error. The monitor must keep both, evaluation must keep the
+    /// failure and say requiredness is unavailable.
+    func testFieldErrorOnOneEntryKeepsTheRestOfThePageForBothReaders() async {
+        var rollupQueries: [String] = []
+        MonitorAcquisitionFixture.reset { request in
+            let path = request.url?.path ?? ""
+            if path.contains("/actions/runs"), path.contains("/jobs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.jobsBody())
+            }
+            if path.contains("/actions/runs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.runsBody())
+            }
+            if MonitorAcquisitionFixture.queryName(request) == "MonitorStandaloneChecks" {
+                let text = MonitorAcquisitionFixture.queryText(request)
+                rollupQueries.append(text)
+                if text.contains("isRequired") {
+                    // Partial data: the required failure survived, the second entry did not.
+                    return MonitorAcquisitionFixture.repositoryPullRequest([
+                        "commits": ["nodes": [["commit": [
+                            "oid": "sha1",
+                            "statusCheckRollup": [
+                                "state": "FAILURE",
+                                "contexts": [
+                                    "nodes": [
+                                        Self.requiredStandaloneCheck(),
+                                        NSNull()
+                                    ],
+                                    "pageInfo": ["hasNextPage": false, "endCursor": nil]
+                                ]
+                            ]
+                        ]]]]
+                    ], errors: [[
+                        "message": "Field 'isRequired' doesn't exist on type 'CheckRun'",
+                        "path": ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes", 1, "isRequired"]
+                    ]])
+                }
+                return MonitorAcquisitionFixture.repositoryPullRequest([
+                    "commits": ["nodes": [["commit": [
+                        "oid": "sha1",
+                        "statusCheckRollup": [
+                            "state": "FAILURE",
+                            "contexts": [
+                                "nodes": [
+                                    ["__typename": "CheckRun", "id": "900", "name": "lint", "status": "COMPLETED", "conclusion": "FAILURE"],
+                                    ["__typename": "CheckRun", "id": "902", "name": "unit", "status": "COMPLETED", "conclusion": "FAILURE"]
+                                ],
+                                "pageInfo": ["hasNextPage": false, "endCursor": nil]
+                            ]
+                        ]
+                    ]]]]
+                ])
+            }
+            return Self.headerResponse()
+        }
+
+        let outcome = await makeClient().fetchMonitorObservations(
+            for: [monitoredPR()],
+            viewer: viewer,
+            sources: [.ci]
+        )
+
+        XCTAssertEqual(
+            rollupQueries.map { $0.contains("isRequired") },
+            [false, true, false],
+            "the rejected field costs exactly one re-read on top of the monitor's own read"
+        )
+        let ci = outcome.observations.first?.observation(for: .ci)
+        XCTAssertEqual(ci?.isComplete, true)
+        let monitorChecks = ci?.payload?.ci?.checks ?? []
+        XCTAssertTrue(monitorChecks.contains { $0.id == "check-900" && $0.conclusion == "FAILURE" })
+        XCTAssertTrue(monitorChecks.contains { $0.id == "check-902" }, "the entry whose field errored is still committed")
+
+        let capture = outcome.captures.first
+        XCTAssertEqual(capture?.incompleteReason?.kind, .requirednessUnavailable)
+        let evaluation = capture?.evaluationChecks ?? []
+        XCTAssertEqual(Set(evaluation.map(\.id)), ["check-900", "check-902"])
+        XCTAssertEqual(evaluation.first { $0.id == "check-900" }?.isRequired, true, "the confirmed required flag from the partial read survives")
+        XCTAssertNil(evaluation.first { $0.id == "check-902" }?.isRequired, "the entry that errored carries no requiredness")
+    }
+
+    /// Regression: the same field error must not change what the monitor records, and it
+    /// must not reorder them either — whichever entry happens to be the one that errored.
+    func testRejectedRequirednessLeavesTheMonitorPayloadUnchanged() async {
+        let firstCheck: [String: Any] = [
+            "__typename": "CheckRun", "id": "900", "name": "lint",
+            "status": "COMPLETED", "conclusion": "FAILURE"
+        ]
+        let secondCheck: [String: Any] = [
+            "__typename": "CheckRun", "id": "902", "name": "unit",
+            "status": "COMPLETED", "conclusion": "FAILURE"
+        ]
+
+        func run(errorOnIndex: Int?) async -> (checks: [MonitorCheckRun], capture: MonitorCICapture?) {
+            MonitorAcquisitionFixture.reset { request in
+                let path = request.url?.path ?? ""
+                if path.contains("/actions/runs"), path.contains("/jobs") {
+                    return MonitorAcquisitionFixture.http(status: 200, body: Self.jobsBody())
+                }
+                if path.contains("/actions/runs") {
+                    return MonitorAcquisitionFixture.http(status: 200, body: Self.runsBody())
+                }
+                if MonitorAcquisitionFixture.queryName(request) == "MonitorStandaloneChecks" {
+                    let asksForRequiredness = MonitorAcquisitionFixture.queryText(request).contains("isRequired")
+                    if let errorOnIndex, asksForRequiredness {
+                        // Partial data: the errored entry comes back null, the other survives.
+                        let nodes: [Any] = errorOnIndex == 0 ? [NSNull(), secondCheck] : [firstCheck, NSNull()]
+                        return MonitorAcquisitionFixture.repositoryPullRequest([
+                            "commits": ["nodes": [["commit": [
+                                "oid": "sha1",
+                                "statusCheckRollup": ["state": "FAILURE", "contexts": [
+                                    "nodes": nodes,
+                                    "pageInfo": ["hasNextPage": false, "endCursor": nil]
+                                ]]
+                            ]]]]
+                        ], errors: [[
+                            "message": "Field 'isRequired' doesn't exist on type 'CheckRun'",
+                            "path": ["repository", "pullRequest", "commits", "nodes", 0, "commit",
+                                     "statusCheckRollup", "contexts", "nodes", errorOnIndex, "isRequired"]
+                        ]])
+                    }
+                    return MonitorAcquisitionFixture.repositoryPullRequest([
+                        "commits": ["nodes": [["commit": [
+                            "oid": "sha1",
+                            "statusCheckRollup": ["state": "FAILURE", "contexts": [
+                                "nodes": [firstCheck, secondCheck],
+                                "pageInfo": ["hasNextPage": false, "endCursor": nil]
+                            ]]
+                        ]]]]
+                    ])
+                }
+                return Self.headerResponse()
+            }
+
+            let outcome = await makeClient().fetchMonitorObservations(
+                for: [monitoredPR()],
+                viewer: viewer,
+                sources: [.ci]
+            )
+            return (
+                outcome.observations.first?.observation(for: .ci)?.payload?.ci?.checks ?? [],
+                outcome.captures.first
+            )
+        }
+
+        let clean = await run(errorOnIndex: nil)
+        XCTAssertNil(clean.capture?.incompleteReason)
+
+        for index in [0, 1] {
+            let rejected = await run(errorOnIndex: index)
+            XCTAssertEqual(
+                rejected.checks.map(\.id),
+                clean.checks.map(\.id),
+                "the monitor records the same checks and the same order when entry \(index) errored"
+            )
+            XCTAssertEqual(rejected.checks.map(\.conclusion), clean.checks.map(\.conclusion))
+            XCTAssertEqual(rejected.capture?.incompleteReason?.kind, .requirednessUnavailable)
+            XCTAssertEqual(
+                rejected.capture?.evaluationChecks.map(\.id),
+                clean.capture?.evaluationChecks.map(\.id),
+                "evaluation sees the same entries in the same order"
+            )
+        }
+    }
+
+    // MARK: - Merge-relevant header fields
+
+    func testHeaderCaptureCarriesMergeableStateAndReviewDecision() async {
+        MonitorAcquisitionFixture.reset { _ in
+            MonitorAcquisitionFixture.aliasedPullRequest([
+                "id": "PR_NODE_1",
+                "state": "OPEN",
+                "isDraft": false,
+                "title": "Add feature",
+                "url": "https://github.com/owner/repo/pull/7",
+                "baseRefName": "main",
+                "headRefName": "feature",
+                "updatedAt": "2023-11-14T22:13:20Z",
+                "headRefOid": "sha1",
+                "mergeable": "CONFLICTING",
+                "mergeStateStatus": "DIRTY",
+                "reviewDecision": "CHANGES_REQUESTED",
+                "repository": ["isArchived": false],
+                "commits": Self.commits("sha1")
+            ])
+        }
+
+        let outcome = await makeClient().fetchMonitorObservations(
+            for: [monitoredPR()],
+            viewer: viewer,
+            sources: [.header]
+        )
+
+        let header = outcome.observations.first?.observation(for: .header)?.payload?.header
+        XCTAssertEqual(header?.mergeable, "CONFLICTING")
+        XCTAssertEqual(header?.mergeStateStatus, "DIRTY")
+        XCTAssertEqual(header?.reviewDecision, "CHANGES_REQUESTED")
+        XCTAssertEqual(header?.headRefOID, "sha1")
+        XCTAssertEqual(header?.headOID, "sha1", "the commit-derived head stays separate from the branch-reported one")
+    }
+
+    /// `reviewDecision` is null for a PR nobody has decided on; that is a real answer and
+    /// must not turn the header into an incomplete source.
+    func testHeaderWithoutMergeOrReviewFieldsStaysComplete() async {
+        MonitorAcquisitionFixture.reset { _ in Self.headerResponse() }
+
+        let outcome = await makeClient().fetchMonitorObservations(
+            for: [monitoredPR()],
+            viewer: viewer,
+            sources: [.header]
+        )
+
+        let observation = outcome.observations.first?.observation(for: .header)
+        XCTAssertEqual(observation?.isComplete, true)
+        XCTAssertNil(observation?.payload?.header?.reviewDecision)
+        XCTAssertNil(observation?.payload?.header?.mergeStateStatus)
+        XCTAssertNil(observation?.payload?.header?.mergeable)
+    }
+
+    /// The Saved Views read failing must not cost the monitor its CI write: the monitor
+    /// falls back to the query it has always sent.
+    func testEvaluationReadFailureLeavesTheMonitorCISourceComplete() async {
+        MonitorAcquisitionFixture.reset { request in
+            let path = request.url?.path ?? ""
+            if path.contains("/actions/runs"), path.contains("/jobs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.jobsBody())
+            }
+            if path.contains("/actions/runs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.runsBody())
+            }
+            if MonitorAcquisitionFixture.queryName(request) == "MonitorStandaloneChecks" {
+                if MonitorAcquisitionFixture.queryText(request).contains("isRequired") {
+                    return MonitorAcquisitionFixture.http(status: 500, body: Data("boom".utf8))
+                }
+                return MonitorAcquisitionFixture.repositoryPullRequest([
+                    "commits": ["nodes": [["commit": [
+                        "oid": "sha1",
+                        "statusCheckRollup": ["state": "FAILURE", "contexts": [
+                            "nodes": [["__typename": "CheckRun", "id": "900", "name": "lint", "status": "COMPLETED", "conclusion": "FAILURE"]],
+                            "pageInfo": ["hasNextPage": false, "endCursor": nil]
+                        ]]
+                    ]]]]
+                ])
+            }
+            return Self.headerResponse()
+        }
+
+        let outcome = await makeClient().fetchMonitorObservations(
+            for: [monitoredPR()],
+            viewer: viewer,
+            sources: [.ci]
+        )
+
+        let ci = outcome.observations.first?.observation(for: .ci)
+        XCTAssertEqual(ci?.isComplete, true, "the monitor's own query still succeeded")
+        XCTAssertTrue(ci?.payload?.ci?.checks.contains { $0.origin == .actionsJob } == true, "the REST jobs are kept")
+        XCTAssertTrue(ci?.payload?.ci?.checks.contains { $0.id == "check-900" } == true)
+
+        let capture = outcome.captures.first
+        XCTAssertNotNil(capture, "the evaluation keeps what it has instead of vanishing")
+        XCTAssertEqual(capture?.incompleteReason?.kind, .httpError, "Saved Views is told why its own read is incomplete")
+    }
+
+    /// When even the fallback fails, the monitor reports what it always reported, and the
+    /// evaluation still carries the partial entries the first read confirmed.
+    func testBothRollupReadsFailingKeepsTheEvaluationPartial() async {
+        var rollupQueries = 0
+        MonitorAcquisitionFixture.reset { request in
+            let path = request.url?.path ?? ""
+            if path.contains("/actions/runs"), path.contains("/jobs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.jobsBody())
+            }
+            if path.contains("/actions/runs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.runsBody())
+            }
+            if MonitorAcquisitionFixture.queryName(request) == "MonitorStandaloneChecks" {
+                rollupQueries += 1
+                let asksForRequiredness = MonitorAcquisitionFixture.queryText(request).contains("isRequired")
+                if asksForRequiredness {
+                    return MonitorAcquisitionFixture.repositoryPullRequest([
+                        "commits": ["nodes": [["commit": [
+                            "oid": "sha1",
+                            "statusCheckRollup": ["state": "FAILURE", "contexts": [
+                                "nodes": [Self.requiredStandaloneCheck(), NSNull()],
+                                "pageInfo": ["hasNextPage": false, "endCursor": nil]
+                            ]]
+                        ]]]]
+                    ], errors: [[
+                        "message": "Field 'isRequired' doesn't exist on type 'CheckRun'",
+                        "path": ["repository", "pullRequest", "commits", "nodes", 0, "commit",
+                                 "statusCheckRollup", "contexts", "nodes", 1, "isRequired"]
+                    ]])
+                }
+                // The monitor's own read is the first request and still succeeds; only the
+                // capture's downgraded page re-read fails.
+                if rollupQueries == 1 {
+                    return MonitorAcquisitionFixture.repositoryPullRequest([
+                        "commits": ["nodes": [["commit": [
+                            "oid": "sha1",
+                            "statusCheckRollup": ["state": "FAILURE", "contexts": [
+                                "nodes": [["__typename": "CheckRun", "id": "900", "name": "lint", "status": "COMPLETED", "conclusion": "FAILURE"]],
+                                "pageInfo": ["hasNextPage": false, "endCursor": nil]
+                            ]]
+                        ]]]]
+                    ])
+                }
+                return MonitorAcquisitionFixture.http(status: 503, body: Data("unavailable".utf8))
+            }
+            return Self.headerResponse()
+        }
+
+        let outcome = await makeClient().fetchMonitorObservations(
+            for: [monitoredPR()],
+            viewer: viewer,
+            sources: [.ci]
+        )
+
+        let ci = outcome.observations.first?.observation(for: .ci)
+        XCTAssertEqual(ci?.isComplete, true, "the monitor's own read succeeded, so its source is complete")
+        XCTAssertEqual(ci?.payload?.ci?.checks.contains { $0.id == "check-900" }, true)
+
+        let capture = outcome.captures.first
+        XCTAssertEqual(capture?.incompleteReason?.kind, .httpError, "the failing re-read is what Saved Views is told about")
+        XCTAssertEqual(capture?.requirednessUnavailable, true)
+        XCTAssertEqual(capture?.evaluationChecks.count, 1, "the entry the partial read confirmed is kept")
+        XCTAssertEqual(capture?.evaluationChecks.first?.isRequired, true)
+        XCTAssertEqual(capture?.headOID, "sha1")
+        XCTAssertEqual(rollupQueries, 3)
+    }
+
+    /// Pages are joined only while they describe the captured head. A page that moved on
+    /// discards the cross-revision result instead of merging two commits.
+    func testPaginationThatCrossesHeadsDiscardsTheCapture() async {
+        MonitorAcquisitionFixture.reset { request in
+            let path = request.url?.path ?? ""
+            if path.contains("/actions/runs"), path.contains("/jobs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.jobsBody())
+            }
+            if path.contains("/actions/runs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.runsBody())
+            }
+            if MonitorAcquisitionFixture.queryName(request) == "MonitorStandaloneChecks" {
+                if MonitorAcquisitionFixture.variables(request)["cursor"] != nil {
+                    return MonitorAcquisitionFixture.repositoryPullRequest([
+                        "commits": ["nodes": [["commit": [
+                            "oid": "sha2",
+                            "statusCheckRollup": ["state": "FAILURE", "contexts": [
+                                "nodes": [["__typename": "CheckRun", "id": "901", "name": "second", "status": "COMPLETED", "conclusion": "FAILURE", "isRequired": true]],
+                                "pageInfo": ["hasNextPage": false, "endCursor": nil]
+                            ]]
+                        ]]]]
+                    ])
+                }
+                return MonitorAcquisitionFixture.repositoryPullRequest([
+                    "commits": ["nodes": [["commit": [
+                        "oid": "sha1",
+                        "statusCheckRollup": ["state": "FAILURE", "contexts": [
+                            "nodes": [["__typename": "CheckRun", "id": "900", "name": "first", "status": "COMPLETED", "conclusion": "FAILURE", "isRequired": true]],
+                            "pageInfo": ["hasNextPage": true, "endCursor": "CUR1"]
+                        ]]
+                    ]]]]
+                ])
+            }
+            return Self.headerResponse(head: "sha1")
+        }
+
+        let outcome = await makeClient().fetchMonitorObservations(
+            for: [monitoredPR()],
+            viewer: viewer,
+            sources: [.ci]
+        )
+
+        XCTAssertNil(outcome.captures.first, "a capture never mixes two commits")
+        let ci = outcome.observations.first?.observation(for: .ci)
+        XCTAssertEqual(ci?.isComplete, false)
+        XCTAssertEqual(ci?.incompleteReason?.kind, .headChanged)
+    }
+
+    /// REST detail failing must not cost Saved Views the rollup it already read.
+    func testRESTJobFailureKeepsTheRollupCapture() async {
+        MonitorAcquisitionFixture.reset { request in
+            let path = request.url?.path ?? ""
+            if path.contains("/actions/runs") {
+                return MonitorAcquisitionFixture.http(status: 500, body: Data("boom".utf8))
+            }
+            if MonitorAcquisitionFixture.queryName(request) == "MonitorStandaloneChecks" {
+                return MonitorAcquisitionFixture.repositoryPullRequest([
+                    "commits": ["nodes": [["commit": [
+                        "oid": "sha1",
+                        "statusCheckRollup": ["state": "FAILURE", "contexts": [
+                            "nodes": [Self.requiredStandaloneCheck()],
+                            "pageInfo": ["hasNextPage": false, "endCursor": nil]
+                        ]]
+                    ]]]]
+                ])
+            }
+            return Self.headerResponse()
+        }
+
+        let outcome = await makeClient().fetchMonitorObservations(
+            for: [monitoredPR()],
+            viewer: viewer,
+            sources: [.ci]
+        )
+
+        let ci = outcome.observations.first?.observation(for: .ci)
+        XCTAssertEqual(ci?.isComplete, false, "the monitor still reports its CI source as incomplete")
+        XCTAssertNil(ci?.payload)
+
+        let capture = outcome.captures.first
+        XCTAssertEqual(capture?.headOID, "sha1")
+        XCTAssertEqual(capture?.rollupState, "FAILURE")
+        XCTAssertEqual(capture?.evaluationChecks.map(\.id), ["check-900"])
+        XCTAssertEqual(capture?.evaluationChecks.first?.isRequired, true)
+        XCTAssertNil(capture?.incompleteReason, "the rollup read itself was complete")
+    }
+
+    /// A downgraded re-read that lands on a different commit must invalidate the page,
+    /// even when the partial main read already reported a head of its own.
+    func testDowngradedPageOnAnotherHeadInvalidatesThePage() async {
+        var nonRequirednessReads = 0
+        MonitorAcquisitionFixture.reset { request in
+            let path = request.url?.path ?? ""
+            if path.contains("/actions/runs"), path.contains("/jobs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.jobsBody())
+            }
+            if path.contains("/actions/runs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.runsBody())
+            }
+            if MonitorAcquisitionFixture.queryName(request) == "MonitorStandaloneChecks" {
+                let asksForRequiredness = MonitorAcquisitionFixture.queryText(request).contains("isRequired")
+                if !asksForRequiredness {
+                    nonRequirednessReads += 1
+                    // The monitor's own read sees the captured head; the page re-read ran
+                    // after the branch moved on.
+                    let oid = nonRequirednessReads == 1 ? "sha1" : "sha2"
+                    return MonitorAcquisitionFixture.repositoryPullRequest([
+                        "commits": ["nodes": [["commit": [
+                            "oid": oid,
+                            "statusCheckRollup": ["state": "FAILURE", "contexts": [
+                                "nodes": [["__typename": "CheckRun", "id": "900", "name": "lint", "status": "COMPLETED", "conclusion": "FAILURE"]],
+                                "pageInfo": ["hasNextPage": false, "endCursor": nil]
+                            ]]
+                        ]]]]
+                    ])
+                }
+                return MonitorAcquisitionFixture.repositoryPullRequest([
+                    "commits": ["nodes": [["commit": [
+                        "oid": "sha1",
+                        "statusCheckRollup": ["state": "FAILURE", "contexts": [
+                            "nodes": [["__typename": "CheckRun", "id": "900", "name": "lint", "status": "COMPLETED", "conclusion": "FAILURE"], NSNull()],
+                            "pageInfo": ["hasNextPage": false, "endCursor": nil]
+                        ]]
+                    ]]]]
+                ], errors: [[
+                    "message": "Field 'isRequired' doesn't exist on type 'CheckRun'",
+                    "path": ["repository", "pullRequest", "commits", "nodes", 0, "commit",
+                             "statusCheckRollup", "contexts", "nodes", 1, "isRequired"]
+                ]])
+            }
+            return Self.headerResponse()
+        }
+
+        let outcome = await makeClient().fetchMonitorObservations(
+            for: [monitoredPR()],
+            viewer: viewer,
+            sources: [.ci]
+        )
+
+        XCTAssertNil(outcome.captures.first, "a page whose re-read moved to sha2 cannot describe sha1")
+        let ci = outcome.observations.first?.observation(for: .ci)
+        XCTAssertEqual(ci?.isComplete, true, "the monitor's own read still completed on sha1")
+
+        _ = nonRequirednessReads
+    }
+
+    /// When the budget runs out before the capture read, the monitor's own result stays
+    /// whole and Saved Views is told the capture is missing because of the rate limit.
+    func testBudgetExhaustedBeforeTheCaptureReadKeepsTheMonitorResult() async {
+        var rollupQueries = 0
+        MonitorAcquisitionFixture.reset { request in
+            let path = request.url?.path ?? ""
+            let lowBudget = [
+                "X-RateLimit-Limit": "5000",
+                "X-RateLimit-Remaining": "5",
+                "X-RateLimit-Reset": "\(Int(Date().timeIntervalSince1970) + 3600)"
+            ]
+            if path.contains("/actions/runs"), path.contains("/jobs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.jobsBody(), headers: lowBudget)
+            }
+            if path.contains("/actions/runs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.runsBody(), headers: lowBudget)
+            }
+            if MonitorAcquisitionFixture.queryName(request) == "MonitorStandaloneChecks" {
+                rollupQueries += 1
+                let body = MonitorAcquisitionFixture.encode(["data": ["repository": ["pullRequest": [
+                    "commits": ["nodes": [["commit": [
+                        "oid": "sha1",
+                        "statusCheckRollup": ["state": "FAILURE", "contexts": [
+                            "nodes": [["__typename": "CheckRun", "id": "900", "name": "lint", "status": "COMPLETED", "conclusion": "FAILURE"]],
+                            "pageInfo": ["hasNextPage": false, "endCursor": nil]
+                        ]]
+                    ]]]]
+                ]]]])
+                return MonitorAcquisitionFixture.http(status: 200, body: body, headers: lowBudget)
+            }
+            return Self.headerResponse()
+        }
+
+        let outcome = await makeClient().fetchMonitorObservations(
+            for: [monitoredPR()],
+            viewer: viewer,
+            sources: [.ci]
+        )
+
+        XCTAssertEqual(rollupQueries, 1, "the capture read is not sent without headroom")
+        let ci = outcome.observations.first?.observation(for: .ci)
+        XCTAssertEqual(ci?.isComplete, true, "the monitor read finished before the budget ran out")
+        XCTAssertEqual(ci?.payload?.ci?.checks.contains { $0.id == "check-900" }, true)
+
+        let capture = outcome.captures.first
+        XCTAssertEqual(capture?.incompleteReason?.kind, .rateLimited)
+        XCTAssertEqual(capture?.evaluationChecks.isEmpty, true, "nothing was read for evaluation")
+        XCTAssertEqual(capture?.headOID, "sha1", "the capture still points at the revision the monitor read")
+    }
+
+    /// The two readers are independent in both directions: a monitor read that fails on
+    /// something other than the budget still lets Saved Views collect its own result.
+    func testMonitorReadFailureStillCollectsTheCapture() async {
+        var rollupQueries: [String] = []
+        MonitorAcquisitionFixture.reset { request in
+            let path = request.url?.path ?? ""
+            if path.contains("/actions/runs"), path.contains("/jobs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.jobsBody())
+            }
+            if path.contains("/actions/runs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.runsBody())
+            }
+            if MonitorAcquisitionFixture.queryName(request) == "MonitorStandaloneChecks" {
+                let text = MonitorAcquisitionFixture.queryText(request)
+                rollupQueries.append(text)
+                if !text.contains("isRequired") {
+                    return MonitorAcquisitionFixture.http(status: 500, body: Data("boom".utf8))
+                }
+                return MonitorAcquisitionFixture.repositoryPullRequest([
+                    "commits": ["nodes": [["commit": [
+                        "oid": "sha1",
+                        "statusCheckRollup": ["state": "FAILURE", "contexts": [
+                            "nodes": [Self.requiredStandaloneCheck()],
+                            "pageInfo": ["hasNextPage": false, "endCursor": nil]
+                        ]]
+                    ]]]]
+                ])
+            }
+            return Self.headerResponse()
+        }
+
+        let outcome = await makeClient().fetchMonitorObservations(
+            for: [monitoredPR()],
+            viewer: viewer,
+            sources: [.ci]
+        )
+
+        let ci = outcome.observations.first?.observation(for: .ci)
+        XCTAssertEqual(ci?.isComplete, false, "the monitor keeps reporting its own failure")
+        XCTAssertNil(ci?.payload)
+
+        let capture = outcome.captures.first
+        XCTAssertEqual(capture?.headOID, "sha1")
+        XCTAssertEqual(capture?.evaluationChecks.map(\.id), ["check-900"])
+        XCTAssertNil(capture?.incompleteReason, "the capture read itself was complete")
+        XCTAssertEqual(
+            rollupQueries.map { $0.contains("isRequired") },
+            [false, true],
+            "one read per audience: the monitor's failing one and the capture's"
+        )
+    }
+
+    /// An exhausted or rejected budget is the one monitor failure that also stops the
+    /// capture read: spending more cannot succeed.
+    func testMonitorRateLimitFailureDoesNotSpendMoreBudget() async {
+        var rollupQueries = 0
+        let limitedHeaders = [
+            "X-RateLimit-Limit": "5000",
+            "X-RateLimit-Remaining": "0",
+            "X-RateLimit-Reset": "\(Int(Date().timeIntervalSince1970) + 60)"
+        ]
+        MonitorAcquisitionFixture.reset { request in
+            if MonitorAcquisitionFixture.queryName(request) == "MonitorStandaloneChecks" {
+                rollupQueries += 1
+                return MonitorAcquisitionFixture.http(status: 429, body: Data(), headers: limitedHeaders)
+            }
+            return Self.headerResponse()
+        }
+
+        let outcome = await makeClient().fetchMonitorObservations(
+            for: [monitoredPR()],
+            viewer: viewer,
+            sources: [.ci]
+        )
+
+        XCTAssertEqual(rollupQueries, 1, "a rate-limited monitor read stops the CI work")
+        let ci = outcome.observations.first?.observation(for: .ci)
+        XCTAssertEqual(ci?.isComplete, false)
+        XCTAssertNil(outcome.captures.first, "no capture is produced from a refused budget")
+    }
+
+    /// The monitor's own write finishes before the capture read starts, REST jobs included.
+    func testCaptureReadRunsAfterTheMonitorFinishedItsOwnReads() async {
+        var sequence: [String] = []
+        MonitorAcquisitionFixture.reset { request in
+            let path = request.url?.path ?? ""
+            if path.contains("/actions/runs"), path.contains("/jobs") {
+                sequence.append("jobs")
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.jobsBody())
+            }
+            if path.contains("/actions/runs") {
+                sequence.append("runs")
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.runsBody())
+            }
+            if MonitorAcquisitionFixture.queryName(request) == "MonitorStandaloneChecks" {
+                sequence.append(MonitorAcquisitionFixture.queryText(request).contains("isRequired") ? "rollup-required" : "rollup-monitor")
+                return MonitorAcquisitionFixture.repositoryPullRequest([
+                    "commits": ["nodes": [["commit": [
+                        "oid": "sha1",
+                        "statusCheckRollup": ["state": "FAILURE", "contexts": [
+                            "nodes": [Self.requiredStandaloneCheck()],
+                            "pageInfo": ["hasNextPage": false, "endCursor": nil]
+                        ]]
+                    ]]]]
+                ])
+            }
+            return Self.headerResponse()
+        }
+
+        _ = await makeClient().fetchMonitorObservations(
+            for: [monitoredPR()],
+            viewer: viewer,
+            sources: [.ci]
+        )
+
+        XCTAssertEqual(
+            sequence,
+            ["rollup-monitor", "runs", "jobs", "rollup-required"],
+            "the monitor's rollup, runs and jobs all finish before the capture read is sent"
+        )
+    }
+
+    /// The capture read stops when the page reports a GraphQL budget under the floor, even
+    /// though a downgraded re-read and another page are still pending. What the page did
+    /// confirm is kept.
+    func testEvaluationStopsWhenThePageReportsAnExhaustedBudget() async {
+        var rollupQueries: [String] = []
+        let lowBudget = [
+            "X-RateLimit-Limit": "5000",
+            "X-RateLimit-Remaining": "5",
+            "X-RateLimit-Reset": "\(Int(Date().timeIntervalSince1970) + 3600)"
+        ]
+        MonitorAcquisitionFixture.reset { request in
+            let path = request.url?.path ?? ""
+            if path.contains("/actions/runs"), path.contains("/jobs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.jobsBody())
+            }
+            if path.contains("/actions/runs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.runsBody())
+            }
+            if MonitorAcquisitionFixture.queryName(request) == "MonitorStandaloneChecks" {
+                let text = MonitorAcquisitionFixture.queryText(request)
+                rollupQueries.append(text)
+                if text.contains("isRequired") {
+                    // Partial page plus a pending cursor, and almost no budget left.
+                    let body = MonitorAcquisitionFixture.encode(["data": ["repository": ["pullRequest": [
+                        "commits": ["nodes": [["commit": [
+                            "oid": "sha1",
+                            "statusCheckRollup": ["state": "FAILURE", "contexts": [
+                                "nodes": [Self.requiredStandaloneCheck(), NSNull()],
+                                "pageInfo": ["hasNextPage": true, "endCursor": "CUR1"]
+                            ]]
+                        ]]]]
+                    ]]]])
+                    return MonitorAcquisitionFixture.http(
+                        status: 200,
+                        body: body,
+                        headers: lowBudget,
+                        graphQLErrors: [[
+                            "message": "Field 'isRequired' doesn't exist on type 'CheckRun'",
+                            "path": ["repository", "pullRequest", "commits", "nodes", 0, "commit",
+                                     "statusCheckRollup", "contexts", "nodes", 1, "isRequired"]
+                        ]]
+                    )
+                }
+                return MonitorAcquisitionFixture.repositoryPullRequest([
+                    "commits": ["nodes": [["commit": [
+                        "oid": "sha1",
+                        "statusCheckRollup": ["state": "FAILURE", "contexts": [
+                            "nodes": [["__typename": "CheckRun", "id": "900", "name": "lint", "status": "COMPLETED", "conclusion": "FAILURE"]],
+                            "pageInfo": ["hasNextPage": false, "endCursor": nil]
+                        ]]
+                    ]]]]
+                ])
+            }
+            return Self.headerResponse()
+        }
+
+        let outcome = await makeClient().fetchMonitorObservations(
+            for: [monitoredPR()],
+            viewer: viewer,
+            sources: [.ci]
+        )
+
+        XCTAssertEqual(
+            rollupQueries.map { $0.contains("isRequired") },
+            [false, true],
+            "neither the downgraded re-read nor the next page is sent on an exhausted budget"
+        )
+
+        let ci = outcome.observations.first?.observation(for: .ci)
+        XCTAssertEqual(ci?.isComplete, true, "the monitor's own read is untouched")
+
+        let capture = outcome.captures.first
+        XCTAssertEqual(capture?.incompleteReason?.kind, .rateLimited)
+        XCTAssertEqual(capture?.evaluationChecks.map(\.id), ["check-900"], "the confirmed entry survives")
+        XCTAssertEqual(capture?.rollupState, "FAILURE", "the rollup state of the page is kept")
+        XCTAssertEqual(capture?.headOID, "sha1")
+    }
+
+    /// The decision to fetch another rollup page, in every combination that matters. Pure, so
+    /// the branches are enumerated instead of reached through an HTTP fixture.
+    func testNextPageDecisionAfterADowngradedRead() {
+        let floor = MonitorAcquisitionLimit.rateLimitFloor
+
+        func decide(_ reported: Bool, _ remaining: Int?, _ stops: Bool = true) -> MonitorPageBudget.NextPage {
+            MonitorPageBudget.nextPage(
+                downgradeReportedRemaining: reported,
+                remaining: remaining,
+                floor: floor,
+                stopsWhenBudgetLow: stops
+            )
+        }
+
+        XCTAssertEqual(decide(true, floor + 1), .fetch, "budget reported and above the floor")
+        XCTAssertEqual(decide(true, floor - 1), .budgetBelowFloor, "budget reported and below the floor")
+        XCTAssertEqual(decide(true, nil), .fetch, "nothing reported this page, nothing stale to trust")
+        XCTAssertEqual(
+            decide(false, floor + 100), .budgetFigureLost,
+            "the downgraded re-read said nothing, so the older figure cannot justify a page"
+        )
+        XCTAssertEqual(decide(false, nil), .budgetFigureLost)
+        XCTAssertEqual(
+            decide(false, floor - 1, false), .fetch,
+            "the monitor's own read keeps its original paging behaviour"
+        )
+        XCTAssertEqual(decide(true, floor - 1, false), .fetch, "and ignores the floor as before")
+    }
+
+    /// A page that changed head *and* was rejected *and* arrived on an exhausted budget must
+    /// not leave its partial data behind: the head check runs before the page is kept.
+    func testBudgetStopDoesNotKeepAPageThatChangedHead() async {
+        var rollupQueries: [String] = []
+        let lowBudget = [
+            "X-RateLimit-Limit": "5000",
+            "X-RateLimit-Remaining": "5",
+            "X-RateLimit-Reset": "\(Int(Date().timeIntervalSince1970) + 3600)"
+        ]
+        MonitorAcquisitionFixture.reset { request in
+            let path = request.url?.path ?? ""
+            if path.contains("/actions/runs"), path.contains("/jobs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.jobsBody())
+            }
+            if path.contains("/actions/runs") {
+                return MonitorAcquisitionFixture.http(status: 200, body: Self.runsBody())
+            }
+            if MonitorAcquisitionFixture.queryName(request) == "MonitorStandaloneChecks" {
+                let text = MonitorAcquisitionFixture.queryText(request)
+                rollupQueries.append(text)
+                if text.contains("isRequired") {
+                    // A different commit, a rejected field, and no budget left to re-read.
+                    let body = MonitorAcquisitionFixture.encode(["data": ["repository": ["pullRequest": [
+                        "commits": ["nodes": [["commit": [
+                            "oid": "sha9",
+                            "statusCheckRollup": ["state": "FAILURE", "contexts": [
+                                "nodes": [["__typename": "CheckRun", "id": "901", "name": "lint", "status": "COMPLETED", "conclusion": "FAILURE"]],
+                                "pageInfo": ["hasNextPage": false, "endCursor": nil]
+                            ]]
+                        ]]]]
+                    ]]]])
+                    return MonitorAcquisitionFixture.http(
+                        status: 200,
+                        body: body,
+                        headers: lowBudget,
+                        graphQLErrors: [[
+                            "message": "Field 'isRequired' doesn't exist on type 'CheckRun'",
+                            "path": ["repository", "pullRequest", "commits", "nodes", 0, "commit",
+                                     "statusCheckRollup", "contexts", "nodes", 0, "isRequired"]
+                        ]]
+                    )
+                }
+                return MonitorAcquisitionFixture.repositoryPullRequest([
+                    "commits": ["nodes": [["commit": [
+                        "oid": "sha1",
+                        "statusCheckRollup": ["state": "FAILURE", "contexts": [
+                            "nodes": [["__typename": "CheckRun", "id": "900", "name": "lint", "status": "COMPLETED", "conclusion": "FAILURE"]],
+                            "pageInfo": ["hasNextPage": false, "endCursor": nil]
+                        ]]
+                    ]]]]
+                ])
+            }
+            return Self.headerResponse(head: "sha1")
+        }
+
+        let outcome = await makeClient().fetchMonitorObservations(
+            for: [monitoredPR()],
+            viewer: viewer,
+            sources: [.ci]
+        )
+
+        XCTAssertEqual(
+            rollupQueries.map { $0.contains("isRequired") },
+            [false, true],
+            "the page already answered below the floor, so no downgraded re-read is sent"
+        )
+        XCTAssertNil(outcome.captures.first, "a page from another commit is never kept")
+    }
+
     // MARK: - Fixture builders
 
     private static func headerResponse(head: String = "sha1") -> (HTTPURLResponse, Data) {
@@ -572,6 +1725,44 @@ final class MonitorAcquisitionTests: XCTestCase {
         ])
     }
 
+    private static func requiredStandaloneCheck() -> [String: Any] {
+        [
+            "__typename": "CheckRun",
+            "id": "900",
+            "databaseId": 900,
+            "name": "lint",
+            "conclusion": "FAILURE",
+            "status": "COMPLETED",
+            "detailsUrl": "https://example.com/lint",
+            "isRequired": true
+        ]
+    }
+
+    private static func optionalWorkflowBackedCheck() -> [String: Any] {
+        [
+            "__typename": "CheckRun",
+            "id": "901",
+            "databaseId": 901,
+            "name": "build",
+            "conclusion": "FAILURE",
+            "status": "COMPLETED",
+            "detailsUrl": "https://example.com/build",
+            "isRequired": false,
+            "checkSuite": ["workflowRun": ["databaseId": 555, "runAttempt": 2]]
+        ]
+    }
+
+    private static func requiredStatusContext() -> [String: Any] {
+        [
+            "__typename": "StatusContext",
+            "id": "SC1",
+            "context": "ci/legacy",
+            "state": "FAILURE",
+            "targetUrl": "https://example.com/legacy",
+            "isRequired": true
+        ]
+    }
+
     private static func standaloneCheck() -> [String: Any] {
         [
             "__typename": "CheckRun",
@@ -637,9 +1828,15 @@ private final class MonitorAcquisitionFixture: URLProtocol {
         json(["data": [alias: ["pullRequest": pullRequest]]])
     }
 
-    /// Body for a query whose selection is a literal `repository` field.
-    static func repositoryPullRequest(_ pullRequest: [String: Any]) -> (HTTPURLResponse, Data) {
-        json(["data": ["repository": ["pullRequest": pullRequest]]])
+    /// Body for a query whose selection is a literal `repository` field. `errors` models a
+    /// field-level rejection that still returns partial `data`.
+    static func repositoryPullRequest(
+        _ pullRequest: [String: Any],
+        errors: [[String: Any]] = []
+    ) -> (HTTPURLResponse, Data) {
+        var body: [String: Any] = ["data": ["repository": ["pullRequest": pullRequest]]]
+        if !errors.isEmpty { body["errors"] = errors }
+        return json(body)
     }
 
     /// Body for a `node(id:)` alias: the alias value is the node object, unwrapped.
@@ -651,14 +1848,28 @@ private final class MonitorAcquisitionFixture: URLProtocol {
         http(status: 200, body: encode(body))
     }
 
-    static func http(status: Int, body: Data) -> (HTTPURLResponse, Data) {
+    static func http(
+        status: Int,
+        body: Data,
+        headers: [String: String] = [:],
+        graphQLErrors: [[String: Any]] = []
+    ) -> (HTTPURLResponse, Data) {
+        var fields = ["Content-Type": "application/json"]
+        fields.merge(headers) { _, new in new }
         let response = HTTPURLResponse(
             url: URL(string: "https://api.github.com/graphql")!,
             statusCode: status,
             httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
+            headerFields: fields
         )!
-        return (response, body)
+        guard !graphQLErrors.isEmpty else { return (response, body) }
+        // A field-level rejection still carries usable `data`, so merge the errors into the
+        // body instead of replacing it.
+        guard var object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+            return (response, body)
+        }
+        object["errors"] = graphQLErrors
+        return (response, encode(object))
     }
 
     static func encode(_ body: [String: Any]) -> Data {
@@ -702,5 +1913,76 @@ private final class MonitorAcquisitionFixture: URLProtocol {
         materialized.httpBodyStream = nil
         materialized.httpBody = body
         return materialized
+    }
+}
+
+// MARK: - Ready-for-review grading
+
+/// The Ready answer is one request whose reply decides one SLA, and its four possible replies must
+/// not collapse into two. These cells drive the grading directly: it takes plain values, so no
+/// network is involved, and the acquisition path only has to prove it feeds those values.
+final class MonitorReadyCaptureGradingTests: XCTestCase {
+    private func grade(
+        aliasFailed: Bool = false,
+        answeredHead: String? = "sha1",
+        expectedHead: String? = "sha1",
+        createdAt: Date? = nil,
+        eventDates: [Date?]? = [],
+        hasPageInfo: Bool = true
+    ) -> MonitorReadyForReviewCapture {
+        GitHubAPIClient.monitorReadyCapture(
+            aliasFailed: aliasFailed,
+            answeredHead: answeredHead,
+            expectedHead: expectedHead,
+            createdAt: createdAt,
+            eventDates: eventDates,
+            hasPageInfo: hasPageInfo
+        )
+    }
+
+    /// Same head, one dated event: a complete answer carrying that time.
+    func testAnEventOnThisHeadIsACompleteAnswerWithItsTime() {
+        let at = Date(timeIntervalSince1970: 1_700_000_000)
+        let capture = grade(eventDates: [at])
+        XCTAssertEqual(capture.isComplete, true)
+        XCTAssertEqual(capture.readyForReviewAt, at)
+        XCTAssertNil(capture.reason)
+    }
+
+    /// Same head, no events: complete, and the absence is the answer.
+    func testNoEventsOnThisHeadIsACompleteAnswerWithoutATime() {
+        let capture = grade(eventDates: [])
+        XCTAssertEqual(capture.isComplete, true)
+        XCTAssertNil(capture.readyForReviewAt, "there is no time, and that is the finding")
+        XCTAssertNil(capture.reason)
+    }
+
+    /// An event this response could not date is **not** "no events": there was one, and its time is
+    /// unknown. Collapsing the two would let the engine date the wait from the PR's creation.
+    func testAnEventWithoutATimeIsUnavailableRatherThanEmpty() {
+        let capture = grade(eventDates: [nil])
+        XCTAssertEqual(capture.isComplete, false, "an undated event is not an empty timeline")
+        XCTAssertNil(capture.readyForReviewAt)
+        XCTAssertNotNil(capture.reason)
+    }
+
+    /// A failed alias, another head, a missing `pageInfo` and a continuing page are all "asked and
+    /// not answered" — never a complete empty answer.
+    func testAnythingThatIsNotAnAnswerIsIncomplete() {
+        let cells: [(String, MonitorReadyForReviewCapture)] = [
+            ("alias failed", grade(aliasFailed: true)),
+            ("other head", grade(answeredHead: "sha2")),
+            ("no answered head", grade(answeredHead: nil)),
+            ("no expected head", grade(expectedHead: nil)),
+            ("two empty heads", grade(answeredHead: "", expectedHead: "")),
+            ("no pageInfo", grade(hasPageInfo: false)),
+            ("no timeline", grade(eventDates: nil)),
+            ("empty answered head", grade(answeredHead: "")),
+        ]
+        for (label, capture) in cells {
+            XCTAssertEqual(capture.isComplete, false, label)
+            XCTAssertNil(capture.readyForReviewAt, label)
+            XCTAssertNotNil(capture.reason, label)
+        }
     }
 }

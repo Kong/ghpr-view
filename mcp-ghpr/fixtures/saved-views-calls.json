@@ -1,0 +1,200 @@
+{
+  "calls" : [
+    {
+      "arguments" : {
+
+      },
+      "name" : "list-views",
+      "request" : "{\"command\":\"views_list\"}",
+      "response" : "{\"ok\":true,\"schemaVersion\":2,\"views\":{\"views\":[{\"blockedCount\":2,\"id\":\"release-3-10\",\"isHidden\":false,\"isPinned\":true,\"kind\":\"milestone\",\"lastSyncedAt\":\"2026-12-09T02:00:00Z\",\"name\":\"Release 3.10\",\"readyCount\":1,\"scope\":\"personal\",\"totalCount\":3},{\"id\":\"release-3-11\",\"isHidden\":false,\"isPinned\":false,\"kind\":\"milestone\",\"lastSyncedAt\":\"2026-12-09T02:00:00Z\",\"name\":\"Release 3.11\",\"scope\":\"personal\"}]}}",
+      "tool" : "list_views"
+    },
+    {
+      "arguments" : {
+        "kind" : "milestone"
+      },
+      "name" : "list-views-milestones",
+      "request" : "{\"command\":\"views_list\",\"viewKind\":\"milestone\"}",
+      "response" : "{\"ok\":true,\"schemaVersion\":2,\"views\":{\"views\":[{\"blockedCount\":2,\"id\":\"release-3-10\",\"isHidden\":false,\"isPinned\":true,\"kind\":\"milestone\",\"lastSyncedAt\":\"2026-12-09T02:00:00Z\",\"name\":\"Release 3.10\",\"readyCount\":1,\"scope\":\"personal\",\"totalCount\":3},{\"id\":\"release-3-11\",\"isHidden\":false,\"isPinned\":false,\"kind\":\"milestone\",\"lastSyncedAt\":\"2026-12-09T02:00:00Z\",\"name\":\"Release 3.11\",\"scope\":\"personal\"}]}}",
+      "tool" : "list_views"
+    },
+    {
+      "arguments" : {
+        "limit" : 20,
+        "view_id" : "release-3-10"
+      },
+      "name" : "query-view",
+      "request" : "{\"command\":\"view_query\",\"detailLevel\":\"compact\",\"limit\":20,\"viewID\":\"release-3-10\"}",
+      "response" : "{\"ok\":true,\"schemaVersion\":2,\"viewQuery\":{\"generatedAt\":\"2026-12-09T02:00:00Z\",\"incompleteSources\":[],\"items\":[{\"authorLogin\":\"alice\",\"blockers\":[{\"count\":1,\"isBlocking\":true,\"kind\":\"ci_failed\",\"severity\":90}],\"number\":1,\"primaryActor\":\"me\",\"repository\":\"Kong\\/kong\",\"stage\":\"blocked\",\"title\":\"Fix 1\",\"updatedAt\":\"2026-12-09T02:00:00Z\",\"url\":\"https:\\/\\/github.com\\/Kong\\/kong\\/pull\\/1\"},{\"authorLogin\":\"alice\",\"blockers\":[{\"count\":1,\"isBlocking\":true,\"kind\":\"changes_requested\",\"severity\":80}],\"number\":7,\"primaryActor\":\"author\",\"repository\":\"Kong\\/kong\",\"stage\":\"blocked\",\"title\":\"Fix 7\",\"updatedAt\":\"2026-12-09T02:00:00Z\",\"url\":\"https:\\/\\/github.com\\/Kong\\/kong\\/pull\\/7\"},{\"authorLogin\":\"alice\",\"blockers\":[],\"number\":9,\"primaryActor\":\"reviewer\",\"repository\":\"Kong\\/kong\",\"stage\":\"ready\",\"title\":\"Fix 9\",\"updatedAt\":\"2026-12-09T02:00:00Z\",\"url\":\"https:\\/\\/github.com\\/Kong\\/kong\\/pull\\/9\"}],\"matchedCount\":3,\"truncated\":false,\"view\":{\"blockedCount\":2,\"id\":\"release-3-10\",\"isHidden\":false,\"isPinned\":true,\"kind\":\"milestone\",\"lastSyncedAt\":\"2026-12-09T02:00:00Z\",\"name\":\"Release 3.10\",\"readyCount\":1,\"scope\":\"personal\",\"totalCount\":3},\"viewTotalCount\":3}}",
+      "tool" : "query_view"
+    },
+    {
+      "arguments" : {
+        "filters" : [
+          "ci_failed"
+        ],
+        "limit" : 5,
+        "view_id" : "release-3-10"
+      },
+      "name" : "query-view-filtered",
+      "request" : "{\"command\":\"view_query\",\"detailLevel\":\"compact\",\"filters\":[\"ci_failed\"],\"limit\":5,\"viewID\":\"release-3-10\"}",
+      "response" : "{\"ok\":true,\"schemaVersion\":2,\"viewQuery\":{\"generatedAt\":\"2026-12-09T02:00:00Z\",\"incompleteSources\":[],\"items\":[{\"authorLogin\":\"alice\",\"blockers\":[{\"count\":1,\"isBlocking\":true,\"kind\":\"ci_failed\",\"severity\":90}],\"number\":1,\"primaryActor\":\"me\",\"repository\":\"Kong\\/kong\",\"stage\":\"blocked\",\"title\":\"Fix 1\",\"updatedAt\":\"2026-12-09T02:00:00Z\",\"url\":\"https:\\/\\/github.com\\/Kong\\/kong\\/pull\\/1\"}],\"matchedCount\":1,\"truncated\":false,\"view\":{\"blockedCount\":2,\"id\":\"release-3-10\",\"isHidden\":false,\"isPinned\":true,\"kind\":\"milestone\",\"lastSyncedAt\":\"2026-12-09T02:00:00Z\",\"name\":\"Release 3.10\",\"readyCount\":1,\"scope\":\"personal\",\"totalCount\":3},\"viewTotalCount\":3}}",
+      "tool" : "query_view"
+    },
+    {
+      "arguments" : {
+        "limit" : 100,
+        "view_id" : "release-3-10"
+      },
+      "name" : "query-view-over-cap",
+      "request" : "{\"command\":\"view_query\",\"detailLevel\":\"compact\",\"limit\":50,\"viewID\":\"release-3-10\"}",
+      "response" : "{\"ok\":true,\"schemaVersion\":2,\"viewQuery\":{\"generatedAt\":\"2026-12-09T02:00:00Z\",\"incompleteSources\":[],\"items\":[{\"authorLogin\":\"alice\",\"blockers\":[{\"count\":1,\"isBlocking\":true,\"kind\":\"ci_failed\",\"severity\":90}],\"number\":1,\"primaryActor\":\"me\",\"repository\":\"Kong\\/kong\",\"stage\":\"blocked\",\"title\":\"Fix 1\",\"updatedAt\":\"2026-12-09T02:00:00Z\",\"url\":\"https:\\/\\/github.com\\/Kong\\/kong\\/pull\\/1\"},{\"authorLogin\":\"alice\",\"blockers\":[{\"count\":1,\"isBlocking\":true,\"kind\":\"changes_requested\",\"severity\":80}],\"number\":7,\"primaryActor\":\"author\",\"repository\":\"Kong\\/kong\",\"stage\":\"blocked\",\"title\":\"Fix 7\",\"updatedAt\":\"2026-12-09T02:00:00Z\",\"url\":\"https:\\/\\/github.com\\/Kong\\/kong\\/pull\\/7\"},{\"authorLogin\":\"alice\",\"blockers\":[],\"number\":9,\"primaryActor\":\"reviewer\",\"repository\":\"Kong\\/kong\",\"stage\":\"ready\",\"title\":\"Fix 9\",\"updatedAt\":\"2026-12-09T02:00:00Z\",\"url\":\"https:\\/\\/github.com\\/Kong\\/kong\\/pull\\/9\"}],\"matchedCount\":3,\"truncated\":false,\"view\":{\"blockedCount\":2,\"id\":\"release-3-10\",\"isHidden\":false,\"isPinned\":true,\"kind\":\"milestone\",\"lastSyncedAt\":\"2026-12-09T02:00:00Z\",\"name\":\"Release 3.10\",\"readyCount\":1,\"scope\":\"personal\",\"totalCount\":3},\"viewTotalCount\":3}}",
+      "tool" : "query_view"
+    },
+    {
+      "arguments" : {
+        "view_id" : "release-3-10"
+      },
+      "name" : "milestone-by-view",
+      "request" : "{\"command\":\"milestone_summary\",\"includeMerged\":false,\"limit\":20,\"viewID\":\"release-3-10\"}",
+      "response" : "{\"milestone\":{\"blockingPrs\":[{\"authorLogin\":\"alice\",\"blockers\":[{\"count\":1,\"isBlocking\":true,\"kind\":\"ci_failed\",\"severity\":90}],\"number\":1,\"primaryActor\":\"me\",\"repository\":\"Kong\\/kong\",\"stage\":\"blocked\",\"title\":\"Fix 1\",\"updatedAt\":\"2026-12-09T02:00:00Z\",\"url\":\"https:\\/\\/github.com\\/Kong\\/kong\\/pull\\/1\"},{\"authorLogin\":\"alice\",\"blockers\":[{\"count\":1,\"isBlocking\":true,\"kind\":\"changes_requested\",\"severity\":80}],\"number\":7,\"primaryActor\":\"author\",\"repository\":\"Kong\\/kong\",\"stage\":\"blocked\",\"title\":\"Fix 7\",\"updatedAt\":\"2026-12-09T02:00:00Z\",\"url\":\"https:\\/\\/github.com\\/Kong\\/kong\\/pull\\/7\"}],\"generatedAt\":\"2026-12-09T02:00:00Z\",\"incompleteSources\":[],\"membershipKnown\":true,\"mergedCount\":17,\"repository\":\"Kong\\/kong\",\"risks\":[{\"count\":1,\"kind\":\"ci_failed\",\"severity\":90},{\"count\":1,\"kind\":\"changes_requested\",\"severity\":80}],\"stageCounts\":{\"blocked\":2,\"ready\":1},\"title\":\"3.10.0\"},\"ok\":true,\"schemaVersion\":2}",
+      "tool" : "get_milestone_status"
+    },
+    {
+      "arguments" : {
+        "include_merged" : true,
+        "limit" : 5,
+        "view_id" : "release-3-10"
+      },
+      "name" : "milestone-non-default",
+      "request" : "{\"command\":\"milestone_summary\",\"includeMerged\":true,\"limit\":5,\"viewID\":\"release-3-10\"}",
+      "response" : "{\"milestone\":{\"blockingPrs\":[{\"authorLogin\":\"alice\",\"blockers\":[{\"count\":1,\"isBlocking\":true,\"kind\":\"ci_failed\",\"severity\":90}],\"number\":1,\"primaryActor\":\"me\",\"repository\":\"Kong\\/kong\",\"stage\":\"blocked\",\"title\":\"Fix 1\",\"updatedAt\":\"2026-12-09T02:00:00Z\",\"url\":\"https:\\/\\/github.com\\/Kong\\/kong\\/pull\\/1\"},{\"authorLogin\":\"alice\",\"blockers\":[{\"count\":1,\"isBlocking\":true,\"kind\":\"changes_requested\",\"severity\":80}],\"number\":7,\"primaryActor\":\"author\",\"repository\":\"Kong\\/kong\",\"stage\":\"blocked\",\"title\":\"Fix 7\",\"updatedAt\":\"2026-12-09T02:00:00Z\",\"url\":\"https:\\/\\/github.com\\/Kong\\/kong\\/pull\\/7\"}],\"generatedAt\":\"2026-12-09T02:00:00Z\",\"incompleteSources\":[],\"membershipKnown\":true,\"mergedCount\":17,\"repository\":\"Kong\\/kong\",\"risks\":[{\"count\":1,\"kind\":\"ci_failed\",\"severity\":90},{\"count\":1,\"kind\":\"changes_requested\",\"severity\":80}],\"stageCounts\":{\"blocked\":2,\"ready\":1},\"title\":\"3.10.0\"},\"ok\":true,\"schemaVersion\":2}",
+      "tool" : "get_milestone_status"
+    },
+    {
+      "arguments" : {
+        "view_id" : "release-3-11"
+      },
+      "name" : "milestone-membership-unknown",
+      "request" : "{\"command\":\"milestone_summary\",\"includeMerged\":false,\"limit\":20,\"viewID\":\"release-3-11\"}",
+      "response" : "{\"milestone\":{\"blockingPrs\":[],\"generatedAt\":\"2026-12-09T02:00:00Z\",\"incompleteSources\":[\"header\",\"reviews\",\"conversationComments\",\"reviewThreads\",\"reviewRequests\",\"ci\",\"timeline\"],\"membershipKnown\":false,\"mergedCount\":4,\"openCount\":2,\"repository\":\"Kong\\/kong\",\"risks\":[],\"stageCounts\":{},\"title\":\"3.11.0\"},\"ok\":true,\"schemaVersion\":2}",
+      "tool" : "get_milestone_status"
+    },
+    {
+      "arguments" : {
+        "milestone_title" : "3.11.0",
+        "repo" : "Kong/kong"
+      },
+      "name" : "milestone-ad-hoc",
+      "request" : "{\"command\":\"milestone_summary\",\"includeMerged\":false,\"limit\":20,\"milestone\":\"3.11.0\",\"repository\":\"Kong\\/kong\"}",
+      "response" : "{\"error\":{\"code\":\"data_unavailable\",\"details\":{\"milestone\":\"3.11.0\",\"repository\":\"Kong\\/kong\"},\"message\":\"This milestone is not cached; it has not been collected yet.\"},\"ok\":false,\"schemaVersion\":2}",
+      "tool" : "get_milestone_status"
+    },
+    {
+      "arguments" : {
+        "query" : "is:open",
+        "scope" : "cache_only"
+      },
+      "name" : "search-prs",
+      "request" : "{\"command\":\"prs_search\",\"limit\":20,\"query\":\"is:open\",\"scope\":\"cache_only\"}",
+      "response" : "{\"ok\":true,\"schemaVersion\":2,\"search\":{\"cacheComplete\":true,\"cachedAt\":\"2026-12-09T02:00:00Z\",\"generatedAt\":\"2026-12-09T02:00:00Z\",\"items\":[{\"authorLogin\":\"alice\",\"blockers\":[],\"number\":9,\"primaryActor\":\"reviewer\",\"repository\":\"Kong\\/kong\",\"stage\":\"ready\",\"title\":\"Fix 9\",\"updatedAt\":\"2026-12-09T02:00:00Z\",\"url\":\"https:\\/\\/github.com\\/Kong\\/kong\\/pull\\/9\"}],\"matchedCount\":1,\"scope\":\"cache_only\"}}",
+      "tool" : "search_prs"
+    },
+    {
+      "arguments" : {
+        "limit" : 3,
+        "query" : "is:open",
+        "scope" : "live_github"
+      },
+      "name" : "search-prs-live",
+      "request" : "{\"command\":\"prs_search\",\"limit\":3,\"query\":\"is:open\",\"scope\":\"live_github\"}",
+      "response" : "{\"error\":{\"code\":\"data_unavailable\",\"details\":{},\"message\":\"This data has not been collected yet.\"},\"ok\":false,\"schemaVersion\":2}",
+      "tool" : "search_prs"
+    },
+    {
+      "arguments" : {
+        "number" : 7,
+        "repository" : "Kong/kong",
+        "view_id" : "release-3-10"
+      },
+      "name" : "get-pr-blockers",
+      "request" : "{\"command\":\"view_query\",\"detailLevel\":\"full\",\"limit\":1,\"number\":7,\"repository\":\"Kong\\/kong\",\"viewID\":\"release-3-10\"}",
+      "response" : "{\"ok\":true,\"schemaVersion\":2,\"viewQuery\":{\"generatedAt\":\"2026-12-09T02:00:00Z\",\"incompleteSources\":[],\"items\":[{\"authorLogin\":\"alice\",\"blockers\":[{\"count\":1,\"isBlocking\":true,\"kind\":\"changes_requested\",\"severity\":80}],\"detail\":{\"checks\":{\"items\":[{\"name\":\"unit\",\"status\":\"failure\"}],\"total\":1,\"truncated\":false},\"incompleteSources\":[],\"threads\":{\"items\":[{\"path\":\"a.swift\",\"summary\":\"rename this\"}],\"total\":1,\"truncated\":false}},\"number\":7,\"primaryActor\":\"author\",\"repository\":\"Kong\\/kong\",\"stage\":\"blocked\",\"title\":\"Fix 7\",\"updatedAt\":\"2026-12-09T02:00:00Z\",\"url\":\"https:\\/\\/github.com\\/Kong\\/kong\\/pull\\/7\"}],\"matchedCount\":1,\"truncated\":false,\"view\":{\"blockedCount\":2,\"id\":\"release-3-10\",\"isHidden\":false,\"isPinned\":true,\"kind\":\"milestone\",\"lastSyncedAt\":\"2026-12-09T02:00:00Z\",\"name\":\"Release 3.10\",\"readyCount\":1,\"scope\":\"personal\",\"totalCount\":3},\"viewTotalCount\":3}}",
+      "tool" : "get_pr_blockers"
+    },
+    {
+      "arguments" : {
+        "number" : 1,
+        "repository" : "Kong/kong",
+        "view_id" : "release-3-10"
+      },
+      "name" : "get-pr-blockers-other",
+      "request" : "{\"command\":\"view_query\",\"detailLevel\":\"full\",\"limit\":1,\"number\":1,\"repository\":\"Kong\\/kong\",\"viewID\":\"release-3-10\"}",
+      "response" : "{\"ok\":true,\"schemaVersion\":2,\"viewQuery\":{\"generatedAt\":\"2026-12-09T02:00:00Z\",\"incompleteSources\":[],\"items\":[{\"authorLogin\":\"alice\",\"blockers\":[{\"count\":1,\"isBlocking\":true,\"kind\":\"ci_failed\",\"severity\":90}],\"detail\":{\"checks\":{\"items\":[{\"name\":\"unit\",\"status\":\"failure\"}],\"total\":1,\"truncated\":false},\"incompleteSources\":[],\"threads\":{\"items\":[],\"total\":0,\"truncated\":false}},\"number\":1,\"primaryActor\":\"me\",\"repository\":\"Kong\\/kong\",\"stage\":\"blocked\",\"title\":\"Fix 1\",\"updatedAt\":\"2026-12-09T02:00:00Z\",\"url\":\"https:\\/\\/github.com\\/Kong\\/kong\\/pull\\/1\"}],\"matchedCount\":1,\"truncated\":false,\"view\":{\"blockedCount\":2,\"id\":\"release-3-10\",\"isHidden\":false,\"isPinned\":true,\"kind\":\"milestone\",\"lastSyncedAt\":\"2026-12-09T02:00:00Z\",\"name\":\"Release 3.10\",\"readyCount\":1,\"scope\":\"personal\",\"totalCount\":3},\"viewTotalCount\":3}}",
+      "tool" : "get_pr_blockers"
+    },
+    {
+      "arguments" : {
+        "template" : "release",
+        "view_id" : "release-3-10"
+      },
+      "name" : "get-digest",
+      "request" : "{\"command\":\"view_digest\",\"includeMerged\":false,\"limit\":20,\"template\":\"release\",\"viewID\":\"release-3-10\"}",
+      "response" : "{\"digest\":{\"generatedAt\":\"2026-12-09T02:00:00Z\",\"markdown\":\"## Kong\\/kong 3.10.0 — Release blockers\\n17 merged · 2 blocked · 1 ready to merge\\n\\n### Blocked (2)\\n- [Kong\\/kong#1](https:\\/\\/github.com\\/Kong\\/kong\\/pull\\/1) Fix 1 · @alice · `ci_failed:1`\\n- [Kong\\/kong#7](https:\\/\\/github.com\\/Kong\\/kong\\/pull\\/7) Fix 7 · @alice · `changes_requested:1`\\n\\n### Ready to merge (1)\\n- [Kong\\/kong#9](https:\\/\\/github.com\\/Kong\\/kong\\/pull\\/9) Fix 9 · @alice\",\"template\":\"release\"},\"ok\":true,\"schemaVersion\":2}",
+      "tool" : "get_digest"
+    },
+    {
+      "arguments" : {
+        "include_merged" : true,
+        "limit" : 3,
+        "template" : "standup",
+        "view_id" : "release-3-10"
+      },
+      "name" : "get-digest-standup",
+      "request" : "{\"command\":\"view_digest\",\"includeMerged\":true,\"limit\":3,\"template\":\"standup\",\"viewID\":\"release-3-10\"}",
+      "response" : "{\"digest\":{\"generatedAt\":\"2026-12-09T02:00:00Z\",\"markdown\":\"## Kong\\/kong 3.10.0 — Standup 2026-12-09\\n\\n### Waiting on me (1)\\n- [Kong\\/kong#1](https:\\/\\/github.com\\/Kong\\/kong\\/pull\\/1) Fix 1 · @alice · `ci_failed:1`\\n\\n### Waiting on others (1)\\n- [Kong\\/kong#7](https:\\/\\/github.com\\/Kong\\/kong\\/pull\\/7) Fix 7 · @alice · `changes_requested:1`\\n\\n### Ready to merge (1)\\n- [Kong\\/kong#9](https:\\/\\/github.com\\/Kong\\/kong\\/pull\\/9) Fix 9 · @alice\",\"template\":\"standup\"},\"ok\":true,\"schemaVersion\":2}",
+      "tool" : "get_digest"
+    }
+  ],
+  "contract" : "#ghpr:604cdbe5",
+  "contractVersion" : 9,
+  "fixtureEvaluation" : {
+    "generatedAt" : "2026-12-09T02:00:00Z",
+    "view" : {
+      "id" : "release-3-10",
+      "kind" : "milestone",
+      "mergedCount" : 17,
+      "name" : "Release 3.10",
+      "openCount" : null,
+      "prs" : [
+        {
+          "actor" : "me",
+          "kind" : "ci_failed",
+          "number" : 1,
+          "severity" : 90,
+          "stage" : "blocked"
+        },
+        {
+          "actor" : "author",
+          "kind" : "changes_requested",
+          "number" : 7,
+          "severity" : 80,
+          "stage" : "blocked"
+        },
+        {
+          "actor" : "reviewer",
+          "kind" : null,
+          "number" : 9,
+          "severity" : 0,
+          "stage" : "ready"
+        }
+      ]
+    }
+  },
+  "fixtureSamples" : [
+    "release-3-10: contract sample only — a known membership for a milestone view is not reachable in production today, because SavedViewsBridge.rows(of:) returns nil for any id but the three builtin ones. It is here so query_view and get_pr_blockers have members to return. If the bridge ever learns to decide a milestone's members, this sample becomes reachable and both the sample and this note must change.",
+    "release-3-11: the production-reachable shape — unknown membership with known counts."
+  ],
+  "generatedFrom" : "SavedViewsService + SavedViewMCPDispatch",
+  "note" : "One entry per MCP tool: the snake_case arguments a client sends, the camelCase wire request the tool becomes, and the wire response the app returns for this evaluation. Replay both halves in mcp-ghpr; the Swift test fails when this file and the service disagree. Set GHPR_WRITE_FIXTURES=1 to regenerate."
+}

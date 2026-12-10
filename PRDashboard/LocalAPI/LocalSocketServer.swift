@@ -28,6 +28,8 @@ final class LocalSocketServer {
     private let socketPath: String
     private let snapshotProvider: @MainActor () -> LocalSnapshot
     private let reviewImporter: @MainActor (String, Int, LocalReviewImportPayload) throws -> LocalReviewImportResult
+    /// The Saved Views commands need the app's view state, which lives on the main actor.
+    private let savedViewsProvider: (@MainActor (LocalAPIRequest, LocalAPICommand) -> LocalAPIResponse)?
     private let queue = DispatchQueue(label: "com.prdashboard.local-socket-server")
 
     private var listenFD: Int32 = -1
@@ -39,11 +41,13 @@ final class LocalSocketServer {
     init(
         socketPath: String = LocalSocketPath.defaultPath(),
         snapshotProvider: @escaping @MainActor () -> LocalSnapshot,
-        reviewImporter: @escaping @MainActor (String, Int, LocalReviewImportPayload) throws -> LocalReviewImportResult
+        reviewImporter: @escaping @MainActor (String, Int, LocalReviewImportPayload) throws -> LocalReviewImportResult,
+        savedViewsProvider: (@MainActor (LocalAPIRequest, LocalAPICommand) -> LocalAPIResponse)? = nil
     ) {
         self.socketPath = socketPath
         self.snapshotProvider = snapshotProvider
         self.reviewImporter = reviewImporter
+        self.savedViewsProvider = savedViewsProvider
     }
 
     deinit {
@@ -69,6 +73,7 @@ final class LocalSocketServer {
             try prepareSocketDirectory()
             try removeStaleSocketIfNeeded()
 
+            var bound = false
             let fd = socket(AF_UNIX, SOCK_STREAM, 0)
             guard fd >= 0 else {
                 throw LocalSocketServerError.posix(
@@ -78,6 +83,9 @@ final class LocalSocketServer {
 
             do {
                 try configureListeningSocket(fd)
+                #if DEBUG
+                try beforeBindForTesting?()
+                #endif
                 try UnixSocketAddress.withAddress(path: socketPath) { address, length in
                     guard bind(fd, address, length) == 0 else {
                         throw LocalSocketServerError.posix(
@@ -85,6 +93,9 @@ final class LocalSocketServer {
                         )
                     }
                 }
+                // From here the file at `socketPath` is ours: `bind` created it. Before it, the name
+                // belongs to whoever else put it there.
+                bound = true
 
                 guard chmod(socketPath, S_IRUSR | S_IWUSR) == 0 else {
                     throw LocalSocketServerError.posix(
@@ -112,7 +123,14 @@ final class LocalSocketServer {
                 localSocketLogger.info("Local CLI socket listening at \(self.socketPath, privacy: .public)")
             } catch {
                 close(fd)
-                unlink(socketPath)
+                // Only a step that failed *after* `bind` leaves a file this process created. A
+                // failure before it — `setsockopt`, or `bind` itself losing a race with another
+                // listener — must not remove the path: it belongs to someone else, and taking the
+                // name away leaves a running app listening where no client can reach it. The same
+                // reason `stopOnQueue` no longer unlinks.
+                if bound {
+                    unlink(socketPath)
+                }
                 throw error
             }
         } catch {
@@ -132,7 +150,19 @@ final class LocalSocketServer {
         }
 
         listenFD = -1
-        unlink(socketPath)
+        // The file is deliberately left alone. One path serves every build of the app on this
+        // machine — the installed copy, a `--tag dev` preview, an app-hosted test host — so a
+        // process that stops cannot tell whether the name still belongs to the listener it created
+        // or to a newer one that replaced it, and removing the name would take a *running* app's
+        // socket away from every client while it keeps listening on a descriptor nobody can reach.
+        // Owning the descriptor is not enough to decide this: a predecessor whose name was already
+        // replaced still owns its own descriptor, so an ownership test would delete its successor.
+        //
+        // Nothing needs the cleanup: `removeStaleSocketIfNeeded` at start refuses a path that is
+        // being served and removes one that is not, so a clean exit leaves a dead file that the next
+        // start clears before binding. Clients are not told the difference either — a failed
+        // `connect` reports "not accepting local CLI connections at <path>" for a missing file and
+        // for a silent one alike.
     }
 
     private func configureListeningSocket(_ fd: Int32) throws {
@@ -188,6 +218,10 @@ final class LocalSocketServer {
     }
 
     #if DEBUG
+    /// Runs immediately before `bind`, so a test can make another process take the path in the
+    /// window between the staleness check and the bind — the only way that race is reachable.
+    var beforeBindForTesting: (() throws -> Void)?
+
     func lastStartErrorForTesting() -> Error? {
         queue.sync { lastStartError }
     }
@@ -287,7 +321,8 @@ final class LocalSocketServer {
             response = LocalAPIHandler.response(
                 for: request,
                 snapshotProvider: snapshotProvider,
-                reviewImporter: reviewImporter
+                reviewImporter: reviewImporter,
+                savedViewsProvider: savedViewsProvider
             )
             semaphore.signal()
         }

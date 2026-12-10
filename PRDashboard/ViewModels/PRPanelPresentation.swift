@@ -266,20 +266,31 @@ struct PRPanelProjection {
 
 /// Reuses materialized rows until a source revision or the rolling merged window changes.
 struct PRPanelProjectionCache {
-    private var cached: (revision: UInt64, materializedAt: Date, projection: PRPanelProjection)?
+    /// Which reader asked. Two surfaces read the same view model with different inputs, so the
+    /// revision alone does not identify a projection — and a shared slot would hand the second
+    /// reader the first one's result at the same revision.
+    enum Mode: Hashable {
+        case legacy
+        case savedViews
+    }
+
+    /// One slot per mode: the two readers may both be asked in the same revision, and a single
+    /// slot would make them take turns rebuilding the whole projection.
+    private var cached: [Mode: (revision: UInt64, materializedAt: Date, projection: PRPanelProjection)] = [:]
     private(set) var publicationGeneration: UInt64 = 0
 
     mutating func projection(
         revision: UInt64,
+        mode: Mode = .legacy,
         now: Date,
         make: (Date) -> PRPanelProjection
     ) -> PRPanelProjection {
-        if let cached, cached.revision == revision, now >= cached.materializedAt,
-           cached.projection.nextMergedExpiry.map({ now <= $0 }) ?? true {
-            return cached.projection
+        if let hit = cached[mode], hit.revision == revision, now >= hit.materializedAt,
+           hit.projection.nextMergedExpiry.map({ now <= $0 }) ?? true {
+            return hit.projection
         }
         let projection = make(now)
-        cached = (revision, now, projection)
+        cached[mode] = (revision, now, projection)
         publicationGeneration &+= 1
         return projection
     }

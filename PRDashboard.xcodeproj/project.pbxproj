@@ -8,8 +8,15 @@
 
 /* Begin PBXBuildFile section */
 		AA110001 /* PRPanelPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA220001; };
+		AB1207F2 /* SavedViewsFilterRailModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB22F989; };
+		AC13BD32 /* SavedViewsFilterRail.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC23C089; };
+		AD14CE43 /* PanelSlotGlass.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD24DF90; };
+		AE14CF54 /* SavedViewsPanelInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE24D065; };
+		AF35E176 /* SavedViewsPanelInputTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF45F287; };
+		B034E198 /* PRPanelProjectionCacheTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B044F2A1; };
 		AA11000B /* ActivityNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA22000B; };
 		AA110002 /* PRPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA220002; };
+		A10000E1 /* PRPanelSavedViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000E1 /* PRPanelSavedViews.swift */; };
 		AA110003 /* PanelInteractionCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA220003; };
 		AA110008 /* PanelStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA220008; };
 		AA110009 /* PanelSearchField.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA220009; };
@@ -63,6 +70,35 @@
 		A1000097 /* PRActivityMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000097 /* PRActivityMonitor.swift */; };
 		A1000098 /* SlackNotificationClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000098 /* SlackNotificationClient.swift */; };
 		A10000A1 /* RaftExternalAgentIntegration.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000A1 /* RaftExternalAgentIntegration.swift */; };
+		A10000D1 /* BlockerEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000D1 /* BlockerEngine.swift */; };
+		C10000D4 /* PRSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000D3 /* PRSnapshot.swift */; };
+		C10000D5 /* ViewBlockerRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000D4 /* ViewBlockerRules.swift */; };
+		C10000D6 /* SavedViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000D5 /* SavedViews.swift */; };
+		C10000D7 /* SavedViewsDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000D6 /* SavedViewsDecoder.swift */; };
+		C10000D8 /* SavedViewDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000D7 /* SavedViewDraft.swift */; };
+		C10000D9 /* SavedViewsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000D8 /* SavedViewsStore.swift */; };
+		C1000101 /* BadgeCounter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000101 /* BadgeCounter.swift */; };
+		C1000102 /* SavedViewDigestScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000102 /* SavedViewDigestScheduler.swift */; };
+		C1000105 /* SavedViewAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000105 /* SavedViewAPI.swift */; };
+		C100010A /* SavedViewFilters.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200010A /* SavedViewFilters.swift */; };
+		C1000106 /* SavedViewCLI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000106 /* SavedViewCLI.swift */; };
+		C1000107 /* SavedViewMCP.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000107 /* SavedViewMCP.swift */; };
+		C1000108 /* SavedViewsService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000108 /* SavedViewsService.swift */; };
+		C1000109 /* SavedViewsBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000109 /* SavedViewsBridge.swift */; };
+		B1000106 /* SavedViewMCPTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000106 /* SavedViewMCPTests.swift */; };
+		B1000108 /* SavedViewsIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000108 /* SavedViewsIntegrationTests.swift */; };
+		B1000109 /* SavedViewsCallFixturesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000109 /* SavedViewsCallFixturesTests.swift */; };
+		B100010B /* SavedViewsEndToEndTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B200010B /* SavedViewsEndToEndTests.swift */; };
+		B1000105 /* SavedViewCLITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000105 /* SavedViewCLITests.swift */; };
+		B1000104 /* SavedViewAPITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000104 /* SavedViewAPITests.swift */; };
+		C1000103 /* SavedViewSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000103 /* SavedViewSummary.swift */; };
+		C1000104 /* SavedViewSummaryRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000104 /* SavedViewSummaryRenderer.swift */; };
+		B1000103 /* SavedViewSummaryRendererTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000103 /* SavedViewSummaryRendererTests.swift */; };
+		B1000101 /* BadgeCounterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000101 /* BadgeCounterTests.swift */; };
+		B1000102 /* SavedViewDigestSchedulerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000102 /* SavedViewDigestSchedulerTests.swift */; };
+		C10000DA /* TeamViewsPackage.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000D9 /* TeamViewsPackage.swift */; };
+		B10000D4 /* SavedViewsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000D4 /* SavedViewsTests.swift */; };
+		B10000D5 /* TeamViewsPackageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000D5 /* TeamViewsPackageTests.swift */; };
 		A1000099 /* PRActivityView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000099 /* PRActivityView.swift */; };
 		A100009A /* CommentShortcutSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200009A /* CommentShortcutSettingsView.swift */; };
 		A100009B /* GitHubAPIClient+CommentContext.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200009B /* GitHubAPIClient+CommentContext.swift */; };
@@ -72,8 +108,22 @@
 		B1000008 /* JiraSetupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000008 /* JiraSetupTests.swift */; };
 		B1000009 /* PRActivityModelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000009 /* PRActivityModelsTests.swift */; };
 		B100000A /* PRActivityMonitorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B200000A /* PRActivityMonitorTests.swift */; };
+		B10000D2 /* BlockerEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000D2 /* BlockerEngineTests.swift */; };
+		B10000D3 /* ViewBlockerRulesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000D3 /* ViewBlockerRulesTests.swift */; };
 		B100000C /* SlackNotificationClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B200000C /* SlackNotificationClientTests.swift */; };
 		B100000B /* MonitorAcquisitionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B200000B /* MonitorAcquisitionTests.swift */; };
+		M1000001 /* MilestoneSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = M2000001 /* MilestoneSummary.swift */; };
+		M1000002 /* MilestoneSummaryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = M2000002 /* MilestoneSummaryTests.swift */; };
+		S1000001 /* SavedViewsSnapshotCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = S2000001 /* SavedViewsSnapshotCache.swift */; };
+		S1000003 /* SavedViewSnapshotMapping.swift in Sources */ = {isa = PBXBuildFile; fileRef = S2000003 /* SavedViewSnapshotMapping.swift */; };
+		A1000100 /* SavedViewsRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000100 /* SavedViewsRuntime.swift */; };
+		A1000120 /* SavedViewMilestones.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000120 /* SavedViewMilestones.swift */; };
+		A1000140 /* SavedViewDetailJoin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000140 /* SavedViewDetailJoin.swift */; };
+		A1000150 /* SavedViewDetailJoinTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000150 /* SavedViewDetailJoinTests.swift */; };
+		A1000130 /* SavedViewMilestonesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000130 /* SavedViewMilestonesTests.swift */; };
+		A1000110 /* SavedViewsRuntimeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000110 /* SavedViewsRuntimeTests.swift */; };
+		S1000004 /* SavedViewSnapshotMappingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = S2000004 /* SavedViewSnapshotMappingTests.swift */; };
+		S1000002 /* SavedViewsSnapshotCacheTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = S2000002 /* SavedViewsSnapshotCacheTests.swift */; };
 		B100000D /* CommentShortcutPreparerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B200000D /* CommentShortcutPreparerTests.swift */; };
 		B1000001 /* AppUpdate.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000001 /* AppUpdate.swift */; };
 		B1000002 /* UpdateManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000002 /* UpdateManager.swift */; };
@@ -95,6 +145,14 @@
 		D1000005 /* GHPRCLICore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000006 /* GHPRCLICore.swift */; };
 		D1000006 /* ExtensionContracts.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2000001 /* ExtensionContracts.swift */; };
 		D1000007 /* SkillPackage.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2000003 /* SkillPackage.swift */; };
+		D1000008 /* SavedViewAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000105 /* SavedViewAPI.swift */; };
+		D100000E /* PRReviewWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = K2000002 /* PRReviewWorkspace.swift */; };
+		D100000F /* GitHubSubjectResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = K2000001 /* GitHubSubjectResolver.swift */; };
+		D1000009 /* SavedViewCLI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000106 /* SavedViewCLI.swift */; };
+		D100000A /* SavedViewSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000103 /* SavedViewSummary.swift */; };
+		D100000B /* PRSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000D3 /* PRSnapshot.swift */; };
+		D100000C /* PullRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000C /* PullRequest.swift */; };
+		D100000D /* SavedViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000D5 /* SavedViews.swift */; };
 		E1000001 /* ExtensionContracts.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2000001 /* ExtensionContracts.swift */; };
 		E1000002 /* ExtensionPlatformStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2000002 /* ExtensionPlatformStore.swift */; };
 		E1000003 /* SkillPackage.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2000003 /* SkillPackage.swift */; };
@@ -110,6 +168,8 @@
 		E1100001 /* BrowserBridgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2100001 /* BrowserBridgeTests.swift */; };
 		F1000001 /* BrowserIntegrationUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000001 /* BrowserIntegrationUITests.swift */; };
 		AA110007 /* MacOSUIUXTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA220007; };
+		AA1100F1 /* PRPanelSavedViewsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2200F1 /* PRPanelSavedViewsUITests.swift */; };
+		AA1100F3 /* UIUXPanelLaunch.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2200F3 /* UIUXPanelLaunch.swift */; };
 		F1000002 /* XCTest.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B2000006 /* XCTest.framework */; };
 		G1000001 /* ghpr.user.js in Resources */ = {isa = PBXBuildFile; fileRef = G2000001 /* ghpr.user.js */; };
 		G1000002 /* app.js in Resources */ = {isa = PBXBuildFile; fileRef = G2000002 /* app.js */; };
@@ -119,6 +179,31 @@
 		H1000004 /* mcp-ghpr-bundle in Resources */ = {isa = PBXBuildFile; fileRef = H2000004 /* mcp-ghpr-bundle */; };
 		I1000001 /* GitHubSurfaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = I2000001 /* GitHubSurfaceTests.swift */; };
 		J1000001 /* surface-renderers.js in Resources */ = {isa = PBXBuildFile; fileRef = J2000001 /* surface-renderers.js */; };
+		F1200001 /* SavedViewUIState.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100001 /* SavedViewUIState.swift */; };
+		F1200002 /* SavedViewCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100002 /* SavedViewCatalog.swift */; };
+		F1200003 /* SavedViewQuickFilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100003 /* SavedViewQuickFilter.swift */; };
+		F1200004 /* SavedViewPinOrder.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100004 /* SavedViewPinOrder.swift */; };
+		F1200005 /* SavedViewRowsAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100005 /* SavedViewRowsAdapter.swift */; };
+		F1200006 /* SavedViewUIStateController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100006 /* SavedViewUIStateController.swift */; };
+		F1200007 /* SavedViewUIStateStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100007 /* SavedViewUIStateStore.swift */; };
+		F1200008 /* SavedViewUIStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100008 /* SavedViewUIStateTests.swift */; };
+		F1200009 /* SavedViewQuickFilterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100009 /* SavedViewQuickFilterTests.swift */; };
+		F120000A /* SavedViewPinOrderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F110000A /* SavedViewPinOrderTests.swift */; };
+		AB35F489 /* SavedViewsFilterRailModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB4B7DB2; };
+		F120000B /* SavedViewRowsAdapterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F110000B /* SavedViewRowsAdapterTests.swift */; };
+		F120000C /* SavedViewUIStateStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F110000C /* SavedViewUIStateStoreTests.swift */; };
+		F120000D /* SavedViewsUICoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F110000D /* SavedViewsUICoordinator.swift */; };
+		F120000E /* SavedViewsUICoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F110000E /* SavedViewsUICoordinatorTests.swift */; };
+		F120000F /* SavedViewWorkspaceModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F110000F /* SavedViewWorkspaceModel.swift */; };
+		F1200010 /* SavedViewWorkspaceModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100010 /* SavedViewWorkspaceModelTests.swift */; };
+		F1200011 /* SavedViewWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100011 /* SavedViewWorkspaceView.swift */; };
+		F1200012 /* SavedViewsAppContext.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100012 /* SavedViewsAppContext.swift */; };
+		F1200013 /* SavedViewsAppContextTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100013 /* SavedViewsAppContextTests.swift */; };
+		F1200014 /* SavedViewsFixtureModeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100014 /* SavedViewsFixtureModeTests.swift */; };
+		F1200015 /* SavedViewsWorkspaceWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100015 /* SavedViewsWorkspaceWindow.swift */; };
+		AA1100F2 /* SavedViewsWorkspaceUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2200F2 /* SavedViewsWorkspaceUITests.swift */; };
+		F1200016 /* SavedViewRowSnapshotLookup.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100016 /* SavedViewRowSnapshotLookup.swift */; };
+		F1200017 /* SavedViewRowSnapshotLookupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100017 /* SavedViewRowSnapshotLookupTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -140,8 +225,15 @@
 
 /* Begin PBXFileReference section */
 		AA220001 /* PRPanelPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRPanelPresentation.swift; sourceTree = "<group>"; };
+		AB22F989 /* SavedViewsFilterRailModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsFilterRailModel.swift; sourceTree = "<group>"; };
+		AC23C089 /* SavedViewsFilterRail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsFilterRail.swift; sourceTree = "<group>"; };
+		AD24DF90 /* PanelSlotGlass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelSlotGlass.swift; sourceTree = "<group>"; };
+		AE24D065 /* SavedViewsPanelInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsPanelInput.swift; sourceTree = "<group>"; };
+		AF45F287 /* SavedViewsPanelInputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsPanelInputTests.swift; sourceTree = "<group>"; };
+		B044F2A1 /* PRPanelProjectionCacheTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRPanelProjectionCacheTests.swift; sourceTree = "<group>"; };
 		AA22000B /* ActivityNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityNavigation.swift; sourceTree = "<group>"; };
 		AA220002 /* PRPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRPanelView.swift; sourceTree = "<group>"; };
+		A20000E1 /* PRPanelSavedViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRPanelSavedViews.swift; sourceTree = "<group>"; };
 		AA220003 /* PanelInteractionCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelInteractionCoordinator.swift; sourceTree = "<group>"; };
 		AA220008 /* PanelStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelStyle.swift; sourceTree = "<group>"; };
 		AA220009 /* PanelSearchField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelSearchField.swift; sourceTree = "<group>"; };
@@ -192,6 +284,33 @@
 		A2000097 /* PRActivityMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PRActivityMonitor.swift"; sourceTree = "<group>"; };
 		A2000098 /* SlackNotificationClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SlackNotificationClient.swift"; sourceTree = "<group>"; };
 		A20000A1 /* RaftExternalAgentIntegration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftExternalAgentIntegration.swift; sourceTree = "<group>"; };
+		A20000D1 /* BlockerEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlockerEngine.swift; sourceTree = "<group>"; };
+		A20000D3 /* PRSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRSnapshot.swift; sourceTree = "<group>"; };
+		A20000D4 /* ViewBlockerRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewBlockerRules.swift; sourceTree = "<group>"; };
+		A20000D5 /* SavedViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViews.swift; sourceTree = "<group>"; };
+		A20000D6 /* SavedViewsDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsDecoder.swift; sourceTree = "<group>"; };
+		A20000D7 /* SavedViewDraft.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewDraft.swift; sourceTree = "<group>"; };
+		A20000D8 /* SavedViewsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsStore.swift; sourceTree = "<group>"; };
+		A2000101 /* BadgeCounter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BadgeCounter.swift; sourceTree = "<group>"; };
+		A2000102 /* SavedViewDigestScheduler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewDigestScheduler.swift; sourceTree = "<group>"; };
+		A2000105 /* SavedViewAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewAPI.swift; sourceTree = "<group>"; };
+		A200010A /* SavedViewFilters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewFilters.swift; sourceTree = "<group>"; };
+		A2000106 /* SavedViewCLI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewCLI.swift; sourceTree = "<group>"; };
+		A2000107 /* SavedViewMCP.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewMCP.swift; sourceTree = "<group>"; };
+		A2000108 /* SavedViewsService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsService.swift; sourceTree = "<group>"; };
+		A2000109 /* SavedViewsBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsBridge.swift; sourceTree = "<group>"; };
+		B2000106 /* SavedViewMCPTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewMCPTests.swift; sourceTree = "<group>"; };
+		B2000108 /* SavedViewsIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsIntegrationTests.swift; sourceTree = "<group>"; };
+		B2000109 /* SavedViewsCallFixturesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsCallFixturesTests.swift; sourceTree = "<group>"; };
+		B200010B /* SavedViewsEndToEndTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsEndToEndTests.swift; sourceTree = "<group>"; };
+		B2000105 /* SavedViewCLITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewCLITests.swift; sourceTree = "<group>"; };
+		B2000104 /* SavedViewAPITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewAPITests.swift; sourceTree = "<group>"; };
+		A2000103 /* SavedViewSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewSummary.swift; sourceTree = "<group>"; };
+		A2000104 /* SavedViewSummaryRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewSummaryRenderer.swift; sourceTree = "<group>"; };
+		B2000103 /* SavedViewSummaryRendererTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewSummaryRendererTests.swift; sourceTree = "<group>"; };
+		B2000101 /* BadgeCounterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BadgeCounterTests.swift; sourceTree = "<group>"; };
+		B2000102 /* SavedViewDigestSchedulerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewDigestSchedulerTests.swift; sourceTree = "<group>"; };
+		A20000D9 /* TeamViewsPackage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamViewsPackage.swift; sourceTree = "<group>"; };
 		A2000099 /* PRActivityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PRActivityView.swift"; sourceTree = "<group>"; };
 		A200009A /* CommentShortcutSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CommentShortcutSettingsView.swift"; sourceTree = "<group>"; };
 		A200009B /* GitHubAPIClient+CommentContext.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GitHubAPIClient+CommentContext.swift"; sourceTree = "<group>"; };
@@ -201,8 +320,24 @@
 		B2000008 /* JiraSetupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JiraSetupTests.swift; sourceTree = "<group>"; };
 		B2000009 /* PRActivityModelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRActivityModelsTests.swift; sourceTree = "<group>"; };
 		B200000A /* PRActivityMonitorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRActivityMonitorTests.swift; sourceTree = "<group>"; };
+		B20000D2 /* BlockerEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlockerEngineTests.swift; sourceTree = "<group>"; };
+		B20000D3 /* ViewBlockerRulesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewBlockerRulesTests.swift; sourceTree = "<group>"; };
+		B20000D4 /* SavedViewsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsTests.swift; sourceTree = "<group>"; };
+		B20000D5 /* TeamViewsPackageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamViewsPackageTests.swift; sourceTree = "<group>"; };
 		B200000C /* SlackNotificationClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SlackNotificationClientTests.swift; sourceTree = "<group>"; };
 		B200000B /* MonitorAcquisitionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonitorAcquisitionTests.swift; sourceTree = "<group>"; };
+		M2000001 /* MilestoneSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MilestoneSummary.swift; sourceTree = "<group>"; };
+		M2000002 /* MilestoneSummaryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MilestoneSummaryTests.swift; sourceTree = "<group>"; };
+		S2000001 /* SavedViewsSnapshotCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsSnapshotCache.swift; sourceTree = "<group>"; };
+		S2000003 /* SavedViewSnapshotMapping.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewSnapshotMapping.swift; sourceTree = "<group>"; };
+		A2000100 /* SavedViewsRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsRuntime.swift; sourceTree = "<group>"; };
+		A2000120 /* SavedViewMilestones.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewMilestones.swift; sourceTree = "<group>"; };
+		A2000140 /* SavedViewDetailJoin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewDetailJoin.swift; sourceTree = "<group>"; };
+		A2000150 /* SavedViewDetailJoinTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewDetailJoinTests.swift; sourceTree = "<group>"; };
+		A2000130 /* SavedViewMilestonesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewMilestonesTests.swift; sourceTree = "<group>"; };
+		A2000110 /* SavedViewsRuntimeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsRuntimeTests.swift; sourceTree = "<group>"; };
+		S2000004 /* SavedViewSnapshotMappingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewSnapshotMappingTests.swift; sourceTree = "<group>"; };
+		S2000002 /* SavedViewsSnapshotCacheTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsSnapshotCacheTests.swift; sourceTree = "<group>"; };
 		B200000D /* CommentShortcutPreparerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommentShortcutPreparerTests.swift; sourceTree = "<group>"; };
 		A2000060 /* OnboardingManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingManager.swift; sourceTree = "<group>"; };
 		A2000061 /* OnboardingBubble.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingBubble.swift; sourceTree = "<group>"; };
@@ -240,6 +375,8 @@
 		E2100001 /* BrowserBridgeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserBridgeTests.swift; sourceTree = "<group>"; };
 		F2000001 /* BrowserIntegrationUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserIntegrationUITests.swift; sourceTree = "<group>"; };
 		AA220007 /* MacOSUIUXTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacOSUIUXTests.swift; sourceTree = "<group>"; };
+		AA2200F1 /* PRPanelSavedViewsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRPanelSavedViewsUITests.swift; sourceTree = "<group>"; };
+		AA2200F3 /* UIUXPanelLaunch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UIUXPanelLaunch.swift; sourceTree = "<group>"; };
 		F3000001 /* PRDashboardUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PRDashboardUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		G2000001 /* ghpr.user.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = ghpr.user.js; sourceTree = "<group>"; };
 		G2000002 /* app.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = app.js; sourceTree = "<group>"; };
@@ -249,6 +386,31 @@
 		H2000004 /* mcp-ghpr-bundle */ = {isa = PBXFileReference; explicitFileType = folder; path = "mcp-ghpr-bundle"; sourceTree = "<group>"; };
 		I2000001 /* GitHubSurfaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubSurfaceTests.swift; sourceTree = "<group>"; };
 		J2000001 /* surface-renderers.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = surface-renderers.js; sourceTree = "<group>"; };
+		F1100001 /* SavedViewUIState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewUIState.swift; sourceTree = "<group>"; };
+		F1100002 /* SavedViewCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewCatalog.swift; sourceTree = "<group>"; };
+		F1100003 /* SavedViewQuickFilter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewQuickFilter.swift; sourceTree = "<group>"; };
+		F1100004 /* SavedViewPinOrder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewPinOrder.swift; sourceTree = "<group>"; };
+		F1100005 /* SavedViewRowsAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewRowsAdapter.swift; sourceTree = "<group>"; };
+		F1100006 /* SavedViewUIStateController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewUIStateController.swift; sourceTree = "<group>"; };
+		F1100007 /* SavedViewUIStateStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewUIStateStore.swift; sourceTree = "<group>"; };
+		F1100008 /* SavedViewUIStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewUIStateTests.swift; sourceTree = "<group>"; };
+		F1100009 /* SavedViewQuickFilterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewQuickFilterTests.swift; sourceTree = "<group>"; };
+		F110000A /* SavedViewPinOrderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewPinOrderTests.swift; sourceTree = "<group>"; };
+		AB4B7DB2 /* SavedViewsFilterRailModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsFilterRailModelTests.swift; sourceTree = "<group>"; };
+		F110000B /* SavedViewRowsAdapterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewRowsAdapterTests.swift; sourceTree = "<group>"; };
+		F110000C /* SavedViewUIStateStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewUIStateStoreTests.swift; sourceTree = "<group>"; };
+		F110000D /* SavedViewsUICoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsUICoordinator.swift; sourceTree = "<group>"; };
+		F110000E /* SavedViewsUICoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsUICoordinatorTests.swift; sourceTree = "<group>"; };
+		F110000F /* SavedViewWorkspaceModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewWorkspaceModel.swift; sourceTree = "<group>"; };
+		F1100010 /* SavedViewWorkspaceModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewWorkspaceModelTests.swift; sourceTree = "<group>"; };
+		F1100011 /* SavedViewWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewWorkspaceView.swift; sourceTree = "<group>"; };
+		F1100012 /* SavedViewsAppContext.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsAppContext.swift; sourceTree = "<group>"; };
+		F1100013 /* SavedViewsAppContextTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsAppContextTests.swift; sourceTree = "<group>"; };
+		F1100014 /* SavedViewsFixtureModeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsFixtureModeTests.swift; sourceTree = "<group>"; };
+		F1100015 /* SavedViewsWorkspaceWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SavedViewsWorkspaceWindow.swift; path = ../Views/SavedViewsWorkspaceWindow.swift; sourceTree = "<group>"; };
+		AA2200F2 /* SavedViewsWorkspaceUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsWorkspaceUITests.swift; sourceTree = "<group>"; };
+		F1100016 /* SavedViewRowSnapshotLookup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboard/Logic/SavedViewRowSnapshotLookup.swift; sourceTree = SOURCE_ROOT; };
+		F1100017 /* SavedViewRowSnapshotLookupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/SavedViewRowSnapshotLookupTests.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -356,6 +518,17 @@
 				A20000A1 /* RaftExternalAgentIntegration.swift */,
 				A200009B /* GitHubAPIClient+CommentContext.swift */,
 				A200009C /* CommentShortcutPreparer.swift */,
+				A20000D1 /* BlockerEngine.swift */,
+				A2000101 /* BadgeCounter.swift */,
+				A2000102 /* SavedViewDigestScheduler.swift */,
+				A2000104 /* SavedViewSummaryRenderer.swift */,
+				A20000D9 /* TeamViewsPackage.swift */,
+				M2000001 /* MilestoneSummary.swift */,
+				S2000001 /* SavedViewsSnapshotCache.swift */,
+				S2000003 /* SavedViewSnapshotMapping.swift */,
+				A2000100 /* SavedViewsRuntime.swift */,
+				A2000120 /* SavedViewMilestones.swift */,
+				A2000140 /* SavedViewDetailJoin.swift */,
 			);
 			path = Logic;
 			sourceTree = "<group>";
@@ -371,6 +544,16 @@
 				A200000E /* Configuration.swift */,
 				A200000F /* PRList.swift */,
 				B2000001 /* AppUpdate.swift */,
+				A20000D3 /* PRSnapshot.swift */,
+				A2000103 /* SavedViewSummary.swift */,
+				F1100001 /* SavedViewUIState.swift */,
+				F1100002 /* SavedViewCatalog.swift */,
+				F1100003 /* SavedViewQuickFilter.swift */,
+				F1100004 /* SavedViewPinOrder.swift */,
+				A20000D4 /* ViewBlockerRules.swift */,
+				A20000D5 /* SavedViews.swift */,
+				A20000D6 /* SavedViewsDecoder.swift */,
+				A20000D7 /* SavedViewDraft.swift */,
 			);
 			path = Models;
 			sourceTree = "<group>";
@@ -378,10 +561,12 @@
 		A5000005 /* Storage */ = {
 			isa = PBXGroup;
 			children = (
+				F1100007 /* SavedViewUIStateStore.swift */,
 				A2000011 /* Keychain.swift */,
 				A2000040 /* PRCache.swift */,
 				A2000041 /* AvatarCache.swift */,
 				A2000094 /* PRActivityStore.swift */,
+				A20000D8 /* SavedViewsStore.swift */,
 			);
 			path = Storage;
 			sourceTree = "<group>";
@@ -389,8 +574,16 @@
 		A5000006 /* ViewModels */ = {
 			isa = PBXGroup;
 			children = (
+				F1100005 /* SavedViewRowsAdapter.swift */,
+				F1100015 /* SavedViewsWorkspaceWindow.swift */,
+				F1100012 /* SavedViewsAppContext.swift */,
+				F110000F /* SavedViewWorkspaceModel.swift */,
+				F110000D /* SavedViewsUICoordinator.swift */,
+				F1100006 /* SavedViewUIStateController.swift */,
 				A2000007 /* PRListViewModel.swift */,
 				AA220001 /* PRPanelPresentation.swift */,
+				AB22F989 /* SavedViewsFilterRailModel.swift */,
+				AE24D065 /* SavedViewsPanelInput.swift */,
 				AA22000B /* ActivityNavigation.swift */,
 			);
 			path = ViewModels;
@@ -401,6 +594,7 @@
 			children = (
 				A2000003 /* MainView.swift */,
 				A2000004 /* PRRowView.swift */,
+				F1100011 /* SavedViewWorkspaceView.swift */,
 				A2000005 /* SettingsView.swift */,
 				B2000003 /* UpdateView.swift */,
 				A2000042 /* CachedAvatarView.swift */,
@@ -418,6 +612,9 @@
 			isa = PBXGroup;
 			children = (
 				AA220002 /* PRPanelView.swift */,
+				A20000E1 /* PRPanelSavedViews.swift */,
+				AC23C089 /* SavedViewsFilterRail.swift */,
+				AD24DF90 /* PanelSlotGlass.swift */,
 				AA220003 /* PanelInteractionCoordinator.swift */,
 				AA220008 /* PanelStyle.swift */,
 				AA220009 /* PanelSearchField.swift */,
@@ -463,6 +660,18 @@
 		B5000012 /* PRDashboardTests */ = {
 			isa = PBXGroup;
 			children = (
+				F1100008 /* SavedViewUIStateTests.swift */,
+				F1100009 /* SavedViewQuickFilterTests.swift */,
+				F110000A /* SavedViewPinOrderTests.swift */,
+				AB4B7DB2 /* SavedViewsFilterRailModelTests.swift */,
+				F1100014 /* SavedViewsFixtureModeTests.swift */,
+				F1100017 /* SavedViewRowSnapshotLookupTests.swift */,
+				F1100016 /* SavedViewRowSnapshotLookup.swift */,
+				F1100013 /* SavedViewsAppContextTests.swift */,
+				F1100010 /* SavedViewWorkspaceModelTests.swift */,
+				F110000E /* SavedViewsUICoordinatorTests.swift */,
+				F110000B /* SavedViewRowsAdapterTests.swift */,
+				F110000C /* SavedViewUIStateStoreTests.swift */,
 				AA220006 /* PRPanelPresentationTests.swift */,
 				AA22000A /* PanelInteractionCoordinatorTests.swift */,
 				B2000005 /* UpdateLogicTests.swift */,
@@ -475,6 +684,27 @@
 				B200000C /* SlackNotificationClientTests.swift */,
 				B200000B /* MonitorAcquisitionTests.swift */,
 				B200000D /* CommentShortcutPreparerTests.swift */,
+				B20000D2 /* BlockerEngineTests.swift */,
+				B20000D3 /* ViewBlockerRulesTests.swift */,
+				B20000D4 /* SavedViewsTests.swift */,
+				B2000101 /* BadgeCounterTests.swift */,
+				AF45F287 /* SavedViewsPanelInputTests.swift */,
+				B044F2A1 /* PRPanelProjectionCacheTests.swift */,
+				B2000102 /* SavedViewDigestSchedulerTests.swift */,
+				B2000103 /* SavedViewSummaryRendererTests.swift */,
+				B2000104 /* SavedViewAPITests.swift */,
+				B2000105 /* SavedViewCLITests.swift */,
+				B2000106 /* SavedViewMCPTests.swift */,
+				B2000108 /* SavedViewsIntegrationTests.swift */,
+				B2000109 /* SavedViewsCallFixturesTests.swift */,
+				B200010B /* SavedViewsEndToEndTests.swift */,
+				B20000D5 /* TeamViewsPackageTests.swift */,
+				M2000002 /* MilestoneSummaryTests.swift */,
+				S2000002 /* SavedViewsSnapshotCacheTests.swift */,
+				S2000004 /* SavedViewSnapshotMappingTests.swift */,
+				A2000110 /* SavedViewsRuntimeTests.swift */,
+				A2000130 /* SavedViewMilestonesTests.swift */,
+				A2000150 /* SavedViewDetailJoinTests.swift */,
 			);
 			path = PRDashboardTests;
 			sourceTree = "<group>";
@@ -491,6 +721,12 @@
 			isa = PBXGroup;
 			children = (
 				C2000001 /* LocalAPIModels.swift */,
+				A2000105 /* SavedViewAPI.swift */,
+				A200010A /* SavedViewFilters.swift */,
+				A2000106 /* SavedViewCLI.swift */,
+				A2000107 /* SavedViewMCP.swift */,
+				A2000108 /* SavedViewsService.swift */,
+				A2000109 /* SavedViewsBridge.swift */,
 				C2000002 /* UnixSocketAddress.swift */,
 				C2000003 /* LocalSnapshotFactory.swift */,
 				C2000004 /* LocalSocketServer.swift */,
@@ -531,6 +767,9 @@
 			children = (
 				F2000001 /* BrowserIntegrationUITests.swift */,
 				AA220007 /* MacOSUIUXTests.swift */,
+				AA2200F3 /* UIUXPanelLaunch.swift */,
+				AA2200F2 /* SavedViewsWorkspaceUITests.swift */,
+				AA2200F1 /* PRPanelSavedViewsUITests.swift */,
 			);
 			path = PRDashboardUITests;
 			sourceTree = "<group>";
@@ -727,9 +966,26 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F1200016 /* SavedViewRowSnapshotLookup.swift in Sources */,
 				AA110001 /* PRPanelPresentation.swift in Sources */,
+				AB1207F2 /* SavedViewsFilterRailModel.swift in Sources */,
+				AC13BD32 /* SavedViewsFilterRail.swift in Sources */,
+				AD14CE43 /* PanelSlotGlass.swift in Sources */,
+				AE14CF54 /* SavedViewsPanelInput.swift in Sources */,
+				F1200001 /* SavedViewUIState.swift in Sources */,
+				F1200002 /* SavedViewCatalog.swift in Sources */,
+				F1200003 /* SavedViewQuickFilter.swift in Sources */,
+				F1200004 /* SavedViewPinOrder.swift in Sources */,
+				F1200005 /* SavedViewRowsAdapter.swift in Sources */,
+				F1200015 /* SavedViewsWorkspaceWindow.swift in Sources */,
+				F1200012 /* SavedViewsAppContext.swift in Sources */,
+				F120000F /* SavedViewWorkspaceModel.swift in Sources */,
+				F120000D /* SavedViewsUICoordinator.swift in Sources */,
+				F1200006 /* SavedViewUIStateController.swift in Sources */,
+				F1200007 /* SavedViewUIStateStore.swift in Sources */,
 				AA11000B /* ActivityNavigation.swift in Sources */,
 				AA110002 /* PRPanelView.swift in Sources */,
+				A10000E1 /* PRPanelSavedViews.swift in Sources */,
 				AA110003 /* PanelInteractionCoordinator.swift in Sources */,
 				AA110008 /* PanelStyle.swift in Sources */,
 				AA110009 /* PanelSearchField.swift in Sources */,
@@ -750,15 +1006,40 @@
 				A1000094 /* PRActivityStore.swift in Sources */,
 				A1000095 /* MonitorAcquisition.swift in Sources */,
 				A1000096 /* GitHubAPIClient+Monitor.swift in Sources */,
+				M1000001 /* MilestoneSummary.swift in Sources */,
+				S1000001 /* SavedViewsSnapshotCache.swift in Sources */,
+				S1000003 /* SavedViewSnapshotMapping.swift in Sources */,
+				A1000100 /* SavedViewsRuntime.swift in Sources */,
+				A1000120 /* SavedViewMilestones.swift in Sources */,
+				A1000140 /* SavedViewDetailJoin.swift in Sources */,
 				A1000097 /* PRActivityMonitor.swift in Sources */,
 				A1000098 /* SlackNotificationClient.swift in Sources */,
 				A10000A1 /* RaftExternalAgentIntegration.swift in Sources */,
+				A10000D1 /* BlockerEngine.swift in Sources */,
+				C10000D4 /* PRSnapshot.swift in Sources */,
+				C10000D5 /* ViewBlockerRules.swift in Sources */,
+				C10000D6 /* SavedViews.swift in Sources */,
+				C10000D7 /* SavedViewsDecoder.swift in Sources */,
+				C10000D8 /* SavedViewDraft.swift in Sources */,
+				C10000D9 /* SavedViewsStore.swift in Sources */,
+				C1000101 /* BadgeCounter.swift in Sources */,
+				C1000102 /* SavedViewDigestScheduler.swift in Sources */,
+				C1000103 /* SavedViewSummary.swift in Sources */,
+				C1000104 /* SavedViewSummaryRenderer.swift in Sources */,
+				C1000105 /* SavedViewAPI.swift in Sources */,
+				C100010A /* SavedViewFilters.swift in Sources */,
+				C1000106 /* SavedViewCLI.swift in Sources */,
+				C1000107 /* SavedViewMCP.swift in Sources */,
+				C1000108 /* SavedViewsService.swift in Sources */,
+				C1000109 /* SavedViewsBridge.swift in Sources */,
+				C10000DA /* TeamViewsPackage.swift in Sources */,
 				A100009B /* GitHubAPIClient+CommentContext.swift in Sources */,
 				A100009C /* CommentShortcutPreparer.swift in Sources */,
 				A1000099 /* PRActivityView.swift in Sources */,
 				A100009A /* CommentShortcutSettingsView.swift in Sources */,
 				A1000003 /* MainView.swift in Sources */,
 				A1000004 /* PRRowView.swift in Sources */,
+				F1200011 /* SavedViewWorkspaceView.swift in Sources */,
 				A1000005 /* SettingsView.swift in Sources */,
 				A1000006 /* Badge.swift in Sources */,
 				A1000030 /* PATInputView.swift in Sources */,
@@ -814,7 +1095,18 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F1200017 /* SavedViewRowSnapshotLookupTests.swift in Sources */,
 				AA110006 /* PRPanelPresentationTests.swift in Sources */,
+				F1200008 /* SavedViewUIStateTests.swift in Sources */,
+				F1200009 /* SavedViewQuickFilterTests.swift in Sources */,
+				F120000A /* SavedViewPinOrderTests.swift in Sources */,
+				AB35F489 /* SavedViewsFilterRailModelTests.swift in Sources */,
+				F1200014 /* SavedViewsFixtureModeTests.swift in Sources */,
+				F1200013 /* SavedViewsAppContextTests.swift in Sources */,
+				F1200010 /* SavedViewWorkspaceModelTests.swift in Sources */,
+				F120000E /* SavedViewsUICoordinatorTests.swift in Sources */,
+				F120000B /* SavedViewRowsAdapterTests.swift in Sources */,
+				F120000C /* SavedViewUIStateStoreTests.swift in Sources */,
 				AA11000A /* PanelInteractionCoordinatorTests.swift in Sources */,
 				B1000005 /* UpdateLogicTests.swift in Sources */,
 				C1000007 /* LocalAPITests.swift in Sources */,
@@ -823,12 +1115,34 @@
 				I1000001 /* GitHubSurfaceTests.swift in Sources */,
 				B1000009 /* PRActivityModelsTests.swift in Sources */,
 				B100000A /* PRActivityMonitorTests.swift in Sources */,
+				B10000D2 /* BlockerEngineTests.swift in Sources */,
+				B10000D3 /* ViewBlockerRulesTests.swift in Sources */,
+				B10000D4 /* SavedViewsTests.swift in Sources */,
+				B1000101 /* BadgeCounterTests.swift in Sources */,
+				AF35E176 /* SavedViewsPanelInputTests.swift in Sources */,
+				B034E198 /* PRPanelProjectionCacheTests.swift in Sources */,
+				B1000102 /* SavedViewDigestSchedulerTests.swift in Sources */,
+				B1000103 /* SavedViewSummaryRendererTests.swift in Sources */,
+				B1000104 /* SavedViewAPITests.swift in Sources */,
+				B1000105 /* SavedViewCLITests.swift in Sources */,
+				B1000106 /* SavedViewMCPTests.swift in Sources */,
+				B1000108 /* SavedViewsIntegrationTests.swift in Sources */,
+				B1000109 /* SavedViewsCallFixturesTests.swift in Sources */,
+				B100010B /* SavedViewsEndToEndTests.swift in Sources */,
+				B10000D5 /* TeamViewsPackageTests.swift in Sources */,
 				B100000C /* SlackNotificationClientTests.swift in Sources */,
 				B100000B /* MonitorAcquisitionTests.swift in Sources */,
 				B100000D /* CommentShortcutPreparerTests.swift in Sources */,
+				M1000002 /* MilestoneSummaryTests.swift in Sources */,
+				S1000002 /* SavedViewsSnapshotCacheTests.swift in Sources */,
+				S1000004 /* SavedViewSnapshotMappingTests.swift in Sources */,
+				A1000110 /* SavedViewsRuntimeTests.swift in Sources */,
+				A1000130 /* SavedViewMilestonesTests.swift in Sources */,
+				A1000150 /* SavedViewDetailJoinTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+				D1100101 /* CommentShortcut.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000093 /* CommentShortcut.swift */; };
 		D7000001 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -839,6 +1153,11 @@
 				D1000005 /* GHPRCLICore.swift in Sources */,
 				D1000006 /* ExtensionContracts.swift in Sources */,
 				D1000007 /* SkillPackage.swift in Sources */,
+				D1000008 /* SavedViewAPI.swift in Sources */,
+				D100000E /* PRReviewWorkspace.swift in Sources */,
+				D100000F /* GitHubSubjectResolver.swift in Sources */,
+				D1100101 /* CommentShortcut.swift in Sources */,
+				D1000009 /* SavedViewCLI.swift in Sources */,
 				D1000001 /* main.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -849,6 +1168,9 @@
 			files = (
 				F1000001 /* BrowserIntegrationUITests.swift in Sources */,
 				AA110007 /* MacOSUIUXTests.swift in Sources */,
+				AA1100F3 /* UIUXPanelLaunch.swift in Sources */,
+				AA1100F2 /* SavedViewsWorkspaceUITests.swift in Sources */,
+				AA1100F1 /* PRPanelSavedViewsUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

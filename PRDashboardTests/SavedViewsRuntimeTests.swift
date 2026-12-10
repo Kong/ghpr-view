@@ -1,0 +1,579 @@
+import XCTest
+@testable import PRDashboard
+
+/// The production path: a monitor pass goes in, a view's answer comes out.
+///
+/// These tests exist because a mapping that is only reachable from tests is not wired. Every case
+/// here starts at `record(outcome:prs:at:)` — the same entry point `AppDelegate` installs on the
+/// monitor — and reads the stage through the engine, not through a hand-built `PRSnapshot`.
+@MainActor
+final class SavedViewsRuntimeTests: XCTestCase {
+    private let identifier = "Kong/kong#42"
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func capture(nodeID: String = "PR_42", checks: [MonitorCheckRun]) -> MonitorCICapture {
+        MonitorCICapture(
+            prNodeID: nodeID, headOID: "sha1", rollupState: "SUCCESS",
+            checks: checks, evaluationChecks: checks,
+            incompleteReason: nil, requirednessUnavailable: false
+        )
+    }
+
+    private func check(_ id: String, conclusion: String) -> MonitorCheckRun {
+        MonitorCheckRun(
+            id: id, origin: .actionsJob, name: id, workflowName: "CI", runID: "9", runAttempt: 1,
+            headOID: "sha1", status: "COMPLETED", conclusion: conclusion, url: nil,
+            startedAt: nil, completedAt: nil, isRequired: true, databaseID: 1
+        )
+    }
+
+    private func payload(for source: MonitorSourceKind, number: Int) -> MonitorSourcePayload {
+        var payload = source == .header ? headerPayload(number: number) : MonitorSourcePayload()
+        switch source {
+        case .reviews:
+            let approval = MonitorReview(
+                id: "R\(number)", author: "bob", authorNodeID: nil, state: "APPROVED", body: "",
+                url: nil, submittedAt: now, commitOID: "sha1"
+            )
+            payload.reviews = [approval]
+            payload.latestOpinionatedReviews = [approval]
+        case .reviewThreads:
+            payload.reviewThreads = []
+        case .reviewRequests:
+            payload.reviewRequests = MonitorReviewRequestSnapshot(requests: [], events: [])
+        case .conversationComments:
+            payload.conversationComments = []
+        default:
+            break
+        }
+        return payload
+    }
+
+    private func headerPayload(number: Int = 42) -> MonitorSourcePayload {
+        var payload = MonitorSourcePayload()
+        payload.header = MonitorHeaderSnapshot(
+            state: .open, isDraft: false, title: "A PR",
+            url: URL(string: "https://github.com/Kong/kong/pull/\(number)"),
+            headOID: "sha1", baseRefName: "main", headRefName: "feature",
+            updatedAt: now, isArchived: false, mergeable: "MERGEABLE",
+            mergeStateStatus: "CLEAN", reviewDecision: "APPROVED", headRefOID: "sha1"
+        )
+        return payload
+    }
+
+    private func fullObservation(number: Int = 42) -> MonitorPRObservation {
+        MonitorPRObservation(
+            prNodeID: "PR_\(number)",
+            reference: PullRequestReference(owner: "Kong", repo: "kong", number: number),
+            observations: MonitorSourceKind.allCases.map { source in
+                MonitorSourceObservation(
+                    source: source, isComplete: true, incompleteReason: nil,
+                    payload: payload(for: source, number: number), observedAt: now
+                )
+            },
+            capturedHeadOID: "sha1",
+            capturedAt: now
+        )
+    }
+
+    private func pr(number: Int = 42, headOID: String? = "sha1", isDraft: Bool = false) -> MonitoredPR {
+        MonitoredPR(
+            prNodeID: "PR_\(number)",
+            reference: PullRequestReference(owner: "Kong", repo: "kong", number: number),
+            origins: [.authored],
+            headOID: headOID,
+            discoveredAt: now,
+            lastObservedAt: now
+        )
+    }
+
+    private func row(number: Int = 42, isDraft: Bool = false) -> LocalPRSnapshot {
+        LocalPRSnapshot(
+            id: number, section: .authored, repository: "Kong/kong", number: number,
+            title: "A PR", author: "author", url: "https://github.com/Kong/kong/pull/\(number)",
+            state: "open", isDraft: isDraft, isPinned: false, hasBaseConflicts: false,
+            unresolvedCount: 0, ciStatus: nil, checkSuccessCount: 0, checkFailureCount: 0,
+            checkPendingCount: 0, ciIsRunning: false, approvalCount: 0, changesRequestedCount: nil,
+            myReviewStatus: nil, jiraTicket: nil, ciWorkflows: nil, updatedAt: now, mergedAt: nil
+        )
+    }
+
+    /// A snapshot with the given rows in the given sections, and nothing else.
+    private func localSnapshot(
+        authored: [LocalPRSnapshot] = [], mentioned: [LocalPRSnapshot] = [], username: String? = "viewer"
+    ) -> LocalSnapshot {
+        LocalSnapshot(
+            schemaVersion: LocalAPIProtocol.schemaVersion,
+            generatedAt: now,
+            app: LocalAppSnapshot(version: "1", build: "1", bundleIdentifier: "b"),
+            auth: LocalAuthSnapshot(isAuthenticated: username != nil, username: username, method: "oauth"),
+            refresh: LocalRefreshSnapshot(status: "idle", isLoading: false, lastUpdated: now, error: nil),
+            rateLimit: LocalRateLimitSnapshot(limit: 5000, remaining: 4000, resetAt: now, isLow: false),
+            summary: LocalSummarySnapshot(
+                authored: authored.count, reviewRequests: 0, mentioned: mentioned.count,
+                directMentions: 0, mergedLast24h: 0, totalUnresolved: 0, authoredUnresolved: 0,
+                readyToMerge: 0, changesRequested: 0, ciFailing: 0, ciRunning: 0, waitingForMyReview: 0
+            ),
+            pullRequests: LocalPRSectionsSnapshot(
+                authored: authored, reviewRequests: [], mentioned: mentioned,
+                directMentions: [], mergedLast24h: []
+            )
+        )
+    }
+
+    private func view(id: String, rules: ViewBlockerRules) -> SavedViewDefinition {
+        SavedViewDefinition(id: id, name: id, kind: .builtin, blockerRules: rules)
+    }
+
+    private func outcome(withObservation: Bool) -> MonitorSnapshotOutcome {
+        MonitorSnapshotOutcome(
+            observations: withObservation ? [fullObservation()] : [],
+            captures: [capture(checks: [check("unit", conclusion: "SUCCESS")])],
+            deferralReason: nil
+        )
+    }
+
+    private func runtime(withPass: Bool) async -> SavedViewsRuntime {
+        let subject = SavedViewsRuntime(coordinator: SavedViewsSnapshotCoordinator())
+        guard withPass else { return subject }
+        await subject.record(outcome: outcome(withObservation: true), prs: [pr()], at: now)
+        return subject
+    }
+
+    func testBeforeAnyPassNothingIsClaimedReady() async {
+        let subject = await runtime(withPass: false)
+        let evaluations = subject.evaluations(
+            headers: [row()], viewer: ViewerContext(login: "viewer"), now: now,
+            calendar: Calendar(identifier: .gregorian)
+        )
+
+        let evaluation = evaluations[identifier]
+        XCTAssertNotNil(evaluation, "a row the app shows is answered, even if only with 'unknown'")
+        XCTAssertNotEqual(evaluation?.stageRaw, PRStage.ready.rawValue,
+                          "no pass has read this PR, so it cannot be ready")
+        let gaps = subject.snapshots(headers: [row()]).snapshots[identifier]?.incompleteSources ?? []
+        XCTAssertTrue(gaps.contains(.reviews), "and the reason is stated, not hidden")
+    }
+
+    /// The whole chain, through the entry point the app installs on the monitor.
+    func testAPassWithFullEvidenceReachesTheReadyStage() async {
+        let subject = await runtime(withPass: true)
+        let evaluations = subject.evaluations(
+            headers: [row()], viewer: ViewerContext(login: "viewer"), now: now,
+            calendar: Calendar(identifier: .gregorian)
+        )
+
+        XCTAssertEqual(evaluations[identifier]?.stageRaw, PRStage.ready.rawValue,
+                       "blockers: \(evaluations[identifier]?.blockers.map(\.kind) ?? [])")
+        XCTAssertEqual(evaluations[identifier]?.actorRaw, NextActor.none.rawValue)
+        XCTAssertEqual(evaluations[identifier]?.blockers, [])
+    }
+
+    /// A capture the caller asked about a different head is not this pass's answer: the PR must
+    /// fall back to "unknown", not carry the other head's CI.
+    func testACaptureForAnotherHeadDoesNotBecomeThisPassAnswer() async {
+        let subject = SavedViewsRuntime()
+        await subject.record(outcome: outcome(withObservation: true), prs: [pr(headOID: "sha2")], at: now)
+
+        let evaluations = subject.evaluations(
+            headers: [row()], viewer: ViewerContext(login: "viewer"), now: now,
+            calendar: Calendar(identifier: .gregorian)
+        )
+
+        XCTAssertNotEqual(evaluations[identifier]?.stageRaw, PRStage.ready.rawValue)
+        let snapshot = subject.snapshots(headers: [row()]).snapshots[identifier]
+        XCTAssertTrue(snapshot?.incompleteSources.contains(.ci) ?? false,
+                      "CI for another head is not CI for this one")
+    }
+
+    /// Without a known viewer, "whose move" is a guess, so no evaluation is produced at all.
+    func testWithoutAViewerNothingIsEvaluated() async {
+        let subject = await runtime(withPass: true)
+        XCTAssertEqual(subject.evaluations(headers: [row()], viewer: nil).count, 0)
+    }
+
+    /// The bridge half, on the app's own row: the engine's answer is what a view shows, and a PR
+    /// with no evaluation still says `unknown` rather than borrowing a neighbour's.
+    func testTheBridgeShowsTheEngineStageForItsOwnRowAndUnknownForOthers() async {
+        let subject = await runtime(withPass: true)
+        let rows = [row(), row(number: 43)]
+        let evaluations = subject.evaluations(
+            headers: rows, viewer: ViewerContext(login: "viewer"), now: now,
+            calendar: Calendar(identifier: .gregorian)
+        )
+        let snapshot = LocalSnapshot(
+            schemaVersion: LocalAPIProtocol.schemaVersion,
+            generatedAt: now,
+            app: LocalAppSnapshot(version: "1", build: "1", bundleIdentifier: "b"),
+            auth: LocalAuthSnapshot(isAuthenticated: true, username: "viewer", method: "oauth"),
+            refresh: LocalRefreshSnapshot(status: "idle", isLoading: false, lastUpdated: now, error: nil),
+            rateLimit: LocalRateLimitSnapshot(limit: 5000, remaining: 4000, resetAt: now, isLow: false),
+            summary: LocalSummarySnapshot(
+                authored: 2, reviewRequests: 0, mentioned: 0, directMentions: 0,
+                mergedLast24h: 0, totalUnresolved: 0, authoredUnresolved: 0, readyToMerge: 0,
+                changesRequested: 0, ciFailing: 0, ciRunning: 0, waitingForMyReview: 0
+            ),
+            pullRequests: LocalPRSectionsSnapshot(
+                authored: rows, reviewRequests: [], mentioned: [], directMentions: [], mergedLast24h: []
+            )
+        )
+
+        // The same rows the app builds, through the same helper the provider uses.
+        let headers = AppDelegate.displayRows(in: snapshot)
+        XCTAssertEqual(headers.count, 2, "one row per PR across sections")
+
+        let evaluation = SavedViewsBridge.evaluation(
+            views: BuiltinViews.definitions,
+            snapshot: snapshot,
+            incompleteSources: [],
+            evaluations: evaluations
+        ).views.first { $0.id == BuiltinViews.authoredID }
+
+        let prs = evaluation?.prs ?? []
+        XCTAssertEqual(prs.count, 2)
+        XCTAssertEqual(prs.first(where: { $0.number == 42 })?.stageRaw, PRStage.ready.rawValue,
+                       "the PR this pass evaluated shows the engine's stage")
+        XCTAssertNotEqual(prs.first(where: { $0.number == 43 })?.stageRaw, PRStage.ready.rawValue,
+                          "and a PR this pass never read must not inherit its neighbour's verdict")
+        XCTAssertEqual(prs.first(where: { $0.number == 43 })?.blockers.filter(\.isBlocking), [],
+                       "nor a blocking item it did not earn")
+    }
+
+    /// The same PR, two views, two rule sets: the stages differ because the rules differ. Anything
+    /// else would mean one view's configuration is quietly deciding another view's answer.
+    func testTheSamePRTakesEachViewsOwnRules() async {
+        let subject = SavedViewsRuntime()
+        var draftRow = row(number: 42)
+        draftRow = LocalPRSnapshot(
+            id: draftRow.id, section: .authored, repository: draftRow.repository, number: draftRow.number,
+            title: draftRow.title, author: draftRow.author, url: draftRow.url, state: draftRow.state,
+            isDraft: true, isPinned: false, hasBaseConflicts: false, unresolvedCount: 0,
+            ciStatus: nil, checkSuccessCount: 0, checkFailureCount: 0, checkPendingCount: 0,
+            ciIsRunning: false, approvalCount: 0, changesRequestedCount: nil, myReviewStatus: nil,
+            jiraTicket: nil, ciWorkflows: nil, updatedAt: now, mergedAt: nil
+        )
+        // The same PR in both views: authored and mentioned.
+        let snapshot = localSnapshot(authored: [draftRow], mentioned: [draftRow])
+        let strict = view(id: BuiltinViews.authoredID, rules: ViewBlockerRules(treatDraftAsBlocked: true))
+        let lenient = view(id: BuiltinViews.mentionsID, rules: ViewBlockerRules(treatDraftAsBlocked: false))
+
+        let evaluation = subject.evaluation(
+            views: [strict, lenient], snapshot: snapshot,
+            viewer: ViewerContext(login: "viewer"), now: now, calendar: Calendar(identifier: .gregorian)
+        )
+
+        let strictStage = evaluation.views.first { $0.id == BuiltinViews.authoredID }?.prs.first?.stageRaw
+        let lenientStage = evaluation.views.first { $0.id == BuiltinViews.mentionsID }?.prs.first?.stageRaw
+        XCTAssertEqual(strictStage, PRStage.blocked.rawValue, "this view treats a draft as blocked")
+        XCTAssertEqual(lenientStage, PRStage.draft.rawValue, "this one leaves it as a draft")
+        XCTAssertNotEqual(strictStage, lenientStage)
+    }
+
+    /// And a gap in one view does not follow that PR into another view. The data has to make the
+    /// two views differ, otherwise a global union would pass this test too: one pass, #42 complete
+    /// and trusted, #43 with its reviews read missing.
+    func testAGapInOneViewDoesNotPolluteAnotherView() async {
+        let subject = SavedViewsRuntime()
+        // A draft, so the stage is unambiguous without inventing approvals.
+        let draftRow = row(number: 42, isDraft: true)
+        let plainRow = row(number: 43)
+        let snapshot = localSnapshot(authored: [draftRow], mentioned: [plainRow])
+
+        let outcome = MonitorSnapshotOutcome(
+            observations: [
+                fullObservation(number: 42),
+                // #43: everything but the reviews read.
+                MonitorPRObservation(
+                    prNodeID: "PR_43",
+                    reference: PullRequestReference(owner: "Kong", repo: "kong", number: 43),
+                    observations: MonitorSourceKind.allCases.compactMap { source in
+                        guard source != .reviews else { return nil }
+                        return MonitorSourceObservation(
+                            source: source, isComplete: true, incompleteReason: nil,
+                            payload: payload(for: source, number: 43), observedAt: now
+                        )
+                    },
+                    capturedHeadOID: "sha1", capturedAt: now
+                ),
+            ],
+            captures: [
+                capture(nodeID: "PR_42", checks: [check("unit", conclusion: "SUCCESS")]),
+                capture(nodeID: "PR_43", checks: [check("unit", conclusion: "SUCCESS")]),
+            ],
+            deferralReason: nil
+        )
+        await subject.record(
+            outcome: outcome,
+            prs: [pr(number: 42, isDraft: true), pr(number: 43)],
+            at: now
+        )
+
+        let authored = view(id: BuiltinViews.authoredID, rules: ViewBlockerRules(treatDraftAsBlocked: false))
+        let mentioned = view(id: BuiltinViews.mentionsID, rules: ViewBlockerRules(treatDraftAsBlocked: false))
+        let evaluation = subject.evaluation(
+            views: [authored, mentioned], snapshot: snapshot,
+            viewer: ViewerContext(login: "viewer"), now: now, calendar: Calendar(identifier: .gregorian)
+        )
+
+        let authoredView = try! XCTUnwrap(evaluation.views.first { $0.id == BuiltinViews.authoredID })
+        let mentionedView = try! XCTUnwrap(evaluation.views.first { $0.id == BuiltinViews.mentionsID })
+
+        XCTAssertEqual(authoredView.prs.map(\.number), [42])
+        XCTAssertEqual(mentionedView.prs.map(\.number), [43])
+        XCTAssertTrue(authoredView.incompleteSources.isEmpty,
+                      "#42 was read in full this pass: \(authoredView.incompleteSources)")
+        XCTAssertEqual(mentionedView.incompleteSources, [SourceKind.reviews.rawValue],
+                       "#43's own gap is the only one it reports")
+
+        // And the digest drawn from the same evaluation tells the same story: no gap note for one
+        // view, a gap note naming reviews for the other.
+        var options = SavedViewSummaryOptions(template: .standup)
+        options.includeMerged = false
+        let authoredDigest = SavedViewSummaryRenderer.render(
+            summaryInput(authoredView, generatedAt: evaluation.generatedAt), options: options
+        )
+        let mentionedDigest = SavedViewSummaryRenderer.render(
+            summaryInput(mentionedView, generatedAt: evaluation.generatedAt), options: options
+        )
+        XCTAssertFalse(authoredDigest.contains(SourceKind.reviews.rawValue),
+                       "the digest for #42's view must not repeat another view's gap")
+        XCTAssertTrue(mentionedDigest.contains(SourceKind.reviews.rawValue),
+                      "and #43's digest names its own")
+    }
+
+    /// With no viewer, nothing is evaluated **and** every source stays unknown: an empty result
+    /// must not be read as "all five sources were complete".
+    func testWithoutAViewerSourcesStayUnknownRatherThanComplete() async {
+        let subject = SavedViewsRuntime()
+        let snapshot = localSnapshot(authored: [row()])
+        let definition = view(id: BuiltinViews.authoredID, rules: ViewBlockerRules())
+
+        let evaluation = subject.evaluation(
+            views: [definition], snapshot: snapshot, viewer: nil, now: now,
+            calendar: Calendar(identifier: .gregorian)
+        )
+
+        let authoredView = evaluation.views.first
+        XCTAssertEqual(authoredView?.prs.first?.stageRaw, SavedViewsBridge.unknownStage)
+        XCTAssertEqual(
+            Set(authoredView?.incompleteSources ?? []).count, SourceKind.allCases.count,
+            "unknown evidence must not be reported as complete just because nothing was evaluated"
+        )
+    }
+
+    func testDerivedViewsExposeKnownMembersAndDistinguishAnUnreadRound() async throws {
+        let subject = SavedViewsRuntime()
+        let draft = row(number: 42, isDraft: true)
+        let snapshot = localSnapshot(authored: [draft, row(number: 43)], mentioned: [draft])
+        let drafts = view(id: BuiltinViews.draftsID, rules: ViewBlockerRules())
+        let failing = view(id: BuiltinViews.ciFailingID, rules: ViewBlockerRules())
+        let viewer = ViewerContext(login: "viewer")
+
+        let unread = subject.evaluation(views: [drafts], snapshot: snapshot, viewer: viewer,
+                                        now: now, openSetComplete: false)
+        XCTAssertFalse(try XCTUnwrap(unread.views.first).membershipKnown)
+
+        let collected = subject.evaluation(views: [drafts, failing], snapshot: snapshot, viewer: viewer,
+                                           now: now, openSetComplete: true)
+        XCTAssertEqual(collected.views[0].prs.map(\.number), [42])
+        XCTAssertTrue(collected.views[0].membershipKnown)
+        XCTAssertTrue(collected.views[1].membershipKnown)
+        XCTAssertEqual(collected.views[1].prs, [])
+        XCTAssertTrue(collected.views[1].incompleteSources.contains(SourceKind.ci.rawValue))
+    }
+
+    // MARK: - Builders used by the per-view tests
+
+    private func summaryInput(_ view: SavedViewEvaluation, generatedAt: Date) -> SavedViewSummaryInput {
+        SavedViewSummaryInput(
+            viewID: view.id,
+            viewName: view.name,
+            kind: SavedViewKind(rawValue: view.kind) ?? .search,
+            generatedAt: generatedAt,
+            progress: view.progress,
+            prs: view.prs.map { pr in
+                SavedViewSummaryPR(
+                    repository: pr.repository,
+                    number: pr.number,
+                    title: pr.title,
+                    authorLogin: pr.authorLogin,
+                    url: pr.url,
+                    stageRaw: pr.stageRaw,
+                    actorRaw: pr.actorRaw,
+                    blockers: pr.blockers.map {
+                        SavedViewSummaryBlocker(
+                            kind: $0.kind, isBlocking: $0.isBlocking, severity: $0.severity,
+                            count: $0.count, since: $0.since
+                        )
+                    },
+                    updatedAt: pr.updatedAt,
+                    mergedAt: pr.mergedAt
+                )
+            },
+            incompleteSources: Set(view.incompleteSources.compactMap(SourceKind.init(rawValue:)))
+        )
+    }
+
+    // MARK: - The one-PR detail page
+
+    private func ciObservation(number: Int, jobs: [MonitorCheckRun]) -> MonitorPRObservation {
+        var observation = fullObservation(number: number)
+        observation.observations = observation.observations.map { source in
+            guard source.source == .ci else { return source }
+            var payload = source.payload ?? MonitorSourcePayload()
+            payload.ci = MonitorCISnapshot(headOID: "sha1", checks: jobs, rollupState: nil)
+            return MonitorSourceObservation(
+                source: .ci, isComplete: true, incompleteReason: nil,
+                payload: payload, observedAt: now
+            )
+        }
+        return observation
+    }
+
+    /// The detail answer comes from the pass the list came from, and reads the pass's **evaluated**
+    /// captures: the REST jobs come from the `.ci` observation (that is where they are read), and
+    /// the rollup entries from the capture the pass accepted for this head.
+    func testDetailJoinsTheSamePassFromTheObservationsThatCarryTheData() async throws {
+        let subject = SavedViewsRuntime()
+        let entry = MonitorCheckRun(
+            id: "gql-1", origin: .checkRun, name: "unit", workflowName: nil, runID: nil,
+            runAttempt: nil, headOID: "sha1", status: "COMPLETED", conclusion: "FAILURE",
+            url: nil, startedAt: nil, completedAt: nil, isRequired: true, databaseID: 77
+        )
+        let job = MonitorCheckRun(
+            id: "job-9", origin: .actionsJob, name: "unit", workflowName: "CI", runID: "9",
+            runAttempt: 1, headOID: "sha1", status: "completed", conclusion: "failure",
+            url: URL(string: "https://github.com/Kong/kong/runs/1"), startedAt: nil,
+            completedAt: nil, databaseID: 77
+        )
+        var capture = self.capture(checks: [entry])
+        capture.evaluationChecks = [entry]
+        await subject.record(
+            outcome: MonitorSnapshotOutcome(
+                observations: [ciObservation(number: 42, jobs: [job])],
+                captures: [capture],
+                deferralReason: nil
+            ),
+            prs: [pr(number: 42)],
+            at: now
+        )
+
+        let detail = try XCTUnwrap(subject.detail(repository: "Kong/kong", number: 42))
+        XCTAssertEqual(detail.checks.items.map(\.name), ["unit"])
+        XCTAssertEqual(detail.checks.items.first?.url?.absoluteString, "https://github.com/Kong/kong/runs/1")
+        XCTAssertEqual(detail.checks.total, 1)
+        XCTAssertEqual(detail.threads.total, 0, "the source was read and held nothing")
+        XCTAssertEqual(detail.incompleteSources, [])
+    }
+
+    /// The wire asks by `owner/repo`. Matching the owner alone would answer for a same-numbered PR
+    /// in another repository of the same owner — the same number, a different PR.
+    func testDetailDoesNotAnswerForASameNumberedPRAfterTheLookupComparesOwnerOnly() async {
+        let subject = SavedViewsRuntime()
+        await subject.record(
+            outcome: MonitorSnapshotOutcome(
+                observations: [fullObservation(number: 42)],
+                captures: [capture(checks: [])],
+                deferralReason: nil
+            ),
+            prs: [pr(number: 42)],
+            at: now
+        )
+        XCTAssertNotNil(subject.detail(repository: "Kong/kong", number: 42))
+        XCTAssertNil(subject.detail(repository: "Kong/other", number: 42), "same owner, same number, other repo")
+        XCTAssertNil(subject.detail(repository: "Kong/kong", number: 43), "same repo, other number")
+    }
+
+    /// A capture the pass rejected for its head is not in `evaluated`, so its checks must not appear.
+    func testACaptureRejectedForItsHeadIsNotShown() async {
+        let subject = SavedViewsRuntime()
+        await subject.record(
+            outcome: MonitorSnapshotOutcome(
+                observations: [fullObservation(number: 42)],
+                captures: [capture(checks: [check("stale", conclusion: "FAILURE")])],
+                deferralReason: nil
+            ),
+            prs: [pr(number: 42, headOID: "moved-on")],
+            at: now
+        )
+        let detail = subject.detail(repository: "Kong/kong", number: 42)
+        XCTAssertNil(detail?.checks.total, "checks for another head are not this PR's")
+    }
+
+    /// A partial read shows what it confirmed, and does not turn the number shown into the total.
+    func testAPartialCheckReadKeepsItsItemsAndLeavesTheTotalUnknown() async {
+        let subject = SavedViewsRuntime()
+        var partial = capture(checks: [check("c1", conclusion: "FAILURE")])
+        partial.incompleteReason = MonitorIncompleteReason(kind: .rateLimited, statusCode: 403, detail: nil)
+        await subject.record(
+            outcome: MonitorSnapshotOutcome(
+                observations: [fullObservation(number: 42)],
+                captures: [partial],
+                deferralReason: nil
+            ),
+            prs: [pr(number: 42)],
+            at: now
+        )
+        let detail = subject.detail(repository: "Kong/kong", number: 42)
+        XCTAssertEqual(detail?.checks.items.map(\.name), ["c1"])
+        XCTAssertNil(detail?.checks.total, "a stopped read cannot say how many checks exist")
+        XCTAssertTrue(detail?.incompleteSources.contains(SavedViewAPISources.ci) == true)
+    }
+
+    /// A thread source the pass did not complete is unread, even when it carried the threads it saw.
+    func testAnIncompleteThreadReadIsUnreadableNotEmpty() async {
+        let subject = SavedViewsRuntime()
+        var observation = fullObservation(number: 42)
+        observation.observations = observation.observations.map { source in
+            guard source.source == .reviewThreads else { return source }
+            return MonitorSourceObservation(
+                source: .reviewThreads, isComplete: false,
+                incompleteReason: MonitorIncompleteReason(kind: .rateLimited, statusCode: 403, detail: nil),
+                payload: source.payload, observedAt: now
+            )
+        }
+        await subject.record(
+            outcome: MonitorSnapshotOutcome(
+                observations: [observation],
+                captures: [capture(checks: [])],
+                deferralReason: nil
+            ),
+            prs: [pr(number: 42)],
+            at: now
+        )
+        let detail = subject.detail(repository: "Kong/kong", number: 42)
+        XCTAssertNil(detail?.threads.total, "unread, not zero")
+        XCTAssertTrue(detail?.incompleteSources.contains(SavedViewAPISources.reviewThreads) == true)
+    }
+
+    /// A pass that never covered the PR answers nothing, which the service turns into "unavailable".
+    func testDetailForAPRThisPassNeverSawIsNil() async {
+        let subject = SavedViewsRuntime()
+        await subject.record(
+            outcome: MonitorSnapshotOutcome(
+                observations: [fullObservation(number: 42)],
+                captures: [capture(checks: [])],
+                deferralReason: nil
+            ),
+            prs: [pr(number: 42)],
+            at: now
+        )
+        XCTAssertNil(subject.detail(repository: "Kong/kong", number: 43))
+    }
+
+    /// With no snapshot, `generatedAt` is when this answer was built, and `lastSyncedAt` says
+    /// nothing was synced. Epoch here would claim the data is from 1970 while the same payload says
+    /// it was never synced — two answers to one question, and the reader believes the date.
+    func testWithNoSnapshotGeneratedAtIsNowAndLastSyncedIsNil() async {
+        let subject = SavedViewsRuntime()
+        let definition = view(id: BuiltinViews.authoredID, rules: ViewBlockerRules())
+
+        let evaluation = subject.evaluation(
+            views: [definition], snapshot: nil, viewer: ViewerContext(login: "viewer"),
+            now: now, calendar: Calendar(identifier: .gregorian)
+        )
+
+        XCTAssertEqual(evaluation.generatedAt, now)
+        XCTAssertNil(evaluation.views.first?.lastSyncedAt, "nothing was synced, and the field says so")
+    }
+}

@@ -184,30 +184,31 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         }
     }
 
-    func updateBadge(prList: PRList) {
+    /// Keep the context menu's mark-as-read state independent of the Saved Views count.
+    func updateListContext(_ prList: PRList) {
         latestPRList = prList
+    }
+
+    func updateSavedViewsBadge(count: Int?) {
+        let description = count.map { String(localized: "Saved Views count: \($0)") }
+            ?? String(localized: "Saved Views count unavailable")
+        updateBadge(count: count, accessibilityValue: description)
+    }
+
+    private func updateBadge(count: Int?, accessibilityValue: String) {
         guard let button = statusItem.button else { return }
-        let count = prList.menuNotificationCount
         button.setAccessibilityLabel(String(localized: "Pull Requests"))
-        button.setAccessibilityValue(
-            "\(prList.authoredUnreadUnresolvedCount) unread unresolved threads on your PRs, " +
-            "\(prList.unansweredDirectMentionCount) unanswered direct mentions"
-        )
-
-        if count > 0 {
-            if let image = NSImage(systemSymbolName: "arrow.triangle.pull", accessibilityDescription: nil) {
-                image.isTemplate = true
-                button.image = image
-            }
-
-            // Add badge count as title
-            button.title = " \(count > 99 ? "99+" : "\(count)")"
+        button.setAccessibilityValue(accessibilityValue)
+        if let image = NSImage(systemSymbolName: "arrow.triangle.pull", accessibilityDescription: nil) {
+            image.isTemplate = true
+            button.image = image
+        }
+        // A completed empty aggregation and an unavailable one both show just the icon.
+        // The accessibility value distinguishes them rather than stating a fabricated zero.
+        if let count, count > 0 {
+            button.title = " \(badgeCountText(count))"
         } else {
             button.title = ""
-            if let image = NSImage(systemSymbolName: "arrow.triangle.pull", accessibilityDescription: nil) {
-                image.isTemplate = true
-                button.image = image
-            }
         }
     }
 

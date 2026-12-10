@@ -111,7 +111,7 @@ private struct PRRowBadgeSurface: ViewModifier {
         }
     }
 }
-private extension View {
+extension View {
     func prRowBadgeSurface(_ color: Color) -> some View {
         modifier(PRRowBadgeSurface(color: color))
     }

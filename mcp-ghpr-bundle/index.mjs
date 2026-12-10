@@ -35646,6 +35646,228 @@ var McpZodTypeKind;
   McpZodTypeKind2["Completable"] = "McpCompletable";
 })(McpZodTypeKind || (McpZodTypeKind = {}));
 
+// node_modules/@modelcontextprotocol/sdk/dist/esm/shared/uriTemplate.js
+var MAX_TEMPLATE_LENGTH = 1e6;
+var MAX_VARIABLE_LENGTH = 1e6;
+var MAX_TEMPLATE_EXPRESSIONS = 1e4;
+var MAX_REGEX_LENGTH = 1e6;
+var UriTemplate = class _UriTemplate {
+  /**
+   * Returns true if the given string contains any URI template expressions.
+   * A template expression is a sequence of characters enclosed in curly braces,
+   * like {foo} or {?bar}.
+   */
+  static isTemplate(str) {
+    return /\{[^}\s]+\}/.test(str);
+  }
+  static validateLength(str, max, context) {
+    if (str.length > max) {
+      throw new Error(`${context} exceeds maximum length of ${max} characters (got ${str.length})`);
+    }
+  }
+  get variableNames() {
+    return this.parts.flatMap((part) => typeof part === "string" ? [] : part.names);
+  }
+  constructor(template) {
+    _UriTemplate.validateLength(template, MAX_TEMPLATE_LENGTH, "Template");
+    this.template = template;
+    this.parts = this.parse(template);
+  }
+  toString() {
+    return this.template;
+  }
+  parse(template) {
+    const parts = [];
+    let currentText = "";
+    let i = 0;
+    let expressionCount = 0;
+    while (i < template.length) {
+      if (template[i] === "{") {
+        if (currentText) {
+          parts.push(currentText);
+          currentText = "";
+        }
+        const end = template.indexOf("}", i);
+        if (end === -1)
+          throw new Error("Unclosed template expression");
+        expressionCount++;
+        if (expressionCount > MAX_TEMPLATE_EXPRESSIONS) {
+          throw new Error(`Template contains too many expressions (max ${MAX_TEMPLATE_EXPRESSIONS})`);
+        }
+        const expr = template.slice(i + 1, end);
+        const operator = this.getOperator(expr);
+        const exploded = expr.includes("*");
+        const names = this.getNames(expr);
+        const name = names[0];
+        for (const name2 of names) {
+          _UriTemplate.validateLength(name2, MAX_VARIABLE_LENGTH, "Variable name");
+        }
+        parts.push({ name, operator, names, exploded });
+        i = end + 1;
+      } else {
+        currentText += template[i];
+        i++;
+      }
+    }
+    if (currentText) {
+      parts.push(currentText);
+    }
+    return parts;
+  }
+  getOperator(expr) {
+    const operators = ["+", "#", ".", "/", "?", "&"];
+    return operators.find((op) => expr.startsWith(op)) || "";
+  }
+  getNames(expr) {
+    const operator = this.getOperator(expr);
+    return expr.slice(operator.length).split(",").map((name) => name.replace("*", "").trim()).filter((name) => name.length > 0);
+  }
+  encodeValue(value, operator) {
+    _UriTemplate.validateLength(value, MAX_VARIABLE_LENGTH, "Variable value");
+    if (operator === "+" || operator === "#") {
+      return encodeURI(value);
+    }
+    return encodeURIComponent(value);
+  }
+  expandPart(part, variables) {
+    if (part.operator === "?" || part.operator === "&") {
+      const pairs = part.names.map((name) => {
+        const value2 = variables[name];
+        if (value2 === void 0)
+          return "";
+        const encoded2 = Array.isArray(value2) ? value2.map((v) => this.encodeValue(v, part.operator)).join(",") : this.encodeValue(value2.toString(), part.operator);
+        return `${name}=${encoded2}`;
+      }).filter((pair) => pair.length > 0);
+      if (pairs.length === 0)
+        return "";
+      const separator = part.operator === "?" ? "?" : "&";
+      return separator + pairs.join("&");
+    }
+    if (part.names.length > 1) {
+      const values2 = part.names.map((name) => variables[name]).filter((v) => v !== void 0);
+      if (values2.length === 0)
+        return "";
+      return values2.map((v) => Array.isArray(v) ? v[0] : v).join(",");
+    }
+    const value = variables[part.name];
+    if (value === void 0)
+      return "";
+    const values = Array.isArray(value) ? value : [value];
+    const encoded = values.map((v) => this.encodeValue(v, part.operator));
+    switch (part.operator) {
+      case "":
+        return encoded.join(",");
+      case "+":
+        return encoded.join(",");
+      case "#":
+        return "#" + encoded.join(",");
+      case ".":
+        return "." + encoded.join(".");
+      case "/":
+        return "/" + encoded.join("/");
+      default:
+        return encoded.join(",");
+    }
+  }
+  expand(variables) {
+    let result = "";
+    let hasQueryParam = false;
+    for (const part of this.parts) {
+      if (typeof part === "string") {
+        result += part;
+        continue;
+      }
+      const expanded = this.expandPart(part, variables);
+      if (!expanded)
+        continue;
+      if ((part.operator === "?" || part.operator === "&") && hasQueryParam) {
+        result += expanded.replace("?", "&");
+      } else {
+        result += expanded;
+      }
+      if (part.operator === "?" || part.operator === "&") {
+        hasQueryParam = true;
+      }
+    }
+    return result;
+  }
+  escapeRegExp(str) {
+    return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  partToRegExp(part) {
+    const patterns = [];
+    for (const name2 of part.names) {
+      _UriTemplate.validateLength(name2, MAX_VARIABLE_LENGTH, "Variable name");
+    }
+    if (part.operator === "?" || part.operator === "&") {
+      for (let i = 0; i < part.names.length; i++) {
+        const name2 = part.names[i];
+        const prefix = i === 0 ? "\\" + part.operator : "&";
+        patterns.push({
+          pattern: prefix + this.escapeRegExp(name2) + "=([^&]+)",
+          name: name2
+        });
+      }
+      return patterns;
+    }
+    let pattern;
+    const name = part.name;
+    switch (part.operator) {
+      case "":
+        pattern = part.exploded ? "([^/,]+(?:,[^/,]+)*)" : "([^/,]+)";
+        break;
+      case "+":
+      case "#":
+        pattern = "(.+)";
+        break;
+      case ".":
+        pattern = "\\.([^/,]+)";
+        break;
+      case "/":
+        pattern = "/" + (part.exploded ? "([^/,]+(?:,[^/,]+)*)" : "([^/,]+)");
+        break;
+      default:
+        pattern = "([^/]+)";
+    }
+    patterns.push({ pattern, name });
+    return patterns;
+  }
+  match(uri) {
+    _UriTemplate.validateLength(uri, MAX_TEMPLATE_LENGTH, "URI");
+    let pattern = "^";
+    const names = [];
+    for (const part of this.parts) {
+      if (typeof part === "string") {
+        pattern += this.escapeRegExp(part);
+      } else {
+        const patterns = this.partToRegExp(part);
+        for (const { pattern: partPattern2, name } of patterns) {
+          pattern += partPattern2;
+          names.push({ name, exploded: part.exploded });
+        }
+      }
+    }
+    pattern += "$";
+    _UriTemplate.validateLength(pattern, MAX_REGEX_LENGTH, "Generated regex pattern");
+    const regex = new RegExp(pattern);
+    const match = uri.match(regex);
+    if (!match)
+      return null;
+    const result = {};
+    for (let i = 0; i < names.length; i++) {
+      const { name, exploded } = names[i];
+      const value = match[i + 1];
+      const cleanName = name.replace("*", "");
+      if (exploded && value.includes(",")) {
+        result[cleanName] = value.split(",");
+      } else {
+        result[cleanName] = value;
+      }
+    }
+    return result;
+  }
+};
+
 // node_modules/@modelcontextprotocol/sdk/dist/esm/shared/toolNameValidation.js
 var TOOL_NAME_REGEX = /^[A-Za-z0-9._-]{1,128}$/;
 function validateToolName(name) {
@@ -36484,6 +36706,30 @@ var McpServer = class {
     }
   }
 };
+var ResourceTemplate = class {
+  constructor(uriTemplate, _callbacks) {
+    this._callbacks = _callbacks;
+    this._uriTemplate = typeof uriTemplate === "string" ? new UriTemplate(uriTemplate) : uriTemplate;
+  }
+  /**
+   * Gets the URI template pattern.
+   */
+  get uriTemplate() {
+    return this._uriTemplate;
+  }
+  /**
+   * Gets the list callback, if one was provided.
+   */
+  get listCallback() {
+    return this._callbacks.list;
+  }
+  /**
+   * Gets the callback for completing a specific URI template variable, if one was provided.
+   */
+  completeCallback(variable) {
+    return this._callbacks.complete?.[variable];
+  }
+};
 var EMPTY_OBJECT_JSON_SCHEMA = {
   type: "object",
   properties: {}
@@ -36666,6 +36912,430 @@ var StdioServerTransport = class {
     });
   }
 };
+
+// src/saved-views.ts
+var DEFAULT_LIMIT = 20;
+var MAXIMUM_LIMIT = 50;
+var SavedViewsToolError = class extends Error {
+  constructor(message, code = "internal_error") {
+    super(message);
+    this.code = code;
+  }
+  code;
+};
+function missingMilestoneTarget(tool) {
+  return new SavedViewsToolError(`${tool} requires 'view_id', or 'repo' with 'milestone_title'.`, "invalid_request");
+}
+function unwrap(response) {
+  if (response.ok) return response;
+  const code = response.error?.code ?? "internal_error";
+  const message = response.error?.message ?? "PRDashboard refused the request.";
+  if (code === "unsupported_command") {
+    throw new SavedViewsToolError(
+      `${message} The running PRDashboard predates this command; update the app.`,
+      code
+    );
+  }
+  if (code === "data_unavailable") {
+    throw new SavedViewsToolError(
+      `${message} PRDashboard has not collected this data yet; open the app and let it refresh.`,
+      code
+    );
+  }
+  throw new SavedViewsToolError(message, code);
+}
+function clampLimit(value) {
+  if (value === void 0) return DEFAULT_LIMIT;
+  return Math.min(Math.max(Math.trunc(value), 1), MAXIMUM_LIMIT);
+}
+var limitSchema = (what) => external_exports.number().int().min(1).optional().describe(`${what} Defaults to ${DEFAULT_LIMIT}; anything above ${MAXIMUM_LIMIT} is cut to ${MAXIMUM_LIMIT}.`);
+function summaryText(view) {
+  const counts = view.totalCount === null ? "counts unknown" : `${view.totalCount} PRs, ${view.blockedCount === null ? "blocked unknown" : `${view.blockedCount} blocked`}`;
+  return `${view.id}  ${view.name}  ${view.kind}  ${counts}`;
+}
+function itemText(item) {
+  const link = item.url ? `${item.repository}#${item.number} ${item.url}` : `${item.repository}#${item.number}`;
+  const blockers = (item.blockers ?? []).filter((blocker) => blocker.isBlocking).map((blocker) => blocker.kind).join(", ");
+  const stage = item.stage ?? "unknown";
+  return `${link}  ${item.title}  [${stage}]${blockers ? `  ${blockers}` : ""}`;
+}
+function registerSavedViewsTools(server2, transport) {
+  server2.registerTool(
+    "list_views",
+    {
+      title: "List Saved Views",
+      description: "List the Saved Views configured in PRDashboard with their PR and blocked counts. A view whose membership could not be confirmed this round reports null counts, which means unknown \u2014 not zero.",
+      inputSchema: {
+        kind: external_exports.enum(["all", "builtin", "search", "milestone"]).optional().describe("Filter by view kind.")
+      },
+      annotations: { title: "List Saved Views", readOnlyHint: true, openWorldHint: false }
+    },
+    async (input2) => {
+      const response = unwrap(
+        await transport({
+          command: "views_list",
+          ...input2.kind ? { viewKind: input2.kind } : {}
+        })
+      );
+      const views = response.views?.views ?? [];
+      const structuredContent = {
+        views: views.map((view) => ({
+          id: view.id,
+          name: view.name,
+          kind: view.kind,
+          scope: view.scope,
+          is_pinned: view.isPinned,
+          is_hidden: view.isHidden,
+          // The app omits these keys rather than sending null, so `?? null` is what keeps the
+          // documented "unknown is null" true at runtime; without it a missing count arrives as an
+          // absent property, which a consumer reads as "this build has no such field".
+          total_count: view.totalCount ?? null,
+          blocked_count: view.blockedCount ?? null,
+          ready_count: view.readyCount ?? null,
+          last_synced_at: view.lastSyncedAt ?? null
+        }))
+      };
+      return {
+        content: [
+          {
+            type: "text",
+            text: views.length === 0 ? "No Saved Views." : views.map(summaryText).join("\n")
+          }
+        ],
+        structuredContent
+      };
+    }
+  );
+  server2.registerTool(
+    "query_view",
+    {
+      title: "Query a Saved View",
+      description: "List the PRs in one Saved View, evaluated with that view's own rules. Counts separate the whole view from the filtered result; `truncated` refers to the filtered result. Stages and turns are the raw values the app holds.",
+      inputSchema: {
+        view_id: external_exports.string().min(1).describe("Saved View id, as returned by list_views."),
+        limit: limitSchema("Maximum PRs to return."),
+        filters: external_exports.array(external_exports.string()).optional().describe("Blocker kinds to keep, e.g. ['ci_failed'].")
+      },
+      annotations: { title: "Query a Saved View", readOnlyHint: true, openWorldHint: false }
+    },
+    async (input2) => {
+      const response = unwrap(
+        await transport({
+          command: "view_query",
+          viewID: input2.view_id,
+          // Lists are always compact: `full` is only for a single named PR, and the app refuses
+          // a list that asks for it.
+          detailLevel: "compact",
+          limit: clampLimit(input2.limit),
+          ...input2.filters && input2.filters.length > 0 ? { filters: input2.filters } : {}
+        })
+      );
+      const result = response.viewQuery;
+      if (!result) throw new SavedViewsToolError("The answer did not include a view query.");
+      const structuredContent = {
+        view_id: result.view.id,
+        view_name: result.view.name,
+        generated_at: result.generatedAt,
+        view_total_count: result.viewTotalCount ?? null,
+        matched_count: result.matchedCount,
+        truncated: result.truncated,
+        incomplete_sources: result.incompleteSources,
+        items: result.items.map(toItemOutput)
+      };
+      const header = `${result.view.name}: ${result.items.length} of ${result.matchedCount} shown (view holds ${result.viewTotalCount})`;
+      return {
+        content: [
+          {
+            type: "text",
+            text: [header, ...result.items.map(itemText)].join("\n")
+          }
+        ],
+        structuredContent
+      };
+    }
+  );
+  server2.registerTool(
+    "get_milestone_status",
+    {
+      title: "Get milestone status",
+      description: 'Progress and risks for a milestone Saved View. Counts and risks cover every PR in the view; `limit` only decides how many blocking entries are listed. A count that was not collected is null, and no percentage is shown without both sides: `merged_count` and `open_count` are the two sides of that percentage, so either one missing means no progress claim, not zero progress. When `membership_known` is false or null the app has not determined this view\'s PRs: `risks`, `stage_counts` and `blocking_prs` carry no claim in that case and must not be read as "none". `counts_read_at` is when the counts were read; `counts_stale` true means that reading is past its display window, and null means the age is unknown, not fresh. `closed_unmerged_count` is work that was abandoned rather than shipped, and its being absent means that count was not collected, not that nothing was abandoned. `incomplete_sources` names the sources this answer could not read; an empty list is only meaningful together with a known membership, and must not be read as "this answer is complete".',
+      inputSchema: {
+        view_id: external_exports.string().min(1).optional().describe("Milestone Saved View id."),
+        repo: external_exports.string().min(1).optional().describe("OWNER/NAME for a milestone no view tracks."),
+        milestone_title: external_exports.string().min(1).optional().describe("Milestone title, used with repo."),
+        include_merged: external_exports.boolean().optional().describe("Include merged PRs in the blocking list."),
+        limit: limitSchema("Maximum blocking PRs to list.")
+      },
+      annotations: { title: "Get milestone status", readOnlyHint: true, openWorldHint: false }
+    },
+    async (input2) => {
+      if (!input2.view_id && !(input2.repo && input2.milestone_title)) {
+        throw missingMilestoneTarget("get_milestone_status");
+      }
+      const response = unwrap(
+        await transport({
+          command: "milestone_summary",
+          ...input2.view_id ? { viewID: input2.view_id } : {},
+          ...input2.repo ? { repository: input2.repo } : {},
+          ...input2.milestone_title ? { milestone: input2.milestone_title } : {},
+          includeMerged: input2.include_merged ?? false,
+          limit: clampLimit(input2.limit)
+        })
+      );
+      const milestone = response.milestone;
+      if (!milestone) throw new SavedViewsToolError("The answer did not include a milestone.");
+      const structuredContent = {
+        generated_at: milestone.generatedAt,
+        repository: milestone.repository ?? null,
+        title: milestone.title ?? null,
+        due_on: milestone.dueOn ?? null,
+        merged_count: milestone.mergedCount ?? null,
+        open_count: milestone.openCount ?? null,
+        closed_unmerged_count: milestone.closedUnmergedCount ?? null,
+        stage_counts: milestone.stageCounts,
+        risks: milestone.risks.map((risk) => ({ kind: risk.kind, severity: risk.severity, count: risk.count ?? null })),
+        blocking_prs: milestone.blockingPrs.map(toItemOutput),
+        incomplete_sources: milestone.incompleteSources,
+        // The reading time travels with the numbers, and unknown stays null rather than becoming a
+        // fresh-looking timestamp or a false "not stale".
+        counts_read_at: milestone.fetchedAt ?? null,
+        counts_stale: milestone.stale ?? null,
+        membership_known: milestone.membershipKnown ?? null
+      };
+      const name = [milestone.repository, milestone.title].filter(Boolean).join(" ") || "milestone unknown";
+      const progress = milestone.mergedCount !== null && milestone.mergedCount !== void 0 ? `${milestone.mergedCount} merged` : "merged count unknown";
+      const reading = milestone.stale === true && milestone.fetchedAt ? `  (counts read ${milestone.fetchedAt})` : "";
+      const membershipUnknown = milestone.membershipKnown !== true;
+      const nothingToShow = milestone.risks.length === 0 && milestone.blockingPrs.length === 0;
+      return {
+        content: [
+          {
+            type: "text",
+            text: [
+              `${name}  ${progress}${reading}`,
+              ...membershipUnknown ? ["Membership unknown: this answer does not claim a complete member list."] : [],
+              // The gap list is about the PR details, not the counts, and with no member list there
+              // is nothing for those details to be complete against — printing seven gaps under the
+              // unknown line would only repeat it.
+              ...!membershipUnknown && milestone.incompleteSources.length > 0 ? [`PR details incomplete: ${milestone.incompleteSources.join(", ")}`] : [],
+              // Only a known membership with empty lists may report that there are none.
+              ...!membershipUnknown && nothingToShow ? ["No risks or blocking pull requests."] : [],
+              ...milestone.risks.map((risk) => `- ${risk.kind}: ${risk.count ?? "?"}`),
+              ...milestone.blockingPrs.map(itemText)
+            ].join("\n")
+          }
+        ],
+        structuredContent
+      };
+    }
+  );
+  server2.registerTool(
+    "search_prs",
+    {
+      title: "Search pull requests",
+      description: "Search pull requests by a query string. `cache_only` reads the local cache; `live_github` asks GitHub and fails rather than answering with stale cache.",
+      inputSchema: {
+        query: external_exports.string().min(1).describe("Query string, e.g. 'is:open review-requested:@me'."),
+        scope: external_exports.enum(["cache_only", "live_github"]).optional().describe("Where to look (default cache_only)."),
+        limit: limitSchema("Maximum results.")
+      },
+      annotations: { title: "Search pull requests", readOnlyHint: true, openWorldHint: true }
+    },
+    async (input2) => {
+      const response = unwrap(
+        await transport({
+          command: "prs_search",
+          query: input2.query,
+          scope: input2.scope ?? "cache_only",
+          limit: clampLimit(input2.limit)
+        })
+      );
+      const search = response.search;
+      if (!search) throw new SavedViewsToolError("The answer did not include search results.");
+      const structuredContent = {
+        generated_at: search.generatedAt,
+        matched_count: search.matchedCount,
+        scope: search.scope,
+        cache_complete: search.cacheComplete,
+        cached_at: search.cachedAt ?? null,
+        items: search.items.map(toItemOutput)
+      };
+      const header = `${search.matchedCount} matched (${search.scope}${search.cacheComplete ? "" : ", cache incomplete"})`;
+      return {
+        content: [{ type: "text", text: [header, ...search.items.map(itemText)].join("\n") }],
+        structuredContent
+      };
+    }
+  );
+  server2.registerTool(
+    "get_pr_blockers",
+    {
+      title: "Get one pull request's blockers",
+      description: "Why one PR cannot merge, evaluated with the rules of the Saved View it belongs to. Checks and threads are capped at 20 and 10 with summaries cut at 200 characters. A list with a null total could not be read at all \u2014 that is not the same as empty.",
+      inputSchema: {
+        view_id: external_exports.string().min(1).describe("Saved View the PR belongs to."),
+        repository: external_exports.string().min(1).describe("OWNER/NAME."),
+        number: external_exports.number().int().positive().describe("PR number.")
+      },
+      annotations: { title: "Get one pull request's blockers", readOnlyHint: true, openWorldHint: false }
+    },
+    async (input2) => {
+      const response = unwrap(
+        await transport({
+          command: "view_query",
+          viewID: input2.view_id,
+          repository: input2.repository,
+          number: input2.number,
+          detailLevel: "full",
+          limit: 1
+        })
+      );
+      const item = response.viewQuery?.items.find(
+        (candidate) => candidate.repository === input2.repository && candidate.number === input2.number
+      );
+      if (!item) {
+        throw new SavedViewsToolError(
+          `${input2.repository}#${input2.number} is not in view ${input2.view_id}.`,
+          "not_found"
+        );
+      }
+      const detail = item.detail;
+      const structuredContent = {
+        ...toItemOutput(item),
+        checks: {
+          items: detail?.checks?.items ?? [],
+          total: detail?.checks?.total ?? null,
+          truncated: detail?.checks?.truncated ?? null
+        },
+        threads: {
+          items: detail?.threads?.items ?? [],
+          total: detail?.threads?.total ?? null,
+          truncated: detail?.threads?.truncated ?? null
+        },
+        incomplete_sources: detail?.incompleteSources ?? []
+      };
+      const lines = [
+        itemText(item),
+        `checks: ${detail?.checks?.total == null ? "unknown" : `${detail.checks.total}`}`,
+        `threads: ${detail?.threads?.total == null ? "unknown" : `${detail.threads.total}`}`
+      ];
+      for (const thread of detail?.threads?.items ?? []) {
+        const where = thread.path === "" ? "(file unknown)" : thread.path;
+        lines.push(`- ${where}: ${thread.summary}`);
+      }
+      return { content: [{ type: "text", text: lines.join("\n") }], structuredContent };
+    }
+  );
+  server2.registerTool(
+    "get_digest",
+    {
+      title: "Get a Saved View digest",
+      description: "A standup or release digest for one Saved View, rendered by the app from data that is filtered but not truncated. The markdown is printed exactly as the app produced it.",
+      inputSchema: {
+        view_id: external_exports.string().min(1).describe("Saved View id."),
+        template: external_exports.enum(["release", "standup"]).optional().describe("Digest template (default release)."),
+        include_merged: external_exports.boolean().optional().describe("Include the merged-in-the-last-24h section."),
+        limit: limitSchema("Maximum items per group.")
+      },
+      annotations: { title: "Get a Saved View digest", readOnlyHint: true, openWorldHint: false }
+    },
+    async (input2) => {
+      const response = unwrap(
+        await transport({
+          command: "view_digest",
+          viewID: input2.view_id,
+          template: input2.template ?? "release",
+          includeMerged: input2.include_merged ?? false,
+          limit: clampLimit(input2.limit)
+        })
+      );
+      const digest = response.digest;
+      if (!digest) throw new SavedViewsToolError("The answer did not include a digest.");
+      return {
+        content: [{ type: "text", text: digest.markdown }],
+        structuredContent: {
+          markdown: digest.markdown,
+          generated_at: digest.generatedAt,
+          template: digest.template
+        }
+      };
+    }
+  );
+}
+function registerSavedViewsResources(server2, transport) {
+  server2.registerResource(
+    "views",
+    "ghpr://views",
+    { title: "Saved Views", description: "Every Saved View with its counts, as JSON.", mimeType: "application/json" },
+    async (uri) => {
+      const response = unwrap(await transport({ command: "views_list" }));
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: "application/json",
+            text: JSON.stringify({ views: response.views?.views ?? [] }, null, 2)
+          }
+        ]
+      };
+    }
+  );
+  server2.registerResource(
+    "view",
+    new ResourceTemplate("ghpr://views/{id}", { list: void 0 }),
+    { title: "One Saved View", description: "The PRs in one Saved View, evaluated with its rules.", mimeType: "application/json" },
+    async (uri, variables) => {
+      const viewID = String(variables.id);
+      const response = unwrap(
+        await transport({
+          command: "view_query",
+          viewID,
+          detailLevel: "compact",
+          limit: DEFAULT_LIMIT
+        })
+      );
+      return {
+        contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(response.viewQuery ?? null, null, 2) }]
+      };
+    }
+  );
+  server2.registerResource(
+    "milestone-digest",
+    new ResourceTemplate("ghpr://milestones/{id}/digest", { list: void 0 }),
+    {
+      title: "Milestone digest",
+      description: "The release digest for one Saved View, rendered by the app.",
+      mimeType: "text/markdown"
+    },
+    async (uri, variables) => {
+      const viewID = String(variables.id);
+      const response = unwrap(
+        await transport({ command: "view_digest", viewID, template: "release", includeMerged: false, limit: DEFAULT_LIMIT })
+      );
+      const digest = response.digest;
+      if (!digest) throw new SavedViewsToolError("The answer did not include a digest.");
+      return { contents: [{ uri: uri.href, mimeType: "text/markdown", text: digest.markdown }] };
+    }
+  );
+}
+function toItemOutput(item) {
+  return {
+    repository: item.repository,
+    number: item.number,
+    title: item.title,
+    author: item.authorLogin ?? null,
+    url: item.url ?? null,
+    stage: item.stage ?? null,
+    primary_actor: item.primaryActor ?? null,
+    blockers: (item.blockers ?? []).map((blocker) => ({
+      kind: blocker.kind,
+      is_blocking: blocker.isBlocking,
+      severity: blocker.severity,
+      count: blocker.count ?? null
+    })),
+    updated_at: item.updatedAt ?? null
+  };
+}
 
 // src/review-import.ts
 var shaSchema = external_exports.string().regex(/^[0-9a-fA-F]{40}$/, "must be a 40-character hex SHA");
@@ -37410,6 +38080,9 @@ server.tool(
   }
 );
 registerImportReviewTool(server, importReviewOverSocket);
+var savedViewsTransport = (request) => sendRequest(request);
+registerSavedViewsTools(server, savedViewsTransport);
+registerSavedViewsResources(server, savedViewsTransport);
 async function main() {
   const transport = new StdioServerTransport();
   await server.connect(transport);

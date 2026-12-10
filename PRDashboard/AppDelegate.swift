@@ -7,6 +7,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var statusBarController: StatusBarController?
     var oauthManager: GitHubOAuthManager?
     var prManager: PRManager?
+    /// This pass's evidence, mapped for Saved Views. One runtime for the app: the answers every
+    /// view gets must describe the same pass.
+    let savedViewsRuntime = SavedViewsRuntime()
+    /// The one owner of the Saved Views feature for the app's surfaces. It reads `views.json` and is
+    /// handed a round of evaluation; it never fetches. Created lazily so the panel can open without
+    /// touching disk until it is actually wired.
+    private(set) lazy var savedViewsContext: SavedViewsAppContext = {
+        let controller = SavedViewUIStateController(store: SavedViewUIStateStore())
+        controller.load()
+        return SavedViewsAppContext(store: SavedViewsStore(), controller: controller)
+    }()
+    private var savedViewsWorkspaceWindow: NSWindow?
     var notificationManager: NotificationManager?
     var prLinkOpener: PRLinkOpener?
     var onboardingManager: OnboardingManager?
@@ -86,6 +98,38 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 )
                 : nil
         )
+        // Every monitor pass becomes Saved Views' evidence, mapped once. Recording it here rather
+        // than at request time is what keeps two views in one response describing the same read.
+        prManager?.activityMonitor.onObservationPass = { [weak self] outcome, prs in
+            guard let self else { return }
+            Task { @MainActor in
+                await self.savedViewsRuntime.record(outcome: outcome, prs: prs, at: Date())
+                // Milestone counters are their own read: a pass over PRs says nothing about how many
+                // pull requests a milestone holds in total. Fetched here, behind the same pass, so an
+                // evaluation never performs I/O — it reports what has been collected or says it has
+                // not.
+                // Without a client the milestone counters cannot be read — but `record` has already
+                // returned, so this pass's blockers are evidence and must reach the surfaces. The
+                // guard therefore wraps only the milestone read, not the push.
+                if let client = self.prManager?.apiClient {
+                    await self.savedViewsRuntime.refreshMilestones(
+                        SavedViewsStore().load().document.views
+                    ) { repo, number in
+                        let parts = repo.split(separator: "/")
+                        guard parts.count == 2 else {
+                            throw GitHubAPIClient.MilestoneSummaryError.unusableResponse("repo must be owner/name")
+                        }
+                        return try await client.fetchMilestoneSummary(
+                            owner: String(parts[0]), name: String(parts[1]), number: number
+                        )
+                    }
+                }
+                // The push belongs here, after `record` and `refreshMilestones` have written: this is
+                // the point where the monitor's evidence exists. `refreshState` tracks the list
+                // request and would have pushed before this data landed.
+                self.pushSavedViewsRound()
+            }
+        }
         updateManager = UpdateManager(configuration: prManager!.configuration)
         updateManager?.onRequestPresentation = { [weak self] in
             self?.openUpdateWindow()
@@ -122,6 +166,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 self.openSettingsWindow(viewModel: viewModel, tab: tab)
             case .jiraSetup(let context):
                 self.openJiraSetupWindow(context: context, viewModel: viewModel)
+            case .workspace(let viewID):
+                self.openSavedViewsWorkspace(viewID: viewID)
             }
         }
 
@@ -196,6 +242,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             viewModel: viewModel,
             onboardingManager: onboardingManager!,
             presentationCoordinator: presentationCoordinator,
+            savedViews: savedViewsContext,
             extensionPlatformController: extensionPlatformController,
             interaction: panelInteraction
         )
@@ -237,7 +284,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         prManager?.$prList
             .receive(on: DispatchQueue.main)
             .sink { [weak self] prList in
-                self?.statusBarController?.updateBadge(prList: prList)
+                self?.statusBarController?.updateListContext(prList)
+                // The same event that moves the menu bar's badge moves the Saved Views surfaces.
+                // One push, from the pass the app already made: the panel and the workspace never
+                // get a round the other one did not.
+                self?.pushSavedViewsRound()
             }
             .store(in: &cancellables)
 
@@ -267,6 +318,62 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     number: number,
                     payload: payload
                 )
+            },
+            savedViewsProvider: { [weak self] request, command in
+                // One evaluation per request: the list and its digest must describe the same
+                // moment, so the closure below is called once by the service, not once per view.
+                let snapshot = {
+                    AppDelegate.makeLocalSnapshot(
+                        oauthManager: self?.oauthManager,
+                        prManager: self?.prManager
+                    )
+                }
+                let service = SavedViewsService(
+                    evaluate: {
+                        guard let self else {
+                            // No app to ask: say nothing was read, rather than answer from a
+                            // snapshot this closure does not have.
+                            return SavedViewsBridge.evaluation(
+                                views: SavedViewsStore().load().document.views,
+                                snapshot: nil,
+                                incompleteSources: Set(SourceKind.allCases)
+                            )
+                        }
+                        let local = snapshot()
+                        // Joining and judging happen per view: the pass's facts are shared, but
+                        // each view's members, rules and gaps are its own.
+                        return self.savedViewsRuntime.evaluation(
+                            views: SavedViewsStore().load().document.views,
+                            snapshot: local,
+                            viewer: local.auth.username.map { ViewerContext(login: $0) },
+                            openSetComplete: self.hasCompleteSavedViewsOpenSet(snapshot: local)
+                        )
+                    },
+                    search: { input in
+                        // Searching the cache or GitHub from here is not wired yet. Saying so is
+                        // the honest answer; returning a stale cache as if it were a search is not.
+                        .failure(.dataUnavailable(details: LocalAPIErrorDetails(
+                            viewID: nil,
+                            repository: nil,
+                            milestone: nil,
+                            cachedAt: nil,
+                            stale: nil
+                        )))
+                    },
+                    detail: { target in
+                        // Answered from the pass the list came from — no second read, so a row and
+                        // its own detail cannot disagree. A PR that pass never covered answers
+                        // `nil`, which the service reports as unavailable; that is a different
+                        // statement from "this PR has no checks".
+                        self?.savedViewsRuntime.detail(
+                            repository: target.repository, number: target.number
+                        )
+                    },
+                    // No refresher is wired in this build: `--refresh` must say so instead of
+                    // presenting whatever the cache holds as a completed refresh.
+                    refresh: nil
+                )
+                return service.respond(to: request, command: command)
             }
         )
         localSocketServer?.start()
@@ -477,6 +584,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return base
     }
 
+    /// The workspace window: three columns over one round of evaluation, retargeted rather than
+    /// stacked when another view is asked for.
+    private func openSavedViewsWorkspace(viewID: String) {
+        promoteDockIcon()
+        SavedViewsWorkspaceWindow.show(
+            viewID: viewID,
+            model: savedViewsContext.workspace,
+            reusing: &savedViewsWorkspaceWindow,
+            delegate: self
+        )
+    }
+
     private func openActivityWindow(digestBatchID: String? = nil) {
         guard let viewModel else { return }
         activityNavigation.digestBatchID = digestBatchID
@@ -580,7 +699,24 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 updateManager: updateManager,
                 extensionPlatformController: extensionPlatformController,
                 navigation: settingsNavigation,
-                presentationCoordinator: presentationCoordinator
+                presentationCoordinator: presentationCoordinator,
+                onSavedViewsChanged: { [weak self] in self?.pushSavedViewsRound() },
+                savedViewsPreview: { [weak self] definition in
+                    guard let self else { return nil }
+                    // Reuse the same runtime the panel uses: a preview reads, it never fetches.
+                    // One read, used twice: two reads could disagree and the preview must not.
+                    let local = AppDelegate.makeLocalSnapshot(
+                        oauthManager: self.oauthManager,
+                        prManager: self.prManager
+                    )
+                    let evaluation = self.savedViewsRuntime.evaluation(
+                        views: [definition],
+                        snapshot: local,
+                        viewer: local.auth.username.map { ViewerContext(login: $0) },
+                        openSetComplete: self.hasCompleteSavedViewsOpenSet(snapshot: local)
+                    )
+                    return evaluation.views.first { $0.id == definition.id }
+                }
             )
             let hostingController = NSHostingController(rootView: settingsView)
 
@@ -652,6 +788,58 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         updateManager?.checkForUpdates(userInitiated: userInitiated)
     }
 
+    /// Every PR row the app is currently showing, across sections. The mapping joins on the
+    /// identifier, so a PR that appears in two sections contributes one row.
+    static func displayRows(in snapshot: LocalSnapshot?) -> [LocalPRSnapshot] {
+        guard let snapshot else { return [] }
+        let sections = snapshot.pullRequests
+        var seen = Set<String>()
+        return (sections.authored + sections.reviewRequests + sections.mentioned
+            + sections.directMentions + sections.mergedLast24h)
+            .filter { seen.insert("\($0.repository)#\($0.number)").inserted }
+    }
+
+    /// Hands both Saved Views surfaces this pass of real data.
+    ///
+    /// It reads `views.json` (local, no network), evaluates once, and lets the context push that one
+    /// evaluation to the panel and the workspace. Nothing here fetches, filters or judges a second
+    /// time: `savedViewsRuntime` is the evaluator, and it is the same instance the local API uses.
+    private func pushSavedViewsRound() {
+        let context = savedViewsContext
+        context.reloadViews()
+        let local = AppDelegate.makeLocalSnapshot(oauthManager: oauthManager, prManager: prManager)
+        let prList = prManager?.prList ?? .empty
+        let openSetComplete = hasCompleteSavedViewsOpenSet(snapshot: local)
+        let evaluation = savedViewsRuntime.evaluation(
+            views: context.views,
+            snapshot: local,
+            viewer: local.auth.username.map { ViewerContext(login: $0) },
+            openSetComplete: openSetComplete
+        )
+        // A views file that could not be read is a failure to state, not an empty answer to draw.
+        let load: SavedViewLoadState = context.lastLoad?.problem == nil
+            ? .received
+            : .failed(context.lastLoad?.problem.map(String.init(describing:)) ?? "views.json could not be read")
+        // One index for the round: both surfaces query the same table.
+        context.refresh(
+            evaluation: evaluation,
+            load: load,
+            rows: SavedViewRowSnapshotLookup.index(prList),
+            slotReadings: SlotReadings.readings(
+                slots: context.menuBarSlots,
+                pullRequests: prList.allPRs.filter { $0.state == .open },
+                openSetComplete: openSetComplete,
+                evaluations: evaluation.views
+            )
+        )
+        statusBarController?.updateSavedViewsBadge(count: context.statusItemBadgeCount)
+    }
+
+    private func hasCompleteSavedViewsOpenSet(snapshot: LocalSnapshot) -> Bool {
+        prManager?.hasPublishedOpenPRRound == true && snapshot.auth.isAuthenticated
+            && !snapshot.refresh.isLoading && snapshot.refresh.status == "idle" && snapshot.refresh.error == nil
+    }
+
     private static func makeLocalSnapshot(
         oauthManager: GitHubOAuthManager?,
         prManager: PRManager?
@@ -694,6 +882,28 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
 @MainActor
 extension AppDelegate: NSWindowDelegate {
+    /// The red button and ⌘W go through here, not through the page's Cancel: an unwritten Views
+    /// draft has to be offered the same three answers, and a refused save has to keep the window
+    /// open rather than close on a draft that never reached the file.
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard sender === settingsWindow, settingsNavigation.hasUnsavedViewsWork else { return true }
+        let alert = NSAlert()
+        alert.messageText = String(localized: "This view has unsaved changes.")
+        alert.informativeText = String(localized: "Save them before closing, or discard them.")
+        alert.addButton(withTitle: String(localized: "Save"))
+        alert.addButton(withTitle: String(localized: "Discard Changes"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            return settingsNavigation.saveViews()
+        case .alertSecondButtonReturn:
+            settingsNavigation.discardViews()
+            return true
+        default:
+            return false
+        }
+    }
+
     func windowWillClose(_ notification: Notification) {
         let window = notification.object as? NSWindow
         if window === jiraSetupWindow {
@@ -705,6 +915,8 @@ extension AppDelegate: NSWindowDelegate {
         if window === activityWindow {
             activityWindow = nil
         } else if window === settingsWindow {
+            // The model outlives a tab switch but not the window: drop it so a reopen re-reads.
+            settingsNavigation.releaseViewsModel()
             settingsWindow = nil
         } else {
             return

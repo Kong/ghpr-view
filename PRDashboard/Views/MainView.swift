@@ -5,6 +5,9 @@ struct MainView: View {
     @ObservedObject var viewModel: PRListViewModel
     @ObservedObject var onboardingManager: OnboardingManager
     var presentationCoordinator: AppPresentationCoordinator? = nil
+    /// The Saved Views feature, or `nil` when the app has not wired it. `nil` draws the panel exactly
+    /// as it was drawn before this feature existed.
+    var savedViews: SavedViewsAppContext? = nil
     @ObservedObject var extensionPlatformController: ExtensionPlatformController
     @ObservedObject var interaction: PanelInteractionCoordinator
     @State private var extensionActionError: String?
@@ -25,7 +28,10 @@ struct MainView: View {
                         }
                     ),
                     interaction: interaction,
-                    onboardingManager: onboardingManager
+                    onboardingManager: onboardingManager,
+                    savedViewsContext: savedViews?.panelContext(openViewsSettings: {
+                        presentationCoordinator?.present(.settings(.views))
+                    })
                 )
             } else {
                 AuthView(viewModel: viewModel)
@@ -83,7 +89,9 @@ struct MainView: View {
     }
 
     private var panelSnapshot: PRPanelSnapshot {
-        let projection = viewModel.panelProjection
+        // The saved panel gets a projection with no legacy facet selections; the legacy window
+        // keeps its own. One list, two named readers — never one reader with a remembered flag.
+        let projection = savedViews == nil ? viewModel.panelProjection : viewModel.savedViewsPanelProjection
         let runnableSkills = extensionPlatformController.runnableRevisionSkills()
         var rowExtensions: [Int: PRRowExtensionState] = [:]
         for section in PRSectionID.allCases {

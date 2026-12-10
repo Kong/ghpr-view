@@ -108,6 +108,7 @@ final class PanelInteractionCoordinator: ObservableObject {
     var onPointerDown: ((Int?) -> Void)?
     var onMenuBegin: (() -> Void)?
     var onMenuTrackingChanged: ((Bool) -> Void)?
+    var onClearSavedViewPriority: (() -> Bool)?
     var onRefresh: (() -> Void)?
     var onOpenSettings: (() -> Void)?
     var onOpenRow: ((Int) -> Void)?
@@ -655,6 +656,7 @@ final class PanelInteractionCoordinator: ObservableObject {
 
     func escape() {
         guard menuDepth == 0, !isComposing, window?.attachedSheet == nil else { return }
+        if onClearSavedViewPriority?() == true { return }
         if !searchIsEmpty() { onClearSearch?() } else { onRequestClose?() }
     }
 

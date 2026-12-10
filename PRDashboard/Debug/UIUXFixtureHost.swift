@@ -11,6 +11,7 @@ final class UIUXFixtureHost {
     private var statusBar: StatusBarController?
     private var controls: NSWindow?
     private var componentWindow: UIUXSmokeComponentWindow?
+    private var savedViewsFixtureContext: SavedViewsAppContext?
     private var settingsWindow: NSWindow?
     private var activityWindow: NSWindow?
     private let settingsNavigation = SettingsNavigation()
@@ -43,9 +44,8 @@ final class UIUXFixtureHost {
             smokeDirectory = try Self.smokeOutput(arguments: arguments)
             let hostFlags = arguments.filter { $0.hasPrefix("--uiux-smoke-host") }
             guard hostFlags.count <= 1,
-                  hostFlags.allSatisfy({ $0 == "--uiux-smoke-host=window" || $0 == "--uiux-smoke-host=popover" }),
-                  hostFlags.isEmpty || smokeDirectory != nil else {
-                throw SmokeError(message: "Use --uiux-smoke-host=window or =popover with --uiux-smoke-output. The default host is popover.")
+                  hostFlags.allSatisfy({ $0 == "--uiux-smoke-host=window" || $0 == "--uiux-smoke-host=popover" }) else {
+                throw SmokeError(message: "Use --uiux-smoke-host=window or =popover. The default host is popover.")
             }
             usesSmokeWindow = hostFlags.first == "--uiux-smoke-host=window"
             #if GHPR_PROFILE
@@ -103,8 +103,15 @@ final class UIUXFixtureHost {
         model.onAuxiliaryRendered = { [weak self] token in self?.auxiliaryRendererAcknowledged(token) }
         popover.contentSize = NSSize(width: PanelMetrics.width, height: PanelMetrics.height)
         popover.behavior = .transient
+        savedViewsFixtureContext = SavedViewsFixtureMode.named(nil).map { SavedViewsAppContext.applyingFixture($0.seed(), rows: model.snapshot.prList) }
+        let savedViewsContext = savedViewsFixtureContext.map { context in
+            context.panelContext(openViewsSettings: { [weak self] in
+                self?.openSettings(tab: .views)
+            })
+        }
         let panelController = NSHostingController(rootView:
-            UIUXFixturePanel(model: model, interaction: model.interaction).environment(\.allowsRemoteAvatars, false)
+            UIUXFixturePanel(model: model, interaction: model.interaction, savedViewsContext: savedViewsContext)
+                .environment(\.allowsRemoteAvatars, false)
                 .preferredColorScheme(model.fixtureColorScheme)
         )
         if usesSmokeWindow {
@@ -165,8 +172,10 @@ final class UIUXFixtureHost {
                 onMarkAllAsRead: { [weak self] in self?.model.markAllAuthoredThreadsAsRead() }
             )
         }
-        model.onPRListChanged = { [weak self] prList in self?.statusBar?.updateBadge(prList: prList) }
-        statusBar?.updateBadge(prList: model.snapshot.prList)
+        // The fixture seeds a list, not a badge: `updateBadge` now belongs to the Saved Views round,
+        // and inventing a count here would be a second source for the same number.
+        model.onPRListChanged = { [weak self] prList in self?.statusBar?.updateListContext(prList) }
+        statusBar?.updateListContext(model.snapshot.prList)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 600),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
@@ -257,8 +266,8 @@ final class UIUXFixtureHost {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    private func openSettings() {
-        settingsNavigation.tab = .general
+    private func openSettings(tab: SettingsTab = .general) {
+        settingsNavigation.tab = tab
         model.settingsDraft = model.savedSettingsDraft
         if settingsWindow == nil {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: SettingsWindowMetrics.width, height: SettingsWindowMetrics.height),
@@ -1325,12 +1334,15 @@ private struct UIUXAuxiliaryRenderKey: PreferenceKey {
 private struct UIUXFixturePanel: View {
     @ObservedObject var model: UIUXFixtureModel
     @ObservedObject var interaction: PanelInteractionCoordinator
+    /// Nil unless `GHPR_SAVED_VIEWS_FIXTURE` named one of the four modes.
+    var savedViewsContext: PRPanelSavedViewsContext? = nil
     var body: some View {
         if let error = model.parameterError {
             Text(error).padding().frame(width: PanelMetrics.width, height: PanelMetrics.height)
         } else {
             PRPanelView(snapshot: model.snapshot, actions: model.actions, searchText: $model.searchText,
-                        interaction: model.interaction, onboardingManager: nil)
+                        interaction: model.interaction, onboardingManager: nil,
+                        savedViewsContext: savedViewsContext)
                 .environment(\.panelReduceMotionOverride, model.forceReduceMotion ? true : nil)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("uiux-panel")

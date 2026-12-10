@@ -10,6 +10,24 @@ enum LocalAPICommand: String, CaseIterable, Codable {
     case snapshot
     case pr
     case importReview = "import_review"
+    // Saved Views F. snake_case matches `import_review`; the wire field names inside the
+    // payloads stay camelCase, like `schemaVersion` and `pullRequest`.
+    case viewsList = "views_list"
+    case viewQuery = "view_query"
+    case milestoneSummary = "milestone_summary"
+    case prsSearch = "prs_search"
+    case viewDigest = "view_digest"
+}
+
+/// The commands that belong to the Saved Views surface, so callers can ask "is this one of
+/// mine?" without a second list drifting out of date.
+extension LocalAPICommand {
+    var isSavedViewsCommand: Bool {
+        switch self {
+        case .viewsList, .viewQuery, .milestoneSummary, .prsSearch, .viewDigest: return true
+        case .ping, .snapshot, .pr, .importReview: return false
+        }
+    }
 }
 
 struct LocalAPIRequest: Codable, Equatable {
@@ -17,29 +35,95 @@ struct LocalAPIRequest: Codable, Equatable {
     let repository: String?
     let number: Int?
     let review: LocalReviewImportPayload?
+    // Saved Views F. All optional and additive: an old client's request encodes exactly as it
+    // did before, because a nil field is omitted.
+    let viewKind: String?
+    let viewID: String?
+    let query: String?
+    let milestone: String?
+    let filters: [String]?
+    let detailLevel: String?
+    let scope: String?
+    let limit: Int?
+    let includeMerged: Bool?
+    let includeLocalNote: Bool?
+    /// `release` or `standup`, for `view_digest`.
+    let template: String?
+    /// A real protocol field, not a local shortcut: the app throttles the refresh it triggers.
+    let refresh: Bool?
 
     init(
         command: LocalAPICommand,
         repository: String? = nil,
         number: Int? = nil,
-        review: LocalReviewImportPayload? = nil
+        review: LocalReviewImportPayload? = nil,
+        viewKind: String? = nil,
+        viewID: String? = nil,
+        query: String? = nil,
+        milestone: String? = nil,
+        filters: [String]? = nil,
+        detailLevel: String? = nil,
+        scope: String? = nil,
+        limit: Int? = nil,
+        includeMerged: Bool? = nil,
+        includeLocalNote: Bool? = nil,
+        template: String? = nil,
+        refresh: Bool? = nil
     ) {
-        self.command = command.rawValue
-        self.repository = repository
-        self.number = number
-        self.review = review
+        self.init(
+            command: command.rawValue,
+            repository: repository,
+            number: number,
+            review: review,
+            viewKind: viewKind,
+            viewID: viewID,
+            query: query,
+            milestone: milestone,
+            filters: filters,
+            detailLevel: detailLevel,
+            scope: scope,
+            limit: limit,
+            includeMerged: includeMerged,
+            includeLocalNote: includeLocalNote,
+            template: template,
+            refresh: refresh
+        )
     }
 
     init(
         command: String,
         repository: String? = nil,
         number: Int? = nil,
-        review: LocalReviewImportPayload? = nil
+        review: LocalReviewImportPayload? = nil,
+        viewKind: String? = nil,
+        viewID: String? = nil,
+        query: String? = nil,
+        milestone: String? = nil,
+        filters: [String]? = nil,
+        detailLevel: String? = nil,
+        scope: String? = nil,
+        limit: Int? = nil,
+        includeMerged: Bool? = nil,
+        includeLocalNote: Bool? = nil,
+        template: String? = nil,
+        refresh: Bool? = nil
     ) {
         self.command = command
         self.repository = repository
         self.number = number
         self.review = review
+        self.viewKind = viewKind
+        self.viewID = viewID
+        self.query = query
+        self.milestone = milestone
+        self.filters = filters
+        self.detailLevel = detailLevel
+        self.scope = scope
+        self.limit = limit
+        self.includeMerged = includeMerged
+        self.includeLocalNote = includeLocalNote
+        self.template = template
+        self.refresh = refresh
     }
 }
 
@@ -49,11 +133,21 @@ enum LocalAPIErrorCode: String, Codable {
     case internalError = "internal_error"
     case unauthorizedPeer = "unauthorized_peer"
     case notFound = "not_found"
+    case invalidFilter = "invalid_filter"
+    case dataUnavailable = "data_unavailable"
 }
 
 struct LocalAPIErrorPayload: Codable, Equatable {
     let code: String
     let message: String
+    /// Structured facts a script can act on, so nobody has to parse the message.
+    let details: LocalAPIErrorDetails?
+
+    init(code: String, message: String, details: LocalAPIErrorDetails? = nil) {
+        self.code = code
+        self.message = message
+        self.details = details
+    }
 }
 
 /// Validation failure for an `import_review` request. Maps to `invalid_request`.
@@ -108,12 +202,26 @@ struct LocalAPIResponse: Codable, Equatable {
     let snapshot: LocalSnapshot?
     let pullRequest: LocalPRSnapshot?
     let reviewImport: LocalReviewImportResult?
+    // Saved Views F. Additive: a command fills exactly one of these, and the others stay absent
+    // from the JSON, which is what keeps every older command byte-identical.
+    let views: SavedViewListPayload?
+    let viewQuery: SavedViewAPIViewQuery?
+    let milestone: SavedViewAPIMilestone?
+    let search: SavedViewAPISearch?
+    /// Markdown rendered by the app from untruncated, filtered view data. The CLI and MCP print
+    /// it as-is: rebuilding the input elsewhere loses merge times, progress and true totals.
+    let digest: SavedViewAPIDigest?
     let error: LocalAPIErrorPayload?
 
     static func success(
         snapshot: LocalSnapshot? = nil,
         pullRequest: LocalPRSnapshot? = nil,
-        reviewImport: LocalReviewImportResult? = nil
+        reviewImport: LocalReviewImportResult? = nil,
+        views: SavedViewListPayload? = nil,
+        viewQuery: SavedViewAPIViewQuery? = nil,
+        milestone: SavedViewAPIMilestone? = nil,
+        search: SavedViewAPISearch? = nil,
+        digest: SavedViewAPIDigest? = nil
     ) -> LocalAPIResponse {
         LocalAPIResponse(
             schemaVersion: LocalAPIProtocol.schemaVersion,
@@ -121,27 +229,57 @@ struct LocalAPIResponse: Codable, Equatable {
             snapshot: snapshot,
             pullRequest: pullRequest,
             reviewImport: reviewImport,
+            views: views,
+            viewQuery: viewQuery,
+            milestone: milestone,
+            search: search,
+            digest: digest,
             error: nil
         )
     }
 
-    static func failure(code: LocalAPIErrorCode, message: String) -> LocalAPIResponse {
+    static func failure(
+        code: LocalAPIErrorCode,
+        message: String,
+        details: LocalAPIErrorDetails? = nil
+    ) -> LocalAPIResponse {
         LocalAPIResponse(
             schemaVersion: LocalAPIProtocol.schemaVersion,
             ok: false,
             snapshot: nil,
             pullRequest: nil,
             reviewImport: nil,
-            error: LocalAPIErrorPayload(code: code.rawValue, message: message)
+            views: nil,
+            viewQuery: nil,
+            milestone: nil,
+            search: nil,
+            digest: nil,
+            error: LocalAPIErrorPayload(code: code.rawValue, message: message, details: details)
         )
     }
+
+    /// The success-payload invariant, in one place so a test can assert it for every command.
+    var nonNilPayloadCount: Int {
+        [snapshot != nil, pullRequest != nil, reviewImport != nil,
+         views != nil, viewQuery != nil, milestone != nil, search != nil,
+         digest != nil].filter { $0 }.count
+    }
 }
+
+struct SavedViewListPayload: Codable, Equatable {
+    let views: [SavedViewAPISummary]
+}
+
+/// Answers the Saved Views commands. The handler owns routing and error shape; the provider owns
+/// the data, so a test can drive a command and read a real answer.
+typealias SavedViewsProvider = (LocalAPIRequest, LocalAPICommand) -> LocalAPIResponse
 
 enum LocalAPIHandler {
     static func response(
         for request: LocalAPIRequest,
         snapshotProvider: () -> LocalSnapshot,
-        reviewImporter: ((String, Int, LocalReviewImportPayload) throws -> LocalReviewImportResult)? = nil
+        reviewImporter: ((String, Int, LocalReviewImportPayload) throws -> LocalReviewImportResult)? = nil,
+        savedViewsProvider: SavedViewsProvider? = nil
     ) -> LocalAPIResponse {
         guard let command = LocalAPICommand(rawValue: request.command) else {
             return .failure(
@@ -172,6 +310,17 @@ enum LocalAPIHandler {
                 )
             }
             return .success(pullRequest: match)
+        case .viewsList, .viewQuery, .milestoneSummary, .prsSearch, .viewDigest:
+            // The Saved Views commands need live views and per-view evaluation. When this
+            // build cannot provide them, say so structurally instead of answering with a shape
+            // that looks successful and empty.
+            guard let savedViewsProvider else {
+                return .failure(
+                    code: .dataUnavailable,
+                    message: "Saved Views are not available in this build."
+                )
+            }
+            return savedViewsProvider(request, command)
         case .importReview:
             guard let repository = request.repository?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !repository.isEmpty,

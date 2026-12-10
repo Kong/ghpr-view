@@ -85,6 +85,10 @@ struct MonitorIncompleteReason: Codable, Equatable {
         case cancelled
         case superseded
         case unavailable
+        /// The rollup answered without `isRequired`: the fields were rejected and the
+        /// downgraded re-query could not tell optional checks from required ones. The
+        /// checks themselves are readable, their requiredness is not.
+        case requirednessUnavailable
     }
 
     let kind: Kind
@@ -170,6 +174,9 @@ extension MonitorIncompleteReason {
 struct MonitorSourcePayload: Codable, Equatable {
     var header: MonitorHeaderSnapshot?
     var reviews: [MonitorReview]?
+    /// GitHub's own answer to "which verdicts still stand", one per reviewer. `nil` when this
+    /// build did not capture it; an empty array is a real answer ("nobody holds one").
+    var latestOpinionatedReviews: [MonitorReview]?
     var conversationComments: [MonitorConversationComment]?
     var reviewThreads: [MonitorReviewThread]?
     var reviewRequests: MonitorReviewRequestSnapshot?
@@ -187,6 +194,18 @@ struct MonitorHeaderSnapshot: Codable, Equatable {
     var headRefName: String?
     var updatedAt: Date
     var isArchived: Bool?
+    /// Raw `MergeableState` (`MERGEABLE`/`CONFLICTING`/`UNKNOWN`). `nil` on a snapshot
+    /// captured before these fields existed; `UNKNOWN` means GitHub is still computing it.
+    var mergeable: String?
+    /// Raw `mergeStateStatus` (`CLEAN`/`BLOCKED`/`BEHIND`/`DIRTY`/`DRAFT`/`HAS_HOOKS`/
+    /// `UNSTABLE`/`UNKNOWN`). Only used as a fallback when requiredness is unavailable.
+    var mergeStateStatus: String?
+    /// Raw `reviewDecision` (`APPROVED`/`CHANGES_REQUESTED`/`REVIEW_REQUIRED`), or `nil`
+    /// when GitHub reports no decision at all.
+    var reviewDecision: String?
+    /// The PR's own `headRefOid`, so the captured head can be compared with the branch's
+    /// without relying on any derived timeline.
+    var headRefOID: String?
 }
 
 struct MonitorReview: Codable, Equatable, Identifiable {
@@ -292,6 +311,27 @@ struct MonitorCheckRun: Codable, Equatable, Identifiable {
     var url: URL?
     var startedAt: Date?
     var completedAt: Date?
+    /// `nil` means "unknown", never "optional". For a check captured from the rollup
+    /// with `isRequired` in the selection, it is always populated.
+    var isRequired: Bool?
+    /// The check run's REST identity, so REST Actions job detail can join this entry.
+    /// Distinct from `id`, which stays the GraphQL node ID.
+    var databaseID: Int?
+
+    /// The check-run id an Actions job URL points at — `…/check-runs/123456`.
+    ///
+    /// The path component is read from the last path segment after dropping any query and trailing
+    /// slash, and anything that is not a number is `nil`. Returning 0 on a parse failure would make
+    /// "this job names no check run" and "this job matched check run 0" the same state, and the
+    /// second does not exist.
+    nonisolated static func checkRunDatabaseID(from url: URL?) -> Int? {
+        guard let url else { return nil }
+        // `URL.path` never carries the query string, so a `?…` suffix cannot reach the id here.
+        var path = url.path
+        while path.hasSuffix("/") { path.removeLast() }
+        guard let last = path.split(separator: "/").last else { return nil }
+        return Int(last)
+    }
 
     var isFailure: Bool {
         guard let conclusion else { return false }
@@ -308,6 +348,9 @@ struct MonitorCheckRun: Codable, Equatable, Identifiable {
 struct MonitorCISnapshot: Codable, Equatable {
     var headOID: String?
     var checks: [MonitorCheckRun]
+    /// The rollup's aggregate state, as GitHub reports it. Saved Views only uses it to
+    /// fall back when requiredness is unknown; events and checkpoints ignore it.
+    var rollupState: String?
 }
 
 /// Result of acquiring one source: either a complete snapshot or an explicit reason
