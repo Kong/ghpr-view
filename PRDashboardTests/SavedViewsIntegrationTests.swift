@@ -460,6 +460,24 @@ final class SavedViewsIntegrationTests: XCTestCase {
         XCTAssertTrue(out.contains("Mine"), out)
     }
 
+    func testTheCLIParsesListAndUsesTheExplicitSocketOverride() {
+        let path = temporarySocketPath()
+        let server = makeServer(service([view(name: "Mine", prs: [pr(1)])]), at: path)
+        server.start()
+        waitForSocket(at: path)
+        defer { server.stop() }
+        let wrongPath = temporarySocketPath()
+        for arguments in [["views", "list", "--json", "--socket", path],
+                          ["--socket=\(path)", "views", "list", "--json"]] {
+            let (code, out, err) = runCLI(arguments, socket: wrongPath)
+            XCTAssertEqual(code, 0, err)
+            XCTAssertTrue(out.contains("Mine"), out)
+        }
+        let (code, _, error) = runCLI(["views", "list", "--socket", "--json"], socket: wrongPath)
+        XCTAssertEqual(code, GHPRCLIExitCode.usage.rawValue)
+        XCTAssertTrue(error.contains("--socket requires a path."), error)
+    }
+
     func testTheCLISaysCountsAreUnknownRatherThanPrintingZero() {
         let path = temporarySocketPath()
         let server = makeServer(
@@ -515,17 +533,6 @@ final class SavedViewsIntegrationTests: XCTestCase {
         XCTAssertFalse(err.isEmpty)
     }
 
-    func testTheCliAndTheAppResolveTheSameSocketPathFromOneVariable() {
-        let environment = [LocalSocketPath.environmentVariable: "/tmp/shared.sock"]
-        // One variable, one answer: two names for the same thing is a mismatch that never errors.
-        XCTAssertEqual(SavedViewCLI.socketPath(in: [], environment: environment), "/tmp/shared.sock")
-        XCTAssertEqual(LocalSocketPath.resolvedPath(environment: environment), "/tmp/shared.sock")
-        XCTAssertEqual(
-            SavedViewCLI.socketPath(in: [], environment: [:]),
-            LocalSocketPath.resolvedPath(environment: [:])
-        )
-    }
-
     func testATooLargeLimitIsCutRatherThanRefused() throws {
         let request = try SavedViewMCPDispatch.request(
             tool: "query_view",
@@ -561,15 +568,13 @@ final class SavedViewsIntegrationTests: XCTestCase {
         XCTAssertNotNil(definition.inputSchema.properties["include_merged"])
     }
 
-    func testTheSocketPathEnvironmentVariableIsTheAppsOwn() {
+    func testTheSocketOverrideAcceptsBothSpellings() throws {
         XCTAssertEqual(LocalSocketPath.environmentVariable, "GHPR_SOCKET_PATH")
-        XCTAssertEqual(
-            SavedViewCLI.socketPath(in: [], environment: ["GHPR_SOCKET_PATH": "/tmp/x.sock"]),
-            "/tmp/x.sock"
-        )
-        XCTAssertEqual(
-            SavedViewCLI.socketPath(in: ["--socket", "/tmp/y.sock"], environment: [:]),
-            "/tmp/y.sock"
-        )
+        let omitted = try SavedViewCLI.extractSocketOption(from: ["--json"])
+        XCTAssertNil(omitted.path)
+        XCTAssertEqual(omitted.arguments, ["--json"])
+        let explicit = try SavedViewCLI.extractSocketOption(from: ["--socket", "/tmp/x.sock", "--socket=/tmp/y.sock"])
+        XCTAssertEqual(explicit.path, "/tmp/y.sock", "the last socket option wins")
+        XCTAssertTrue(explicit.arguments.isEmpty)
     }
 }

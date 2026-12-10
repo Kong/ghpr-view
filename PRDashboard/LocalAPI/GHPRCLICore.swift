@@ -204,14 +204,17 @@ enum GHPRCLI {
             )
         }
 
-        if let subcommand = arguments.first, SavedViewCLI.subcommands.contains(subcommand) {
-            return runSavedViews(
-                subcommand: subcommand,
-                arguments: Array(arguments.dropFirst()),
-                environment: environment,
-                stdout: stdout,
-                stderr: stderr
-            )
+        // The global socket option can precede a command, just as in the legacy CLI.
+        if let first = arguments.first {
+            let leadingSocket = first == "--socket" || first.hasPrefix("--socket=")
+            let commandIndex = first == "--socket" ? 2 : (leadingSocket ? 1 : 0)
+            if arguments.indices.contains(commandIndex), SavedViewCLI.subcommands.contains(arguments[commandIndex]) {
+                let subcommand = arguments[commandIndex]
+                var remaining = arguments
+                remaining.remove(at: commandIndex)
+                return runSavedViews(subcommand: subcommand, arguments: remaining, environment: environment,
+                                     stdout: stdout, stderr: stderr)
+            }
         }
 
         if arguments.contains("-h") || arguments.contains("--help") {
@@ -257,7 +260,7 @@ enum GHPRCLI {
         } catch let error as LocalSocketClientError {
             // Both "the app is too old for this command" and "the app is not listening" are
             // unavailable (2); the hint is what tells a person which of the two it is.
-            stderr("\(error.localizedDescription)\n\(SavedViewCLI.connectionHint(socketPath: SavedViewCLI.socketPath(in: arguments, environment: environment)))")
+            stderr("\(error.localizedDescription)\n\(SavedViewCLI.connectionHint(socketPath: options.socketPath))")
             switch error {
             case .unavailable:
                 return GHPRCLIExitCode.unavailable.rawValue
@@ -360,8 +363,11 @@ enum GHPRCLI {
         stderr: (String) -> Void
     ) -> Int32 {
         let command: SavedViewCLICommand
+        let socketPath: String
         do {
-            command = try SavedViewCLI.parse(subcommand: subcommand, arguments: arguments)
+            let extracted = try SavedViewCLI.extractSocketOption(from: arguments)
+            command = try SavedViewCLI.parse(subcommand: subcommand, arguments: extracted.arguments)
+            socketPath = extracted.path ?? LocalSocketPath.resolvedPath(environment: environment)
         } catch let error as SavedViewCLIError {
             stderr(error.message)
             return SavedViewCLI.exitCode(for: error).rawValue
@@ -373,12 +379,12 @@ enum GHPRCLI {
         let response: LocalAPIResponse
         do {
             response = try LocalSocketClient(
-                socketPath: SavedViewCLI.socketPath(in: arguments, environment: environment)
+                socketPath: socketPath
             ).send(SavedViewCLI.request(for: command))
         } catch let error as LocalSocketClientError {
             // Both "the app is too old for this command" and "the app is not listening" are
             // unavailable (2); the hint is what tells a person which of the two it is.
-            stderr("\(error.localizedDescription)\n\(SavedViewCLI.connectionHint(socketPath: SavedViewCLI.socketPath(in: arguments, environment: environment)))")
+            stderr("\(error.localizedDescription)\n\(SavedViewCLI.connectionHint(socketPath: socketPath))")
             switch error {
             case .unavailable:
                 return GHPRCLIExitCode.unavailable.rawValue

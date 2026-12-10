@@ -20,6 +20,8 @@ final class SavedViewCLITests: XCTestCase {
             .viewsList(kind: "milestone", json: false)
         )
         XCTAssertEqual(try parse("views", ["--json"]), .viewsList(kind: nil, json: true))
+        XCTAssertEqual(try parse("views", ["list", "--json"]), .viewsList(kind: nil, json: true))
+        XCTAssertThrowsError(try parse("views", ["unknown", "--json"]))
     }
 
     func testViewParsesEveryFlag() throws {

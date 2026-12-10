@@ -85,7 +85,8 @@ enum SavedViewCLI {
     private static func parseViewsList(_ arguments: [String]) throws -> SavedViewCLICommand {
         var kind: String?
         var json = false
-        var rest = arguments
+        // `views` is an existing shorthand for the documented `views list`.
+        var rest = arguments.first == "list" ? Array(arguments.dropFirst()) : arguments
         while let flag = rest.first {
             rest.removeFirst()
             switch flag {
@@ -388,19 +389,31 @@ enum SavedViewCLI {
         "views", "view", "milestone", "digest", "query"
     ]
 
-    /// `--socket PATH` wins, then `GHPR_SOCKET_PATH` (the app's own variable), then the app's
-    /// default path. There is deliberately one variable name for both sides: a second name would
-    /// make the CLI talk to a different socket without ever failing.
-    static func socketPath(in arguments: [String], environment: [String: String]) -> String {
-        for (index, argument) in arguments.enumerated() {
-            if argument == "--socket", index + 1 < arguments.count {
-                return arguments[index + 1]
-            }
-            if argument.hasPrefix("--socket=") {
-                return String(argument.dropFirst("--socket=".count))
+    /// Strip the transport option before command parsing, retaining the same override precedence
+    /// as the other ghpr commands. An omitted override leaves the environment in effect.
+    static func extractSocketOption(from arguments: [String]) throws -> (arguments: [String], path: String?) {
+        var remaining: [String] = []
+        var path: String?
+        var pendingPath = false
+        for argument in arguments {
+            if pendingPath {
+                guard !argument.isEmpty, !argument.hasPrefix("--") else {
+                    throw SavedViewCLIError.usage("--socket requires a path.")
+                }
+                path = argument
+                pendingPath = false
+            } else if argument == "--socket" {
+                pendingPath = true
+            } else if argument.hasPrefix("--socket=") {
+                let value = String(argument.dropFirst("--socket=".count))
+                guard !value.isEmpty else { throw SavedViewCLIError.usage("--socket requires a path.") }
+                path = value
+            } else {
+                remaining.append(argument)
             }
         }
-        return LocalSocketPath.resolvedPath(environment: environment)
+        guard !pendingPath else { throw SavedViewCLIError.usage("--socket requires a path.") }
+        return (remaining, path)
     }
 
     static func exitCode(for error: Error) -> SavedViewCLIExitCode {
