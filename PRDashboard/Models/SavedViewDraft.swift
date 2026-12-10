@@ -195,7 +195,7 @@ struct SearchQueryConditions: Equatable, Sendable {
 
     init(query: String) {
         self.init()
-        for token in query.split(whereSeparator: { $0.isWhitespace }).map(String.init) {
+        for token in Self.tokens(in: query) {
             switch token {
             case "is:open":
                 state = .open
@@ -213,6 +213,45 @@ struct SearchQueryConditions: Equatable, Sendable {
                 }
             }
         }
+    }
+
+    /// Splits a query into tokens, keeping a double-quoted span inside the token it qualifies.
+    ///
+    /// GitHub search treats `label:"help wanted"` as one qualified value. Splitting on
+    /// whitespace would cut it into `label:"help` and `wanted"`, and re-serializing then moves
+    /// the second fragment away from the qualifier: `is:pr label:"help wanted" label:bug` came
+    /// back as `label:"help label:bug is:pr wanted"`, silently changing what the view selects.
+    static func tokens(in query: String) -> [String] {
+        var tokens: [String] = []
+        var current = ""
+        var insideQuotes = false
+        var escaped = false
+
+        for character in query {
+            if escaped {
+                current.append(character)
+                escaped = false
+                continue
+            }
+            if insideQuotes, character == "\\" {
+                current.append(character)
+                escaped = true
+                continue
+            }
+            if character == "\"" {
+                insideQuotes.toggle()
+                current.append(character)
+                continue
+            }
+            if !insideQuotes, character.isWhitespace {
+                if !current.isEmpty { tokens.append(current) }
+                current = ""
+                continue
+            }
+            current.append(character)
+        }
+        if !current.isEmpty { tokens.append(current) }
+        return tokens
     }
 
     /// The conditions first, in a fixed order, then whatever the user wrote that the form
@@ -282,9 +321,16 @@ enum SavedViewsDraftValidator {
 
     /// Turns form state into a definition, or explains exactly what is wrong. Pure:
     /// no persistence, no network, no clock.
+    ///
+    /// `takenIDs` is the set of identifiers the caller's draft already holds. Validation
+    /// must see them: two views added before Save are both new, so the saved document alone
+    /// cannot tell the second one that its ID is spoken for, and `commitEditing` would then
+    /// replace the first entry instead of refusing the duplicate. Names that normalize to the
+    /// same slug (`Team/Repo` and `Team Repo`) collide the same way.
     static func validate(
         _ draft: SavedViewDraft,
-        existing document: SavedViewsDocument?
+        existing document: SavedViewsDocument?,
+        takenIDs: Set<String> = []
     ) -> DraftValidation {
         var issues: [DraftValidationIssue] = []
 
@@ -299,7 +345,8 @@ enum SavedViewsDraftValidator {
            identifier.range(of: SavedViewDefinition.idPattern, options: .regularExpression) == nil {
             issues.append(.invalidIdentifier(identifier))
         }
-        if draft.existingID == nil, let document, document.view(id: identifier) != nil {
+        if draft.existingID == nil,
+           document?.view(id: identifier) != nil || takenIDs.contains(identifier) {
             issues.append(.identifierTaken(identifier))
         }
 

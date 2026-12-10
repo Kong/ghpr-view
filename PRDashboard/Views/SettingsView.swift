@@ -1653,11 +1653,17 @@ final class SettingsViewsModel: ObservableObject {
     /// True when this build has no provider, so the page must say so instead of showing 0.
     @Published private(set) var previewUnavailable = false
 
+    /// The identifiers the page's draft already uses. Validation reads this beside the saved
+    /// document, so a view added but not yet saved still reserves its ID for the next one.
+    private var draftIDs: Set<String> {
+        Set(draft.map(\.id))
+    }
+
     func requestPreview() {
         guard let editor else { return }
-        guard case .ok(let definition, _) = SavedViewsDraftValidator.validate(editor, existing: currentDocument) else {
+        guard case .ok(let definition, _) = SavedViewsDraftValidator.validate(editor, existing: currentDocument, takenIDs: draftIDs) else {
             editorIssues = {
-                if case .invalid(let issues) = SavedViewsDraftValidator.validate(editor, existing: currentDocument) { return issues }
+                if case .invalid(let issues) = SavedViewsDraftValidator.validate(editor, existing: currentDocument, takenIDs: draftIDs) { return issues }
                 return []
             }()
             preview = nil
@@ -1736,7 +1742,7 @@ final class SettingsViewsModel: ObservableObject {
                 return
             }
         }
-        switch SavedViewsDraftValidator.validate(editor, existing: currentDocument) {
+        switch SavedViewsDraftValidator.validate(editor, existing: currentDocument, takenIDs: draftIDs) {
         case .invalid(let issues):
             editorIssues = issues
         case .ok(let definition, _):

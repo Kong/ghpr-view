@@ -829,6 +829,89 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertEqual(model.draft, model.saved)
     }
 
+    // MARK: - A quoted value stays whole when an unrelated control changes
+
+    func testChangingAnUnrelatedConditionKeepsAQuotedLabelWhole() {
+        // The form splits a query on whitespace, so a quoted value used to be cut in two and
+        // the second half was then written back next to the wrong qualifier.
+        var conditions = SearchQueryConditions(query: "is:pr label:\"help wanted\" label:bug")
+        XCTAssertEqual(conditions.labels, ["\"help wanted\"", "bug"])
+
+        conditions.state = .open
+
+        XCTAssertTrue(conditions.query.contains("label:\"help wanted\""),
+                      "the quoted label keeps its qualifier and its space: \(conditions.query)")
+        XCTAssertTrue(conditions.query.contains("label:bug"))
+        XCTAssertFalse(conditions.query.contains("help label"),
+                       "no fragment may drift to another qualifier: \(conditions.query)")
+    }
+
+    func testReopeningAQuotedQueryAndSavingItChangesNothing() {
+        // Idempotence, not string equality: the form normalizes token order by design, so the
+        // value that matters is what a second read of the written query produces.
+        let once = SearchQueryConditions(query: "is:pr label:\"help wanted\" label:bug")
+        XCTAssertEqual(SearchQueryConditions(query: once.query), once)
+    }
+
+    func testAQuotedValueIsOneTokenAndUnquotedSpacesStillSeparate() {
+        XCTAssertEqual(SearchQueryConditions.tokens(in: "label:\"help wanted\" is:pr"),
+                       ["label:\"help wanted\"", "is:pr"])
+        XCTAssertEqual(SearchQueryConditions.tokens(in: "label:bug   is:pr "),
+                       ["label:bug", "is:pr"])
+        // An escaped quote does not end the value early.
+        XCTAssertEqual(SearchQueryConditions.tokens(in: "label:\"a\\\"b\""),
+                       ["label:\"a\\\"b\""])
+    }
+
+    // MARK: - A new view reserves its ID in the draft, not only in the saved file
+
+    func testAViewAddedButNotSavedReservesItsIDForTheNextOne() {
+        let first = SavedViewDraft(name: "Team/Repo", kind: .search, query: "is:pr")
+        guard case .ok(let definition, _) = SavedViewsDraftValidator.validate(first, existing: nil) else {
+            return XCTFail("the first view is valid")
+        }
+        // Two names that normalize to one slug must collide, not overwrite each other.
+        let second = SavedViewDraft(name: "Team Repo", kind: .search, query: "is:pr label:bug")
+        XCTAssertEqual(SavedViewsDraftValidator.slug(from: "Team Repo"), definition.id)
+
+        // The saved document is empty on both calls, so only the draft's IDs can refuse it.
+        guard case .ok = SavedViewsDraftValidator.validate(second, existing: nil) else {
+            return XCTFail("with no draft IDs the second view looks new")
+        }
+        guard case .invalid(let issues) = SavedViewsDraftValidator.validate(second, existing: nil, takenIDs: [definition.id]) else {
+            return XCTFail("expected a duplicate identifier")
+        }
+        XCTAssertEqual(issues, [.identifierTaken(definition.id)])
+    }
+
+    @MainActor
+    func testAddingTwoViewsWithTheSameSlugKeepsTheFirst() {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("draft-ids-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let model = SettingsViewsModel(store: SavedViewsStore(directory: directory))
+        model.reload()
+
+        model.beginNewView(kind: .search)
+        model.editor?.name = "Team/Repo"
+        model.editor?.query = "is:pr"
+        model.commitEditing()
+        XCTAssertEqual(model.draft.filter { !$0.isBuiltin }.map(\.id), ["team-repo"])
+
+        model.beginNewView(kind: .search)
+        model.editor?.name = "Team Repo"
+        model.editor?.query = "is:pr label:bug"
+        model.commitEditing()
+
+        XCTAssertEqual(model.editorIssues.map(\.code), ["identifier_taken"],
+                       "the second view is refused instead of replacing the first")
+        XCTAssertNotNil(model.editor, "the editor stays open on the refusal")
+        XCTAssertEqual(model.draft.first { $0.id == "team-repo" }?.source.query, "is:pr",
+                       "the first view kept its own query")
+    }
+
 
 }
 
