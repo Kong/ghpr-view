@@ -423,6 +423,18 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertEqual(snapshot.load.document, first.load().document)
     }
 
+    func testEditingAHiddenPinnedViewPreservesItsVisibility() throws {
+        let hidden = SavedViewDefinition(id: "hidden-search", name: "Hidden", kind: .search,
+                                         source: SavedViewSource(query: "is:pr is:open"),
+                                         display: ViewDisplay(pinned: true), isHidden: true)
+        var draft = SavedViewDraft(editing: hidden)
+        draft.query = "is:pr is:closed"
+        let updated = try XCTUnwrap(SavedViewsDraftValidator.validate(draft, existing: nil).definition)
+        XCTAssertTrue(updated.isHidden)
+        XCTAssertTrue(updated.display.pinned)
+        XCTAssertEqual(updated.source.query, "is:pr is:closed")
+    }
+
     func testDraftValidationReportsStableCodes() {
         let draft = SavedViewDraft(name: "", kind: .search, query: "", refreshPolicy: ViewRefreshPolicy(intervalSeconds: 60, maxItems: 500))
         guard case .invalid(let issues) = SavedViewsDraftValidator.validate(draft, existing: nil) else {

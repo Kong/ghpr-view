@@ -583,8 +583,9 @@ final class SavedViewAPITests: XCTestCase {
                 updatedAt: Date(timeIntervalSince1970: 0)
             )
         }
-        let selected = selectFrom(items: items, target: SavedViewPRTarget(repository: "Kong/kong", number: 7))
+        let selected = selectFrom(items: items, target: SavedViewPRTarget(repository: "kong/KONG", number: 7))
         XCTAssertEqual(selected?.items.map(\.number), [7])
+        XCTAssertEqual(selected?.items.first?.repository, "Kong/kong")
         // The whole view's count survives; this request matched one PR.
         XCTAssertEqual(selected?.viewTotalCount, 37)
         XCTAssertEqual(selected?.matchedCount, 1)

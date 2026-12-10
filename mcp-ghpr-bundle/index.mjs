@@ -37190,8 +37190,9 @@ function registerSavedViewsTools(server2, transport) {
           limit: 1
         })
       );
+      const repository = input2.repository.toLowerCase();
       const item = response.viewQuery?.items.find(
-        (candidate) => candidate.repository === input2.repository && candidate.number === input2.number
+        (candidate) => candidate.repository.toLowerCase() === repository && candidate.number === input2.number
       );
       if (!item) {
         throw new SavedViewsToolError(

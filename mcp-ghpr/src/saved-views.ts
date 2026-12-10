@@ -463,8 +463,9 @@ export function registerSavedViewsTools(server: McpServer, transport: SavedViews
           limit: 1,
         }),
       );
+      const repository = input.repository.toLowerCase();
       const item = response.viewQuery?.items.find(
-        (candidate) => candidate.repository === input.repository && candidate.number === input.number,
+        (candidate) => candidate.repository.toLowerCase() === repository && candidate.number === input.number,
       );
       if (!item) {
         throw new SavedViewsToolError(

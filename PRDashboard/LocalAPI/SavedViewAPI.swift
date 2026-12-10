@@ -106,7 +106,9 @@ enum SavedViewPRSelector {
         detail: () -> SavedViewAPIPRDetail? = { nil },
         incompleteSources: [String] = []
     ) -> Result<SavedViewAPIViewQuery, SavedViewAPIRequestFailure> {
-        let matches = items.filter { $0.repository == target.repository && $0.number == target.number }
+        let matches = items.filter {
+            $0.number == target.number && $0.repository.caseInsensitiveCompare(target.repository) == .orderedSame
+        }
         guard let match = matches.first else {
             let details = LocalAPIErrorDetails(
                 viewID: view?.id,

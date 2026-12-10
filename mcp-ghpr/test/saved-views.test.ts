@@ -181,8 +181,9 @@ test("an unreadable source arrives as unknown rather than empty", async () => {
   try {
     const result = await client.callTool({
       name: "get_pr_blockers",
-      arguments: { view_id: "v", repository: "Kong/kong", number: 7 },
+      arguments: { view_id: "v", repository: "kong/KONG", number: 7 },
     });
+    assert.notEqual(result.isError, true, "repository casing must not hide the selected row");
     const content = result.structuredContent as {
       checks: { total: number | null };
       threads: { total: number | null };

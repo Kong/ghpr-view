@@ -107,6 +107,7 @@ struct SavedViewDraft: Equatable, Sendable {
     var display: ViewDisplay
     var refreshPolicy: ViewRefreshPolicy
     var notifications: ViewNotificationSettings
+    var isHidden: Bool
 
     init(
         existingID: String? = nil,
@@ -122,7 +123,8 @@ struct SavedViewDraft: Equatable, Sendable {
         blockerRules: ViewBlockerRules = ViewBlockerRules(),
         display: ViewDisplay = ViewDisplay(),
         refreshPolicy: ViewRefreshPolicy = ViewRefreshPolicy(),
-        notifications: ViewNotificationSettings = ViewNotificationSettings()
+        notifications: ViewNotificationSettings = ViewNotificationSettings(),
+        isHidden: Bool = false
     ) {
         self.existingID = existingID
         self.name = name
@@ -138,6 +140,7 @@ struct SavedViewDraft: Equatable, Sendable {
         self.display = display
         self.refreshPolicy = refreshPolicy
         self.notifications = notifications
+        self.isHidden = isHidden
     }
 
     init(editing view: SavedViewDefinition) {
@@ -155,7 +158,8 @@ struct SavedViewDraft: Equatable, Sendable {
             blockerRules: view.blockerRules,
             display: view.display,
             refreshPolicy: view.refreshPolicy,
-            notifications: view.notifications
+            notifications: view.notifications,
+            isHidden: view.isHidden
         )
     }
 }
@@ -404,7 +408,8 @@ enum SavedViewsDraftValidator {
             blockerRules: draft.blockerRules,
             display: draft.display,
             refreshPolicy: draft.refreshPolicy,
-            notifications: draft.notifications
+            notifications: draft.notifications,
+            isHidden: draft.isHidden
         )
 
         var warnings: [DraftWarning] = []
