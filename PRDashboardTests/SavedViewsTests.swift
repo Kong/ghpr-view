@@ -682,11 +682,21 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertFalse(model.hasChanges, "opening the editor for an unchanged view is not an edit yet")
     }
 
+    /// A refused edit is not an operation, so it may not carry a side effect either.
+    ///
+    /// This is the contract that separates the current `beginEdit` from the version that
+    /// cleared the pending slot before guarding: a view id the page may not edit leaves
+    /// everything else as it found it. Worth pinning because both versions pass the assertion
+    /// above, so a later refactor could move the line back without anything going red.
     @MainActor
     func testEditingABuiltinViewOpensNothing() {
         let model = editingModel(with: [search(id: "custom-1")])
+        model.pendingSlot = 3
+
         model.beginEdit("builtin-authored")
+
         XCTAssertNil(model.editor, "a built-in's definition is the app's, not the user's to rewrite")
+        XCTAssertEqual(model.pendingSlot, 3, "a refused edit leaves the slot it found alone")
     }
 
     @MainActor
