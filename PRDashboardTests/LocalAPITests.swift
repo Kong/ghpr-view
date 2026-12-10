@@ -806,7 +806,7 @@ final class LocalAPITests: XCTestCase {
         )
         owner.start()
         defer { owner.stop() }
-        XCTAssertTrue(waitForStart(owner, at: socketURL.path), "the owner must be listening before the loser tries")
+        XCTAssertTrue(owner.isListeningForTesting(), "the owner must be listening before the loser tries")
 
         let loser = LocalSocketServer(
             socketPath: socketURL.path,
@@ -850,10 +850,9 @@ final class LocalAPITests: XCTestCase {
         successor.start()
         defer { successor.stop() }
         XCTAssertTrue(
-            waitForStart(successor, at: socketURL.path),
-            "a start must take over the file a clean exit left behind"
+            successor.isListeningForTesting(),
+            "a start must take over the file a clean exit left behind: \(String(describing: successor.lastStartErrorForTesting()))"
         )
-        XCTAssertNil(successor.lastStartErrorForTesting())
     }
 
     /// The second shape, and the one an ownership test cannot catch: a server that *did* create the

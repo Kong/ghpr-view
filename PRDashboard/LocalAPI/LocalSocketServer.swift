@@ -31,9 +31,11 @@ final class LocalSocketServer {
     /// The Saved Views commands need the app's view state, which lives on the main actor.
     private let savedViewsProvider: (@MainActor (LocalAPIRequest, LocalAPICommand) -> LocalAPIResponse)?
     private let queue = DispatchQueue(label: "com.prdashboard.local-socket-server")
+    private let queueKey = DispatchSpecificKey<Bool>()
 
     private var listenFD: Int32 = -1
     private var acceptSource: DispatchSourceRead?
+    private var listenerClosed: DispatchGroup?
     #if DEBUG
     private var lastStartError: Error?
     #endif
@@ -48,6 +50,7 @@ final class LocalSocketServer {
         self.snapshotProvider = snapshotProvider
         self.reviewImporter = reviewImporter
         self.savedViewsProvider = savedViewsProvider
+        queue.setSpecific(key: queueKey, value: true)
     }
 
     deinit {
@@ -61,9 +64,19 @@ final class LocalSocketServer {
     }
 
     func stop() {
-        queue.sync {
+        if DispatchQueue.getSpecific(key: queueKey) == true {
+            // A source callback can release the last reference. Its own queue must remain free
+            // to run the cancel handler after that callback returns.
             stopOnQueue()
+            return
         }
+        let closed = queue.sync {
+            stopOnQueue()
+            return listenerClosed
+        }
+        // Dispatch cancels asynchronously. The path remains in the filesystem, but after stop
+        // returns it must no longer accept connections or prevent another instance taking it over.
+        closed?.wait()
     }
 
     private func startOnQueue() {
@@ -114,9 +127,13 @@ final class LocalSocketServer {
                 source.setEventHandler { [weak self] in
                     self?.acceptPendingConnections()
                 }
+                let closed = DispatchGroup()
+                closed.enter()
                 source.setCancelHandler {
                     close(fd)
+                    closed.leave()
                 }
+                listenerClosed = closed
                 acceptSource = source
                 source.resume()
 
@@ -224,6 +241,10 @@ final class LocalSocketServer {
 
     func lastStartErrorForTesting() -> Error? {
         queue.sync { lastStartError }
+    }
+
+    func isListeningForTesting() -> Bool {
+        queue.sync { listenFD >= 0 }
     }
     #endif
 
