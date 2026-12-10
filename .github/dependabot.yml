@@ -3,14 +3,14 @@ updates:
   - package-ecosystem: npm
     directory: /mcp-ghpr
     schedule:
-      interval: weekly
+      interval: daily
 
   - package-ecosystem: npm
     directory: /browser
     schedule:
-      interval: weekly
+      interval: daily
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: daily
