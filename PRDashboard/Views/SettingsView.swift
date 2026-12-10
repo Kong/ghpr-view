@@ -1646,23 +1646,23 @@ final class SettingsViewsModel: ObservableObject {
     @Published private(set) var editorIssues: [DraftValidationIssue] = []
 
     func beginNewView(kind: SavedViewKind = .search) {
-        // Any editor the user starts replaces the pending template drop: a slot waiting for a
-        // definition must not be claimed by an unrelated edit, so the intent is dropped here and
-        // only the drop handler sets it again, right after this call.
-        pendingSlot = nil
-        editorIssues = []
-        preview = nil
-        previewUnavailable = false
-        editor = SavedViewDraft(kind: kind)
+        beginEditing(SavedViewDraft(kind: kind))
     }
 
     func beginEdit(_ id: String) {
-        pendingSlot = nil
         guard let view = draft.first(where: { $0.id == id }), !view.isBuiltin else { return }
+        beginEditing(SavedViewDraft(editing: view))
+    }
+
+    private func beginEditing(_ draft: SavedViewDraft) {
+        // A template's slot and validation only apply to that editor. The drop handler sets them
+        // after opening a new editor, and opening any unrelated editor clears both.
+        pendingSlot = nil
+        templateRequestsOneLabel = false
         editorIssues = []
         preview = nil
         previewUnavailable = false
-        editor = SavedViewDraft(editing: view)
+        editor = draft
     }
 
     func cancelEditing() {

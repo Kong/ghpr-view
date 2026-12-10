@@ -689,6 +689,36 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertNil(model.editor, "a built-in's definition is the app's, not the user's to rewrite")
     }
 
+    @MainActor
+    func testReplacingALabelTemplateEditorDoesNotRequireALabelOrClaimItsSlot() {
+        let model = editingModel(with: [search(id: "custom-1")])
+        let originalSlots = model.draftSlots.pinnedViewIDs()
+        for kind in [SavedViewKind.search, .milestone] {
+            model.beginNewView()
+            model.pendingSlot = 3
+            model.templateRequestsOneLabel = true
+
+            model.beginNewView(kind: kind)
+            model.editor?.name = "Normal \(kind.rawValue)"
+            model.editor?.query = "is:pr"
+            model.editor?.milestoneRepo = "Kong/kong"
+            model.editor?.milestoneTitle = "Next"
+            model.commitEditing()
+            XCTAssertNil(model.editor, "a valid \(kind) needs no template label")
+            XCTAssertEqual(model.draftSlots.pinnedViewIDs(), originalSlots)
+        }
+
+        model.beginNewView()
+        model.pendingSlot = 3
+        model.templateRequestsOneLabel = true
+        model.beginEdit("custom-1")
+        model.editor?.query = "is:pr is:closed"
+        model.commitEditing()
+        XCTAssertNil(model.editor)
+        XCTAssertEqual(model.draft.first { $0.id == "custom-1" }?.source.query, "is:pr is:closed")
+        XCTAssertEqual(model.draftSlots.pinnedViewIDs(), originalSlots)
+    }
+
     // MARK: - The pending slot a template drop leaves
 
     @MainActor
