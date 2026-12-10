@@ -39,6 +39,7 @@ final class SavedViewsAppContext {
     private let controller: SavedViewUIStateController
     private(set) var views: [SavedViewDefinition] = []
     private(set) var lastLoad: SavedViewsLoad?
+    private var catalogIsAuthoritative = false
     /// The running panel reads committed definitions; Settings runs the same adapter on its draft.
     var menuBarSlots: PinnedSlots { PinnedSlotsAdapter.slots(from: views) }
     /// This round's pull requests, built once. `nil` until a round has been handed over.
@@ -69,9 +70,19 @@ final class SavedViewsAppContext {
     /// Re-read `views.json` and hand the same views to both surfaces. No network, no evaluation.
     func reloadViews() {
         guard let store else { return }
-        let loaded = store.load()
+        let snapshot = store.snapshot()
+        let loaded: SavedViewsLoad
+        if case .unreadable = snapshot.load.problem {
+            // Preserve the configured recovery path without treating its fallback as a deletion.
+            loaded = store.load()
+        } else {
+            loaded = snapshot.load
+        }
         lastLoad = loaded
         views = loaded.document.views
+        // A missing file or a partially decoded catalog cannot establish which views were deleted.
+        catalogIsAuthoritative = snapshot.revision != 0 && snapshot.load.problem == nil
+            && snapshot.load.diagnostics.isEmpty
         push(evaluation: lastEvaluation, load: loadState)
     }
 
@@ -125,7 +136,8 @@ final class SavedViewsAppContext {
     }
 
     private func push(evaluation: SavedViewsEvaluation?, load: SavedViewLoadState) {
-        coordinator.update(views: views, evaluation: evaluation, load: load)
+        coordinator.update(views: views, evaluation: evaluation, load: load,
+                           catalogIsAuthoritative: catalogIsAuthoritative)
         workspace.roundDidChange()
     }
 }

@@ -59,15 +59,16 @@ final class SavedViewUIStateController: ObservableObject {
 
     // MARK: - Catalog
 
-    /// Called after Settings saved `views.json` successfully.
+    /// Update the catalog used for selection and shortcuts, even when it is only a fallback.
     ///
     /// Pruning happens here and only here, and only for ids the caller's catalog no longer contains:
     /// a hidden view, a view this surface cannot show, and a catalog that failed to load all keep
     /// their filter, pin order and anchor.
-    func viewsDidChange(_ items: [SavedViewListItem]) {
+    func viewsDidChange(_ items: [SavedViewListItem], catalogIsAuthoritative: Bool = true) {
         catalog = items
-        state.pruneViewsDeletedFromCatalog(keeping: Set(items.map(\.id)))
         viewCatalogRevision += 1
+        guard catalogIsAuthoritative else { return }
+        state.pruneViewsDeletedFromCatalog(keeping: Set(items.map(\.id)))
         persist()
     }
 

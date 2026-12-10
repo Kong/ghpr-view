@@ -47,7 +47,8 @@ final class SavedViewsUICoordinator {
     func update(
         views: [SavedViewDefinition],
         evaluation: SavedViewsEvaluation?,
-        load: SavedViewLoadState
+        load: SavedViewLoadState,
+        catalogIsAuthoritative: Bool = true
     ) {
         let catalog = SavedViewListItem.catalog(views)
         items = catalog
@@ -63,7 +64,7 @@ final class SavedViewsUICoordinator {
             Dictionary(answer.views.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         } ?? [:]
         self.load = load
-        controller.viewsDidChange(catalog)
+        controller.viewsDidChange(catalog, catalogIsAuthoritative: catalogIsAuthoritative)
     }
 
     /// What this surface draws for one view, or nil when this round has no evaluation for it.

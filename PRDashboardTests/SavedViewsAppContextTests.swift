@@ -134,4 +134,51 @@ final class SavedViewsAppContextTests: XCTestCase {
         XCTAssertEqual(context.coordinator.rendered(viewID: "alpha", on: .menuBar)?.allRows.map(\.ref.number), [7])
         XCTAssertEqual(context.workspace.columns(for: "alpha")?.rows.map(\.ref.number), [7])
     }
+
+    func testFallbackCatalogKeepsPersistedCustomUIStateUntilAnAuthoritativeDeletion() throws {
+        let store = SavedViewsStore(directory: directory)
+        let stateStore = SavedViewUIStateStore(directory: directory)
+        let id = "custom-search"
+        let definition = SavedViewDefinition(id: id, name: "Custom", kind: .search,
+                                             source: SavedViewSource(query: "is:open"))
+        try store.upsert(definition)
+        let originalCatalog = try Data(contentsOf: store.fileURL)
+
+        let context = makeContext()
+        context.reloadViews()
+        let controller = context.panelContext(openViewsSettings: {}).controller
+        let row = SavedViewRowRef(repository: "Kong/kong", number: 42)
+        controller.setFilter(SavedViewQuickFilter(text: "forty-two"), for: id)
+        controller.togglePin(row, in: id)
+        controller.setScrollAnchor(row, for: id)
+        controller.commitScrollAnchors()
+        let originalState = try Data(contentsOf: stateStore.fileURL)
+
+        func assertFallbackPreservesState() throws {
+            // Repeat the full refresh path so a later fallback cannot accidentally prune it.
+            context.reloadViews()
+            context.refresh(evaluation: round([]), load: .failed("no catalog"))
+            XCTAssertFalse(context.views.contains { $0.id == id })
+            XCTAssertEqual(try Data(contentsOf: stateStore.fileURL), originalState)
+        }
+        try Data("{invalid".utf8).write(to: store.fileURL)
+        try assertFallbackPreservesState()
+        try Data("{\"version\":999,\"views\":[]}".utf8).write(to: store.fileURL)
+        try assertFallbackPreservesState()
+        try FileManager.default.removeItem(at: store.fileURL)
+        try assertFallbackPreservesState()
+
+        try originalCatalog.write(to: store.fileURL)
+        context.reloadViews()
+        XCTAssertEqual(controller.filter(for: id).text, "forty-two")
+        XCTAssertTrue(controller.pinOrder(for: id).contains(row))
+        XCTAssertEqual(controller.scrollAnchor(for: id), row)
+
+        try store.delete(id: id)
+        context.reloadViews()
+        XCTAssertFalse(controller.filter(for: id).isActive)
+        XCTAssertFalse(controller.pinOrder(for: id).contains(row))
+        XCTAssertNil(controller.scrollAnchor(for: id))
+    }
+
 }
