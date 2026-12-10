@@ -2015,7 +2015,10 @@ struct SettingsViewsSection: View {
                         guard index < occupants.count else { return "" }
                         switch occupants[index] {
                         // The bar says where the drag came from, so the drop never has to guess.
-                        case .view(let id), .unknown(let id): return "bar:" + id
+                        // Through the encoder, so a cell dragged off the bar and a pool row
+                        // cannot drift into two different spellings of their origin.
+                        case .view(let id), .unknown(let id):
+                            return SavedViewsRail.DragPayload.encode(id, from: .bar)
                         case .fixed, .empty: return ""
                         }
                     },
