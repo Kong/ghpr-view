@@ -31,7 +31,7 @@ The menu has one row of up to four tabs. **All** always occupies the first slot.
 
 Open **Settings → Views** to arrange the rail. Drag from the Built-in or Custom pool to pin a view. Drag between slots to reorder, or out of the rail to unpin. A new view inserted into a rail with room shifts the other pins. When all three slots are occupied, dropping a new view on a slot replaces that pin. Dragging a Labels or Milestone template opens an editor. Labels takes one exact label and Milestone takes a repository and milestone. Press **Save** to apply your edits. If you leave or close Settings with edits pending, it asks what to do with them.
 
-My PRs and Reviews start pinned on a fresh setup. A tab can show a count for its own rule when the app has enough evidence. Click the number to filter to the matching PRs and click it again to clear that filter. **All** shows its total without a number filter. PR rows show rule blockers alongside existing review and CI information.
+My PRs and Reviews start pinned on a fresh setup. A tab can show a count with a small icon for its rule when the app has enough evidence. Click the number to filter to the matching PRs and click it again to clear that filter. **All** shows its total without a number filter. PR rows show rule blockers alongside existing review and CI information.
 
 | View | Membership and count |
 | --- | --- |
