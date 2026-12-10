@@ -115,7 +115,8 @@ final class PanelInteractionCoordinator: ObservableObject {
     /// rows are not on screen in this state. Standing down is the only honest answer:
     /// opening a row the reader cannot see is a wrong action, and guessing which
     /// saved-view row was meant would be a second guess on top of the first.
-    var savedViewListIsDisplayed = false
+    var isSavedViewListDisplayed: (() -> Bool)?
+    private var savedViewListIsDisplayed: Bool { isSavedViewListDisplayed?() == true }
     var onRefresh: (() -> Void)?
     var onOpenSettings: (() -> Void)?
     var onOpenRow: ((Int) -> Void)?

@@ -381,12 +381,7 @@ struct PRPanelSavedViewsArea: View {
         _controller = ObservedObject(wrappedValue: context.controller)
     }
 
-    private var selectedViewID: String? {
-        // The generic Saved View resolver falls back to the first visible view for Workspace.
-        // In the rail, the fixed All cell owns that fallback and is selected by storing nil.
-        let selection = controller.selection(on: .menuBar)
-        return selection.fallback == nil ? selection.viewID : nil
-    }
+    private var selectedViewID: String? { controller.menuBarListViewID }
 
     private var activePriorityReading: SlotReading? {
         guard let selectedViewID, selectedViewID == priorityViewID,
@@ -453,11 +448,10 @@ struct PRPanelSavedViewsArea: View {
         }
         .onChange(of: selectedViewID) { id in
             if id != priorityViewID { priorityViewID = nil }
-            interaction?.savedViewListIsDisplayed = id != nil
         }
         .onAppear {
             let priority = $priorityViewID
-            interaction?.savedViewListIsDisplayed = selectedViewID != nil
+            interaction?.isSavedViewListDisplayed = { [weak controller] in controller?.menuBarListViewID != nil }
             interaction?.onClearSavedViewPriority = {
                 guard priority.wrappedValue != nil else { return false }
                 priority.wrappedValue = nil
@@ -466,7 +460,7 @@ struct PRPanelSavedViewsArea: View {
         }
         .onDisappear {
             interaction?.onClearSavedViewPriority = nil
-            interaction?.savedViewListIsDisplayed = false
+            interaction?.isSavedViewListDisplayed = nil
         }
     }
 }

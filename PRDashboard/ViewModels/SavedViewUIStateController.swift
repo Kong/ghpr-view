@@ -78,6 +78,12 @@ final class SavedViewUIStateController: ObservableObject {
         state.selection(on: surface, available: catalog)
     }
 
+    /// A fallback in the menu bar means the fixed All list, not the workspace's first view.
+    var menuBarListViewID: String? {
+        let selection = selection(on: .menuBar)
+        return selection.fallback == nil ? selection.viewID : nil
+    }
+
     func select(_ viewID: String?, on surface: SavedViewSurface) {
         state.select(viewID, on: surface)
         persist()
