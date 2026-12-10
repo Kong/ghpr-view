@@ -9,7 +9,7 @@
     "test:e2e": "playwright test"
   },
   "devDependencies": {
-    "@playwright/test": "^1.62.1",
+    "@playwright/test": "^1.65.2",
     "happy-dom": "^21.0.4"
   }
 }
