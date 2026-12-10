@@ -1568,6 +1568,12 @@ final class SettingsViewsModel: ObservableObject {
     }
 
     func reload() {
+        cancelEditing()
+        errorMessage = nil
+        readCatalog()
+    }
+
+    private func readCatalog() {
         let snapshot = store.snapshot()
         currentDocument = snapshot.load.document
         saved = snapshot.load.document.views
@@ -1587,10 +1593,6 @@ final class SettingsViewsModel: ObservableObject {
     /// means the next visit to the page shows an edit the user already said no to.
     func discardEverything() {
         cancelEditing()
-        editor = nil
-        editorIssues = []
-        pendingSlot = nil
-        templateRequestsOneLabel = false
         cancel()
     }
 
@@ -1798,7 +1800,7 @@ final class SettingsViewsModel: ObservableObject {
         do {
             try store.applyViews(draft, expectedRevision: baseRevision)
             errorMessage = nil
-            reload()
+            readCatalog()
             // Only after the write succeeded: a failed save leaves the previous views in force, and
             // re-evaluating then would draw a change the user does not have.
             onSaved?()

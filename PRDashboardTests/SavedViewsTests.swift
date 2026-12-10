@@ -914,6 +914,52 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertEqual(model.draft, model.saved)
     }
 
+    @MainActor
+    func testReloadDiscardsTheEditorBeforeAdoptingNewerSavedViews() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = SavedViewsStore(directory: directory)
+        let model = SettingsViewsModel(store: store)
+        model.beginNewView()
+        model.editor?.name = "Original"
+        model.editor?.query = "is:open"
+        XCTAssertTrue(model.saveNow())
+        let id = try XCTUnwrap(model.saved.first { !$0.isBuiltin }?.id)
+
+        model.beginEdit(id)
+        model.editor?.name = "Unsaved edit"
+        model.pendingSlot = 2
+        model.templateRequestsOneLabel = true
+
+        let otherModel = SettingsViewsModel(store: store)
+        otherModel.rename(id, to: "Saved elsewhere")
+        XCTAssertTrue(otherModel.saveNow())
+        model.reload()
+
+        XCTAssertFalse(model.hasUnsavedWork)
+        XCTAssertNil(model.editor)
+        XCTAssertNil(model.pendingSlot)
+        XCTAssertFalse(model.templateRequestsOneLabel)
+        XCTAssertTrue(model.editorIssues.isEmpty)
+        XCTAssertTrue(model.saveNow())
+        XCTAssertEqual(SettingsViewsModel(store: store).saved.first { $0.id == id }?.name, "Saved elsewhere")
+    }
+
+    @MainActor
+    func testSavingListChangesKeepsAnOpenEditor() {
+        let model = pendingSlotModel()
+        model.beginNewView()
+        model.editor?.name = "Still editing"
+        model.togglePin(BuiltinViews.authoredID)
+        XCTAssertTrue(model.hasChanges)
+
+        model.save()
+
+        XCTAssertFalse(model.hasChanges)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.editor?.name, "Still editing")
+    }
+
     // MARK: - A quoted value stays whole when an unrelated control changes
 
     func testChangingAnUnrelatedConditionKeepsAQuotedLabelWhole() {
