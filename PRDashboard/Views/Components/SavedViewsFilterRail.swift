@@ -190,6 +190,13 @@ private struct RailCell: View {
         // tree or share `rail-slot-<id>` with the title button, and `firstMatch` would be a coin
         // toss. The words keep their own button so a test can read where they sit and prove they
         // are centred; the gesture covers everything the words do not.
+        //
+        // One consequence to keep in mind, because it is deliberate: the element named
+        // `rail-slot-<id>` is the words, so its frame is narrower than the area that answers a
+        // click. Reading that frame as "how wide this slot is" would be wrong. The two are held
+        // together by `testAClickInTheSpaceBesideTheWordsStillSelectsTheCell`, which clicks 12pt
+        // outside the element and requires the view to switch — measuring the element cannot say
+        // this, clicking can.
         .onTapGesture { if isEnabled { onSelect(item.id) } }
         .background {
             // Without the glass (Reduce Transparency, or an OS older than 26) the selection still

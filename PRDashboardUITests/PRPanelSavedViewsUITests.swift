@@ -346,6 +346,7 @@ final class PRPanelSavedViewsUITests: XCTestCase {
         // right drags the words left of the cell's centre by half the number's width. Asserting the
         // words alone would therefore fail on a correct layout — and, worse, would pass on a layout
         // that centred the words and let the number hang past the edge.
+        let numberBox = element(app, "rail-count-builtin-all")
         let wholeGroup = groupCentre(app, wholeList)
         let milestoneGroup = groupCentre(app, milestone)
         XCTAssertEqual(wholeGroup, grid.cell(wholeIndex).midX, accuracy: 6,
@@ -356,14 +357,23 @@ final class PRPanelSavedViewsUITests: XCTestCase {
                        + "group \(milestoneGroup), cell centre \(grid.cell(milestoneIndex).midX)")
         XCTAssertTrue(badge.exists)
 
-        // A box grown to the cell's width is centred by the cell while its words sit at the box's
-        // left edge, and no frame in the accessibility tree can tell that apart from a hugging box
-        // that really is centred — the box's own leading edge is what the first assertion reads.
-        // A box narrower than its cell, centred in it, has its words centred too; the width bound is
-        // what closes that gap, and it is the mutation this case was checked against.
-        XCTAssertLessThan(wholeList.frame.width, grid.cell(wholeIndex).width * 0.6,
-                          "The whole-list title's box must hug its words, not fill the cell: "
-                          + "box \(wholeList.frame.width)pt of a \(grid.cell(wholeIndex).width)pt cell")
+        // A box grown to fill the cell is centred by the cell while its words sit at the box's left
+        // edge, and no frame in the accessibility tree can tell that apart from a hugging box that
+        // really is centred — the box's own leading edge is what the assertion above reads.
+        //
+        // So the box must not fill the cell. The bound is the width a filling box would have (the
+        // cell minus the number's own box and the spacing before it), not a round percentage: this
+        // is the mutation the case was checked against, and a filling box lands about 9pt above it.
+        // The number box must be there: a missing one would turn the bound below into "narrower than
+        // the whole cell", which is looser than the thing this asserts, and would let the case pass
+        // while the group it is about is not on screen at all.
+        XCTAssertTrue(numberBox.exists, "The whole-list cell carries a number in this fixture")
+        // The gap is measured, not restated: a spacing constant changed in the view would otherwise
+        // widen this bound and quietly weaken it.
+        let fillWidth = grid.cell(wholeIndex).width - (numberBox.frame.width + (numberBox.frame.minX - wholeList.frame.maxX))
+        XCTAssertLessThan(wholeList.frame.width, fillWidth - 8,
+                          "The whole-list title's box must hug its words, not fill its cell: box "
+                          + "\(wholeList.frame.width)pt, a filling box would be about \(fillWidth)pt")
     }
 
     /// A click in the space beside the words still switches the view.
