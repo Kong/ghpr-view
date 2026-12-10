@@ -895,8 +895,41 @@ final class MacOSUIUXTests: XCTestCase {
 
     /// The built-in row both tests drive. Pinning anything else would let an
     /// unrelated view satisfy a global "is anything pinned" check.
+    /// The label of the segment a segmented picker has selected.
+    ///
+    /// The segments of an `NSSegmentedControl` do not report `isSelected` under XCUITest — it
+    /// stays false on every one of them — but the selected segment's `value` is 1 and the
+    /// others are 0, which is the only signal this control offers.
+    private func waitForSelectedSegment(of picker: XCUIElement, toBe expected: String,
+                                       timeout: TimeInterval = 5) -> String? {
+        let deadline = Date().addingTimeInterval(timeout)
+        var current = selectedSegment(of: picker)
+        while current != expected, Date() < deadline {
+            usleep(100_000)
+            current = selectedSegment(of: picker)
+        }
+        return current
+    }
+
+    private func selectedSegment(of picker: XCUIElement) -> String? {
+        picker.radioButtons.allElementsBoundByIndex.first {
+            ($0.value as? NSNumber)?.intValue == 1 || ($0.value as? Int) == 1
+        }?.label
+    }
+
+    /// The shortcut a row currently shows, read from the label the page draws next to it.
+    private func shortcutLabel(in row: XCUIElement, id: String) -> String? {
+        let shortcut = row.descendants(matching: .any)
+            .matching(identifier: "settings-view-shortcut-\(id)").firstMatch
+        guard shortcut.waitForExistence(timeout: 5) else { return nil }
+        return shortcut.staticTexts.firstMatch.exists
+            ? shortcut.staticTexts.firstMatch.label
+            : (controlValue(shortcut) ?? shortcut.label)
+    }
+
     private static let authoredRow = "settings-view-row-builtin-authored"
 
+    /// The pin control inside one row, plus the label it will carry once clicked.
     private func openViewsPage(_ app: XCUIApplication) {
         app.windows["UIUX Fixtures"].buttons["uiux-open-settings"].click()
         XCTAssertTrue(app.windows["Settings"].waitForExistence(timeout: 5))
@@ -935,6 +968,10 @@ final class MacOSUIUXTests: XCTestCase {
         toggle.control.click()
         XCTAssertTrue(row.buttons[toggle.afterClick].firstMatch.waitForExistence(timeout: 3),
             "The row must flip to the other pin state before saving")
+        // Which state the flip leaves the row in depends on the built-in's default, so the file
+        // has to carry the state the page now shows, not a fixed value: asserting a constant
+        // would test the default rather than the draft.
+        let pinnedAfterFlip = toggle.afterClick == "Unpin"
 
         element(app, "settings-views-save").click()
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path),
@@ -943,8 +980,8 @@ final class MacOSUIUXTests: XCTestCase {
         let document = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
         let views = document?["views"] as? [[String: Any]] ?? []
         let saved = views.first { ($0["id"] as? String) == "builtin-authored" }
-        XCTAssertEqual((saved?["display"] as? [String: Any])?["pinToMenuBar"] as? Bool, true,
-            "Save must persist the pin this row's draft added")
+        XCTAssertEqual((saved?["display"] as? [String: Any])?["pinToMenuBar"] as? Bool, pinnedAfterFlip,
+            "Save must persist the pin state this row's draft ended in")
     }
 
     func testViewsTabAsksBeforeDiscardAndWindowSaveWritesTheViewsDraft() throws {
@@ -1022,18 +1059,24 @@ final class MacOSUIUXTests: XCTestCase {
         openViewsPage(first)
         let row = element(first, Self.authoredRow)
         XCTAssertTrue(row.waitForExistence(timeout: 5))
+        // Authored is pinned by default, so unpinning it is a real change, which the page
+        // needs before Save writes anything. Review Requested keeps its pin, so this test
+        // also covers the shortcut a *pinned* row carries on both sides of the restart.
         let toggle = pinToggle(in: row)
         toggle.control.click()
         XCTAssertTrue(row.buttons[toggle.afterClick].firstMatch.waitForExistence(timeout: 3))
+        let unpinnedShortcut = row.descendants(matching: .any)
+            .matching(identifier: "settings-view-shortcut-builtin-authored").firstMatch
+        XCTAssertFalse(unpinnedShortcut.exists, "An unpinned view carries no shortcut")
+
+        let pinnedRow = element(first, "settings-view-row-builtin-review-requested")
+        XCTAssertTrue(pinnedRow.waitForExistence(timeout: 5))
+        let shortcutBefore = shortcutLabel(in: pinnedRow, id: "builtin-review-requested")
+        XCTAssertNotNil(shortcutBefore, "A pinned row shows the shortcut it holds in the bar")
+        // `All` holds the first slot for good, so no view is at ⌘1.
+        XCTAssertNotEqual(shortcutBefore, "\u{2318}1", "All keeps ⌘1")
+
         element(first, "settings-views-save").click()
-        let shortcut = element(first, "settings-view-shortcut-builtin-authored")
-        XCTAssertTrue(shortcut.waitForExistence(timeout: 5),
-            "A pinned view shows its menu bar shortcut")
-        let savedShortcut = shortcut.staticTexts.firstMatch.exists
-            ? shortcut.staticTexts.firstMatch.label
-            : (controlValue(shortcut) ?? shortcut.label)
-        XCTAssertEqual(savedShortcut, "\u{2318}1",
-            "The only pinned view takes the first shortcut")
         first.terminate()
 
         let second = launch(count: 3, environment: ["GHPR_VIEWS_DIR": dir.path])
@@ -1042,16 +1085,13 @@ final class MacOSUIUXTests: XCTestCase {
         let reopened = element(second, Self.authoredRow)
         XCTAssertTrue(reopened.waitForExistence(timeout: 5))
         XCTAssertTrue(reopened.buttons[toggle.afterClick].firstMatch.waitForExistence(timeout: 5),
-            "The saved pin survives a restart")
-        let reopenedShortcut = element(second, "settings-view-shortcut-builtin-authored")
-        XCTAssertTrue(reopenedShortcut.waitForExistence(timeout: 5),
-            "The saved shortcut survives a restart")
-        let reopenedLabel = reopenedShortcut.staticTexts.firstMatch.exists
-            ? reopenedShortcut.staticTexts.firstMatch.label
-            : (controlValue(reopenedShortcut) ?? reopenedShortcut.label)
-        XCTAssertEqual(reopenedLabel, savedShortcut,
-            "The shortcut this row carries is unchanged after a restart")
+            "The saved pin state survives a restart: the row offers \(toggle.afterClick) again")
+        let reopenedPinnedRow = element(second, "settings-view-row-builtin-review-requested")
+        XCTAssertTrue(reopenedPinnedRow.waitForExistence(timeout: 5))
+        XCTAssertEqual(shortcutLabel(in: reopenedPinnedRow, id: "builtin-review-requested"), shortcutBefore,
+            "The pinned view keeps the same shortcut position across a restart")
     }
+
 
     /// Saving a draft whose revision is behind the file is refused and the file keeps
     /// the other writer's bytes. Editing first matters twice: Save is disabled on an
@@ -1159,6 +1199,8 @@ final class MacOSUIUXTests: XCTestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 5), "The editor opens for a new view")
         name.click()
         name.typeText("Preview check")
+        // The click has to reach the field: typing lands here, not in whatever else has focus.
+        XCTAssertEqual(controlValue(name), "Preview check")
         let query = element(app, "settings-view-editor-query")
         query.click()
         query.typeText("is:pr is:open")
@@ -1193,6 +1235,8 @@ final class MacOSUIUXTests: XCTestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.click()
         name.typeText("Unknown check")
+        // The click has to reach the field: typing lands here, not in whatever else has focus.
+        XCTAssertEqual(controlValue(name), "Unknown check")
         let query = element(app, "settings-view-editor-query")
         query.click()
         query.typeText("is:pr")
@@ -1229,6 +1273,8 @@ final class MacOSUIUXTests: XCTestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.click()
         name.typeText("Unsaved draft")
+        // The click has to reach the field: typing lands here, not in whatever else has focus.
+        XCTAssertEqual(controlValue(name), "Unsaved draft")
         let query = element(app, "settings-view-editor-query")
         query.click()
         query.typeText("is:pr")
@@ -1273,6 +1319,8 @@ final class MacOSUIUXTests: XCTestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.click()
         name.typeText("Conditions check")
+        // The click has to reach the field: typing lands here, not in whatever else has focus.
+        XCTAssertEqual(controlValue(name), "Conditions check")
         let query = element(app, "settings-view-editor-query")
         query.click()
         query.typeText("is:pr is:open")
@@ -1290,10 +1338,9 @@ final class MacOSUIUXTests: XCTestCase {
         query.click()
         query.typeKey("a", modifierFlags: .command)
         query.typeText("is:open")
-        let openSegment = state.radioButtons["Open"]
-        XCTAssertTrue(openSegment.isSelected,
+        XCTAssertEqual(controlValue(query), "is:open", "Select-all and retype has to replace the query")
+        XCTAssertEqual(waitForSelectedSegment(of: state, toBe: "Open"), "Open",
             "Typing a state back into the query has to select it in the form")
-        XCTAssertFalse(state.radioButtons["Closed"].isSelected)
     }
 
     func testSettingsFivePagesAndWindowReuseResetNavigation() {

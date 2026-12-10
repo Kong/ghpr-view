@@ -2184,6 +2184,10 @@ enum SettingsPreviewFixture {
 /// without committing leaves both the page's draft and `views.json` as they were.
 private struct SettingsViewEditor: View {
     @ObservedObject var model: SettingsViewsModel
+    /// A click on the name field does not make it the first responder, while a click on the
+    /// fields below it does, so the editor hands the field focus when it appears: the field
+    /// the user came for is the field they type into.
+    @FocusState private var nameHasFocus: Bool
 
     var body: some View {
         if let draft = model.editor {
@@ -2192,6 +2196,7 @@ private struct SettingsViewEditor: View {
                     .font(.headline)
 
                 TextField("Name", text: binding(\.name, fallback: ""))
+                    .focused($nameHasFocus)
                     .accessibilityIdentifier("settings-view-editor-name")
 
                 Picker("Kind", selection: binding(\.kind, fallback: .search)) {
@@ -2267,6 +2272,12 @@ private struct SettingsViewEditor: View {
                             .accessibilityIdentifier("settings-view-preview-incomplete")
                     }
                 }
+            }
+            .task {
+                // The form lays the editor out after the first pass; focusing any earlier is
+                // dropped on the floor. This is the delay that makes the field take focus.
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                nameHasFocus = true
             }
         }
     }
