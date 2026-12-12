@@ -621,6 +621,9 @@ struct TeamOpsInput: Equatable, Sendable {
     /// The filter's hit set. Cards and standup buckets follow it; the tables do not.
     var visiblePRIDs: Set<PRKey>
     var rules: BlockerRules
+    /// What happened to the team-roster sync in this pass. Passed in rather than observed, so the
+    /// roster precedence stays a pure function of the input.
+    var syncOutcome: TeamSyncOutcome
     /// Injected: the aggregator never reads a clock.
     var now: Date
     /// Injected: never `Calendar.current`.
@@ -632,6 +635,7 @@ struct TeamOpsInput: Equatable, Sendable {
         allPRs: [PRSnapshot],
         visiblePRIDs: Set<PRKey>,
         rules: BlockerRules = BlockerRules(),
+        syncOutcome: TeamSyncOutcome = .notAttempted,
         now: Date,
         calendar: Calendar
     ) {
@@ -640,6 +644,7 @@ struct TeamOpsInput: Equatable, Sendable {
         self.allPRs = allPRs
         self.visiblePRIDs = visiblePRIDs
         self.rules = rules
+        self.syncOutcome = syncOutcome
         self.now = now
         self.calendar = calendar
     }

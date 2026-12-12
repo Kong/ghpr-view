@@ -299,6 +299,292 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertThrowsError(try store.applyProfiles(snapshot.document, expectedRevision: snapshot.revision))
     }
 
+    // MARK: - Unknown fields from a newer build
+
+    /// A file that decodes cleanly and then carries keys this build does not model, at two depths.
+    ///
+    /// Built by injecting into a real encoding rather than by hand: a hand-written document that
+    /// fails to decode makes every assertion downstream pass for the wrong reason (the store
+    /// simply refuses to write), which is exactly the trap this test exists to avoid.
+    private func writeFileWithUnknownFieldsNested() throws {
+        var document = ProfilesDocument(
+            profiles: [
+                Profile(
+                    id: "kept",
+                    name: "Kept",
+                    kind: .team,
+                    // §2.3 / errata E9: a team-role profile may leave the hand-written roster
+                    // empty when its members come from the sync; a manual roster may not.
+                    teamContext: TeamContext(memberSource: .githubTeam, members: [])
+                )
+            ]
+        )
+        document.activeProfileID = "kept"
+
+        var object = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: ProfilesCodec.encode(document)) as? [String: Any]
+        )
+        object["futureTopLevel"] = ["a": 1]
+        var profiles = try XCTUnwrap(object["profiles"] as? [Any])
+        var profile = try XCTUnwrap(profiles[0] as? [String: Any])
+        var teamContext = try XCTUnwrap(profile["teamContext"] as? [String: Any])
+        teamContext["futureMemberField"] = 7
+        profile["teamContext"] = teamContext
+        profiles[0] = profile
+        object["profiles"] = profiles
+
+        try JSONSerialization
+            .data(withJSONObject: object, options: [.sortedKeys])
+            .write(to: profilesURL)
+    }
+
+    private func writeFileWithUnknownFields() throws {
+        let json = """
+        {
+          "schemaVersion" : 2,
+          "activeProfileID" : "kept",
+          "futureTopLevel" : { "a" : 1 },
+          "profiles" : [
+            {
+              "id" : "kept",
+              "name" : "Kept",
+              "kind" : "personal",
+              "views" : [],
+              "defaultBlockerRules" : {
+                "staleHours" : 48, "unassignedReviewHours" : 24, "treatDraftAsBlocked" : false,
+                "excludeWeekendsForStaleness" : true, "ignoreBotOnlyThreads" : true,
+                "treatOptionalCIFailureAsBlocked" : false, "allowReadyWithoutReview" : false
+              },
+              "notificationMode" : "normal",
+              "inactiveBehavior" : { "polling" : "suspend", "badge" : "exclude", "notifications" : "mute" },
+              "futureProfileKey" : "kept"
+            }
+          ]
+        }
+        """
+        try Data(json.utf8).write(to: profilesURL)
+    }
+
+    func testUnknownFieldsAreCarriedThroughARewrite() throws {
+        try writeFileWithUnknownFields()
+        let store = store()
+        let snapshot = store.snapshot()
+        XCTAssertFalse(
+            snapshot.extras.isEmpty,
+            "unknown keys were not noticed; problem=\(String(describing: snapshot.problem)) diagnostics=\(snapshot.diagnostics.map(\.message))"
+        )
+
+        var renamed = snapshot.document
+        renamed.profiles[0].name = "Renamed"
+        _ = try store.applyProfiles(renamed, expectedRevision: snapshot.revision)
+
+        let json = try XCTUnwrap(String(data: try XCTUnwrap(fileBytes()), encoding: .utf8))
+        XCTAssertTrue(json.contains("futureTopLevel"), "a top-level key from a newer build is not dropped")
+        XCTAssertTrue(json.contains("futureProfileKey"), "nor a profile-level key")
+        XCTAssertTrue(json.contains("Renamed"), "and the real edit still lands")
+    }
+
+    func testAFileWithoutUnknownFieldsKeepsThePlainEncoding() throws {
+        let store = store()
+        let snapshot = store.snapshot()
+        let written = try store.applyProfiles(snapshot.document, expectedRevision: snapshot.revision)
+
+        XCTAssertTrue(written.extras.isEmpty)
+        XCTAssertEqual(try ProfilesCodec.encode(written.document), try XCTUnwrap(fileBytes()))
+    }
+
+    func testAnUnknownKeyNestedInsideAKnownObjectIsKeptToo() throws {
+        try writeFileWithUnknownFieldsNested()
+        let store = store()
+        let snapshot = store.snapshot()
+        XCTAssertFalse(snapshot.extras.isEmpty, "a key nested two levels down is still unknown")
+
+        var renamed = snapshot.document
+        renamed.profiles[0].name = "Renamed"
+        _ = try store.applyProfiles(renamed, expectedRevision: snapshot.revision)
+
+        let json = try XCTUnwrap(String(data: try XCTUnwrap(fileBytes()), encoding: .utf8))
+        XCTAssertTrue(json.contains("futureMemberField"), "a key inside teamContext is not dropped")
+        XCTAssertTrue(json.contains("futureTopLevel"), "the top-level one is still there")
+        XCTAssertTrue(json.contains("Renamed"))
+    }
+
+    func testAProfileThatDisappearsTakesItsNestedUnknownKeysWithIt() throws {
+        try writeFileWithUnknownFieldsNested()
+        let store = store()
+        let snapshot = store.snapshot()
+
+        var replaced = snapshot.document
+        replaced.profiles = [Profile(id: "other", name: "Other", kind: .personal)]
+        replaced.activeProfileID = "other"
+        _ = try store.applyProfiles(replaced, expectedRevision: snapshot.revision)
+
+        let json = try XCTUnwrap(String(data: try XCTUnwrap(fileBytes()), encoding: .utf8))
+        XCTAssertFalse(json.contains("futureMemberField"), "a deleted profile's nested keys go with it")
+        XCTAssertTrue(json.contains("futureTopLevel"), "the document-level key is not tied to one profile")
+    }
+
+    func testThePackageRoundTripsThroughImportAndExportAgain() throws {
+        let store = try seededStore()
+        let exported = try store.exportPackage(profileID: "kong-team")
+        let first = try store.importProfile(exported)
+        let reExported = try store.exportPackage(profileID: first.importedID)
+        let second = try store.importProfile(reExported)
+
+        let document = store.snapshot().document
+        let a = try XCTUnwrap(document.profile(id: first.importedID))
+        let b = try XCTUnwrap(document.profile(id: second.importedID))
+
+        XCTAssertEqual(a.kind, b.kind)
+        XCTAssertTrue(
+            b.name.hasPrefix(a.name),
+            "an import may suffix the name to keep two profiles distinguishable, but not change it"
+        )
+        XCTAssertEqual(a.teamContext, b.teamContext, "a roster that survives one hop must survive two")
+        XCTAssertEqual(a.inactiveBehavior, b.inactiveBehavior)
+        XCTAssertEqual(a.views.map(\.id), b.views.map(\.id))
+        XCTAssertNotEqual(a.id, b.id, "each import is a new profile, so the id is derived again")
+        XCTAssertNotEqual(a.id, "kong-team", "and the source profile is never written to")
+    }
+
+    func testUnknownFieldsOfADeletedProfileDisappear() throws {
+        try writeFileWithUnknownFields()
+        let store = store()
+        let snapshot = store.snapshot()
+
+        var replaced = snapshot.document
+        replaced.profiles = [Profile(id: "other", name: "Other", kind: .personal)]
+        replaced.activeProfileID = "other"
+        _ = try store.applyProfiles(replaced, expectedRevision: snapshot.revision)
+
+        let json = try XCTUnwrap(String(data: try XCTUnwrap(fileBytes()), encoding: .utf8))
+        XCTAssertFalse(json.contains("futureProfileKey"), "a profile that is gone takes its unknown keys with it")
+        XCTAssertTrue(json.contains("futureTopLevel"), "the document-level key is not tied to one profile")
+    }
+
+    // MARK: - Export / import (§2.7)
+
+    private func seededStore() throws -> ProfileStore {
+        let store = store()
+        var document = store.snapshot().document
+        document.profiles = [
+            Profile(id: "personal-default", name: "Personal", kind: .personal),
+            Profile(
+                id: "kong-team",
+                name: "Kong team",
+                kind: .team,
+                teamContext: TeamContext(
+                    memberSource: .manual,
+                    members: [TeamMemberEntry(login: "octocat"), TeamMemberEntry(login: "hubot")]
+                )
+            ),
+        ]
+        _ = try store.applyProfiles(document, expectedRevision: 0)
+        return store
+    }
+
+    func testExportedPackageCarriesNoTimestamps() throws {
+        let store = try seededStore()
+        let data = try store.exportPackage(profileID: "kong-team")
+        let json = try XCTUnwrap(String(data: data, encoding: .utf8))
+
+        XCTAssertFalse(json.contains("createdAt"))
+        XCTAssertFalse(json.contains("updatedAt"))
+        XCTAssertTrue(json.contains("\"sourceProfileID\""))
+    }
+
+    func testImportCreatesANewProfileAndLeavesTheOriginalAlone() throws {
+        let store = try seededStore()
+        let package = try store.exportPackage(profileID: "kong-team")
+        let before = store.snapshot()
+
+        let result = try store.importProfile(package)
+
+        XCTAssertEqual(result.importedID, "kong-team-imported")
+        XCTAssertEqual(result.snapshot.document.profiles.count, before.document.profiles.count + 1)
+        XCTAssertEqual(result.snapshot.activeProfileID, "personal-default", "an import never activates itself")
+        let original = try XCTUnwrap(result.snapshot.document.profile(id: "kong-team"))
+        XCTAssertEqual(original, before.document.profile(id: "kong-team"), "the existing profile is untouched")
+    }
+
+    func testRepeatedImportsKeepFindingFreshIdentifiers() throws {
+        let store = try seededStore()
+        let package = try store.exportPackage(profileID: "kong-team")
+
+        let first = try store.importProfile(package)
+        let second = try store.importProfile(package)
+
+        XCTAssertEqual(first.importedID, "kong-team-imported")
+        XCTAssertEqual(second.importedID, "kong-team-imported-3")
+        XCTAssertEqual(Set(second.snapshot.document.profiles.map(\.name)).count, 4, "names stay distinct too")
+    }
+
+    func testImportedProfileIsMutedAndContributesNoBadge() throws {
+        let store = try seededStore()
+        var document = store.snapshot().document
+        document.profiles[1].badgePolicy = BadgePolicy(includeViewIds: ["something"], countMode: .blockedOnly)
+        _ = try store.applyProfiles(document, expectedRevision: store.revision())
+
+        let package = try store.exportPackage(profileID: "kong-team")
+        let result = try store.importProfile(package)
+        let imported = try XCTUnwrap(result.snapshot.document.profile(id: result.importedID))
+
+        XCTAssertEqual(imported.notificationMode, .focusMute)
+        XCTAssertEqual(imported.badgePolicy?.includeViewIds, [])
+        XCTAssertEqual(imported.badgePolicy?.countMode, .blockedOnly, "the mode survives; only the contribution is zeroed")
+    }
+
+    private func package(for profile: Profile) throws -> Data {
+        var payload = ProfileStore.Package.Payload(profile)
+        payload.id = profile.id
+        let package = ProfileStore.Package(
+            schemaVersion: ProfileStore.Package.currentVersion,
+            exportedAt: now,
+            sourceProfileID: profile.id,
+            profile: payload
+        )
+        return try ProfilesCodec.encode(package)
+    }
+
+    func testPackageForTheDefaultProfileIsRefused() throws {
+        let store = try seededStore()
+        let intruder = Profile(
+            id: ProfilesDocument.defaultProfileID,
+            name: "Team of one",
+            kind: .personal
+        )
+
+        XCTAssertThrowsError(try store.importProfile(try package(for: intruder))) { error in
+            guard case ProfilesStoreError.importRejected(let violations) = error else {
+                return XCTFail("expected importRejected, got \(error)")
+            }
+            XCTAssertTrue(violations.contains(.cannotImportOverDefaultProfile))
+        }
+    }
+
+    func testInvalidPackageIsRejectedWholeRatherThanPartlyImported() throws {
+        let store = try seededStore()
+        // A roster above the cap breaks §2.3, so §2.7 refuses the whole package.
+        let tooMany = Profile(
+            id: "too-many",
+            name: "Too many",
+            kind: .team,
+            teamContext: TeamContext(
+                memberSource: .manual,
+                members: (0..<26).map { TeamMemberEntry(login: "user\($0)") }
+            )
+        )
+        let before = store.snapshot()
+
+        XCTAssertThrowsError(try store.importProfile(try package(for: tooMany))) { error in
+            guard case ProfilesStoreError.importRejected(let violations) = error else {
+                return XCTFail("expected importRejected, got \(error)")
+            }
+            XCTAssertTrue(violations.contains { if case .tooManyMembers = $0 { return true } else { return false } })
+        }
+        XCTAssertEqual(store.snapshot().document.profiles.count, before.document.profiles.count, "nothing was added")
+    }
+
     // MARK: - Validation
 
     func testDocumentsThatCannotBeRenderedAreRejectedWhole() throws {

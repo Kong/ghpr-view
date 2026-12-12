@@ -1,5 +1,67 @@
 import Foundation
 
+/// A parsed JSON value, kept only for fields this build does not model.
+///
+/// A newer build may add a key to `profiles.json`; rewriting the file must not delete it. Since
+/// the store re-encodes the whole document, those keys are carried as values rather than dropped.
+enum ProfileJSONValue: Equatable, Sendable {
+    case null
+    case bool(Bool)
+    case number(Double)
+    case string(String)
+    case array([ProfileJSONValue])
+    case object([String: ProfileJSONValue])
+
+    init?(any value: Any) {
+        switch value {
+        case is NSNull: self = .null
+        case let value as Bool: self = .bool(value)
+        case let value as NSNumber: self = .number(value.doubleValue)
+        case let value as String: self = .string(value)
+        case let value as [Any]:
+            let converted = value.compactMap(ProfileJSONValue.init(any:))
+            guard converted.count == value.count else { return nil }
+            self = .array(converted)
+        case let value as [String: Any]:
+            var object: [String: ProfileJSONValue] = [:]
+            for (key, element) in value {
+                guard let converted = ProfileJSONValue(any: element) else { return nil }
+                object[key] = converted
+            }
+            self = .object(object)
+        default:
+            return nil
+        }
+    }
+
+    var anyValue: Any {
+        switch self {
+        case .null: return NSNull()
+        case .bool(let value): return value
+        case .number(let value): return value
+        case .string(let value): return value
+        case .array(let values): return values.map(\.anyValue)
+        case .object(let values): return values.mapValues(\.anyValue)
+        }
+    }
+}
+
+/// Keys this build does not understand, remembered per container so a rewrite keeps them.
+///
+/// A container is named by its path in the document, with an array element written as
+/// `key#id` when the elements carry an `id` (profiles, views) or `login` (members) and as
+/// `key#index` otherwise. Keeping the path rather than a flat per-profile bag is what makes a
+/// key nested inside `teamContext` survive as well as one sitting on the profile itself: the
+/// depth of something a newer build added is not our business, keeping it is.
+///
+/// A profile that is deleted takes its own keys — at any depth — with it, because no path under
+/// `profiles#<id>` is applied once that id is gone.
+struct ProfileJSONExtras: Equatable, Sendable {
+    var containers: [String: [String: ProfileJSONValue]] = [:]
+
+    var isEmpty: Bool { containers.isEmpty }
+}
+
 private enum ProfilesRead {
     case missing
     case data(Data)
@@ -161,7 +223,8 @@ final class ProfileStore {
                 problem: nil,
                 diagnostics: fixes(for: decoded),
                 revision: FNV1a.hash(data),
-                isReadOnly: false
+                isReadOnly: false,
+                extras: ProfilesCodec.extras(in: data)
             )
         }
     }
@@ -303,7 +366,7 @@ final class ProfileStore {
     ///   profile that is already active may not — §5.4 says that switch writes nothing, and a CLI
     ///   no-op silently creating `profiles.json` is exactly the surprise that rule forbids.
     private func mutate(
-        expectedRevision: UInt64,
+        expectedRevision: UInt64?,
         materialiseWithoutChange: Bool,
         _ body: (ProfilesDocument, ProfilesSnapshot) throws -> ProfilesDocument
     ) throws -> ProfilesSnapshot {
@@ -318,7 +381,10 @@ final class ProfileStore {
         if case .failed = read { throw ProfilesStoreError.fileUnreadable }
         // Compare-and-swap happens before the candidate is even looked at: a stale caller must
         // not be able to influence the result, not even by having its document validated.
-        guard current.revision == expectedRevision else {
+        // `nil` means "whatever is current": only import uses it, and only because import never
+        // replaces anything — it appends a new profile. Everything that can overwrite data must
+        // present the revision it read.
+        if let expectedRevision, current.revision != expectedRevision {
             throw ProfilesStoreError.revisionConflict(expected: expectedRevision, actual: current.revision)
         }
 
@@ -362,13 +428,17 @@ final class ProfileStore {
         if !fileExists {
             try backupLegacyIfNeeded(readLegacyUnlocked())
         }
-        return try write(next, replacing: read)
+        return try write(next, replacing: read, extras: current.extras)
     }
 
-    private func write(_ document: ProfilesDocument, replacing read: ProfilesRead) throws -> ProfilesSnapshot {
+    private func write(
+        _ document: ProfilesDocument,
+        replacing read: ProfilesRead,
+        extras: ProfileJSONExtras = ProfileJSONExtras()
+    ) throws -> ProfilesSnapshot {
         let data: Data
         do {
-            data = try ProfilesCodec.encode(document)
+            data = try ProfilesCodec.encode(document, preserving: extras)
         } catch {
             throw ProfilesStoreError.encodingFailed
         }
@@ -457,6 +527,154 @@ final class ProfileStore {
         return document
     }
 
+    // MARK: - Export / import (§2.7)
+
+    /// A profile as it travels between people: everything except when it was created or touched.
+    /// Those two belong to whoever imports it, so shipping them would either be ignored (and
+    /// mislead) or be adopted (and lie about the new machine's history).
+    struct Package: Equatable, Codable, Sendable {
+        static let currentVersion = 2
+
+        var schemaVersion: Int
+        var exportedAt: Date
+        /// Display and audit only; it never decides a conflict.
+        var sourceProfileID: String
+        var profile: Payload
+
+        struct Payload: Equatable, Codable, Sendable {
+            var id: String
+            var name: String
+            var kind: ProfileKind
+            var icon: String?
+            var accent: String?
+            var views: [SavedViewDefinition]
+            var badgePolicy: BadgePolicy?
+            var defaultBlockerRules: BlockerRules
+            var notificationMode: NotificationMode
+            var inactiveBehavior: InactiveBehavior
+            var teamContext: TeamContext?
+
+            init(_ profile: Profile) {
+                id = profile.id
+                name = profile.name
+                kind = profile.kind
+                icon = profile.icon
+                accent = profile.accent
+                views = profile.views
+                badgePolicy = profile.badgePolicy
+                defaultBlockerRules = profile.defaultBlockerRules
+                notificationMode = profile.notificationMode
+                inactiveBehavior = profile.inactiveBehavior
+                teamContext = profile.teamContext
+            }
+
+            var asProfile: Profile {
+                Profile(
+                    id: id,
+                    name: name,
+                    kind: kind,
+                    icon: icon,
+                    accent: accent,
+                    views: views,
+                    badgePolicy: badgePolicy,
+                    defaultBlockerRules: defaultBlockerRules,
+                    notificationMode: notificationMode,
+                    inactiveBehavior: inactiveBehavior,
+                    teamContext: teamContext
+                )
+            }
+        }
+    }
+
+    func exportPackage(profileID: String) throws -> Data {
+        let snapshot = self.snapshot()
+        guard let profile = snapshot.document.profile(id: profileID) else {
+            throw ProfilesStoreError.unknownProfile(profileID)
+        }
+        let package = Package(
+            schemaVersion: Package.currentVersion,
+            exportedAt: clock(),
+            sourceProfileID: profile.id,
+            profile: Package.Payload(profile)
+        )
+        do {
+            return try ProfilesCodec.encode(package)
+        } catch {
+            throw ProfilesStoreError.encodingFailed
+        }
+    }
+
+    /// Import a package as a **new** profile, never over an existing one.
+    ///
+    /// This deliberately differs from view-level import, which may overwrite: a profile is a whole
+    /// personal context, so replacing one would delete the recipient's views, badge policy and team
+    /// roster in a single click. A collision therefore gets a new id rather than the old profile's
+    /// grave.
+    @discardableResult
+    func importProfile(_ data: Data) throws -> (snapshot: ProfilesSnapshot, importedID: String) {
+        let package: Package
+        do {
+            package = try ProfilesCodec.decode(package: data)
+        } catch {
+            throw ProfilesStoreError.importRejected([.unreadablePackage])
+        }
+
+        var imported = package.profile.asProfile
+        // Never into the personal defaults: a team package must not replace somebody's own setup.
+        guard imported.id != ProfilesDocument.defaultProfileID else {
+            throw ProfilesStoreError.importRejected([.cannotImportOverDefaultProfile])
+        }
+        // "Reminders off by default": no notification and no badge contribution until asked.
+        imported.notificationMode = .focusMute
+        if var policy = imported.badgePolicy {
+            policy.includeViewIds = []
+            imported.badgePolicy = policy
+        } else {
+            imported.badgePolicy = BadgePolicy(includeViewIds: [], countMode: .default)
+        }
+
+        let snapshot: ProfilesSnapshot
+        do {
+            snapshot = try mutate(expectedRevision: nil, materialiseWithoutChange: true) { current, _ in
+                let takenIDs = Set(current.profiles.map(\.id))
+                let takenNames = Set(current.profiles.map(\.name))
+                var candidate = imported
+                let id = Self.uniqueIdentifier(base: imported.id, taken: takenIDs)
+                if id != imported.id {
+                    candidate.id = id
+                    candidate.name = Self.uniqueName(base: imported.name, taken: takenNames)
+                }
+                var next = current
+                next.profiles.append(candidate)
+                // Activating someone else's setup unasked is a surprise; §2.7 keeps imports inactive.
+                return next
+            }
+        } catch ProfilesStoreError.invalidProfile(let violations) {
+            // Import either lands whole or not at all: a half-imported package is worse than none.
+            throw ProfilesStoreError.importRejected(violations)
+        }
+        let importedID = snapshot.document.profiles.last?.id ?? imported.id
+        return (snapshot, importedID)
+    }
+
+    private static func uniqueIdentifier(base: String, taken: Set<String>) -> String {
+        guard taken.contains(base) else { return base }
+        var index = 2
+        var candidate = "\(base)-imported"
+        while taken.contains(candidate) {
+            index += 1
+            candidate = "\(base)-imported-\(index)"
+        }
+        return candidate
+    }
+
+    private static func uniqueName(base: String, taken: Set<String>) -> String {
+        guard taken.contains(base) else { return base }
+        var index = 2
+        while taken.contains("\(base) (\(index))") { index += 1 }
+        return "\(base) (\(index))"
+    }
+
     // MARK: - File lock
 
     private func acquireFileLock(shared: Bool) throws {
@@ -505,6 +723,8 @@ enum ProfileViolation: Equatable, Sendable {
     case tooManyMembers(String, count: Int)
     case duplicateMember(String)
     case unknownActiveProfile(String)
+    case unreadablePackage
+    case cannotImportOverDefaultProfile
 }
 
 enum ProfilesStoreError: Error, Equatable {
@@ -527,6 +747,8 @@ struct ProfilesSnapshot: Equatable, Sendable {
     /// FNV-1a of the bytes this document came from; `0` when the file does not exist yet.
     var revision: UInt64
     var isReadOnly: Bool
+    /// Fields written by a newer build. Carried, never interpreted, and written back on save.
+    var extras: ProfileJSONExtras = ProfileJSONExtras()
 
     var activeProfileID: String { document.activeProfileID }
 }
@@ -549,7 +771,147 @@ enum ProfilesCodec {
         try encoder().encode(document)
     }
 
+    /// Encode, then write back any key this build does not model.
+    ///
+    /// The plain encoder is used when there is nothing to preserve, so a file without unknown
+    /// fields keeps byte-for-byte the shape it has always had; the JSON-object round trip only
+    /// pays when a newer build actually left something behind.
+    static func encode(_ document: ProfilesDocument, preserving extras: ProfileJSONExtras) throws -> Data {
+        let plain = try encode(document)
+        guard !extras.isEmpty else { return plain }
+        guard var object = try JSONSerialization.jsonObject(with: plain) as? [String: Any] else {
+            throw ProfilesStoreError.encodingFailed
+        }
+        object = Self.restore(extras, into: object)
+        return try JSONSerialization.data(
+            withJSONObject: object,
+            options: [.prettyPrinted, .sortedKeys]
+        )
+    }
+
     static func decode(_ data: Data) throws -> ProfilesDocument {
         try decoder().decode(ProfilesDocument.self, from: data)
+    }
+    /// Unknown keys, by container.
+    ///
+    /// The reference is this build's own encoding of what it just decoded, not a list of key
+    /// names: anything the encoder does not produce is by definition something this build does
+    /// not understand, at whatever depth it sits. That keeps a nested key from being dropped just
+    /// because nobody maintained a list of known nested keys.
+    ///
+    /// Best effort: a file whose bytes do not re-encode to objects simply yields no extras, which
+    /// is no worse than the decode that already failed.
+    static func extras(in data: Data) -> ProfileJSONExtras {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let decoded = try? decode(data),
+              let reference = try? JSONSerialization.jsonObject(with: encode(decoded)) as? [String: Any]
+        else { return ProfileJSONExtras() }
+
+        var boxes: [String: [String: ProfileJSONValue]] = [:]
+        walk(unknown: root, against: reference, path: [], perform: { path, unknown in
+            guard !unknown.isEmpty else { return }
+            var converted: [String: ProfileJSONValue] = [:]
+            for (key, value) in unknown {
+                guard let value = ProfileJSONValue(any: value) else { return }
+                converted[key] = value
+            }
+            boxes[path.joined(separator: "/")] = converted
+        })
+        return ProfileJSONExtras(containers: boxes)
+    }
+
+    /// The one traversal both directions use, so capture and restore cannot disagree about where
+    /// a container is: they name it the same way and visit the same ones.
+    ///
+    /// `perform` receives the path and the keys `source` has that `reference` does not.
+    private static func walk(
+        unknown source: Any,
+        against reference: Any,
+        path: [String],
+        perform: ([String], [String: Any]) -> Void
+    ) {
+        if let sourceObject = source as? [String: Any], let referenceObject = reference as? [String: Any] {
+            var unknown: [String: Any] = [:]
+            for (key, value) in sourceObject where referenceObject[key] == nil {
+                unknown[key] = value
+            }
+            perform(path, unknown)
+            for (key, referenceValue) in referenceObject {
+                guard let sourceValue = sourceObject[key] else { continue }
+                walk(unknown: sourceValue, against: referenceValue, path: path + [key], perform: perform)
+            }
+            return
+        }
+        guard let sourceArray = source as? [Any], let referenceArray = reference as? [Any] else { return }
+        // Elements are paired by identity when they carry one, so an inserted or reordered
+        // element does not attach one element's unknown keys to another.
+        if let identity = arrayIdentity(of: referenceArray) {
+            let sourceByID = Dictionary(sourceArray.compactMap { element -> (String, Any)? in
+                guard let object = element as? [String: Any], let id = object[identity] as? String else { return nil }
+                return (id, element)
+            }, uniquingKeysWith: { first, _ in first })
+            for element in referenceArray {
+                guard let object = element as? [String: Any], let id = object[identity] as? String,
+                      let counterpart = sourceByID[id] else { continue }
+                walk(unknown: counterpart, against: element, path: path + ["\(identity)#\(id)"], perform: perform)
+            }
+            return
+        }
+        for index in referenceArray.indices where index < sourceArray.count {
+            walk(
+                unknown: sourceArray[index],
+                against: referenceArray[index],
+                path: path + ["#\(index)"],
+                perform: perform
+            )
+        }
+    }
+
+    private static func arrayIdentity(of array: [Any]) -> String? {
+        guard let first = array.first as? [String: Any] else { return nil }
+        if first["id"] != nil { return "id" }
+        if first["login"] != nil { return "login" }
+        return nil
+    }
+
+    /// Put the remembered containers back. Same traversal on the way out, so a path captured
+    /// there is found here; nothing is overwritten, because a key this build did produce is this
+    /// build's answer and the newer build's leftover only fills what is missing.
+    static func restore(_ extras: ProfileJSONExtras, into object: [String: Any]) -> [String: Any] {
+        func visit(_ node: Any, path: [String]) -> Any {
+            if var dictionary = node as? [String: Any] {
+                if let unknown = extras.containers[path.joined(separator: "/")] {
+                    for (key, value) in unknown where dictionary[key] == nil {
+                        dictionary[key] = value.anyValue
+                    }
+                }
+                for (key, value) in dictionary {
+                    dictionary[key] = visit(value, path: path + [key])
+                }
+                return dictionary
+            }
+            if let array = node as? [Any] {
+                let identity = arrayIdentity(of: array)
+                return array.enumerated().map { index, element -> Any in
+                    if let identity,
+                       let object = element as? [String: Any],
+                       let id = object[identity] as? String {
+                        return visit(element, path: path + ["\(identity)#\(id)"])
+                    }
+                    return visit(element, path: path + ["#\(index)"])
+                }
+            }
+            return node
+        }
+        return visit(object, path: []) as? [String: Any] ?? object
+    }
+
+
+    static func encode(_ package: ProfileStore.Package) throws -> Data {
+        try encoder().encode(package)
+    }
+
+    static func decode(package data: Data) throws -> ProfileStore.Package {
+        try decoder().decode(ProfileStore.Package.self, from: data)
     }
 }
