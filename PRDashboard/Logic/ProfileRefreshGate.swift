@@ -131,3 +131,31 @@ struct ProfileActivation: Equatable, Sendable {
             + behaviors.keys.filter { $0 != activeProfileID && behavior(for: $0).polling == .continue }.sorted()
     }
 }
+
+/// Carries the activation a round was started under from the start of the fetch to its publish.
+///
+/// Two fields, not one: a round in flight and the round last published are different answers, and
+/// a surface that renders the published one must not see the next round's ticket while that round
+/// is still fetching. Publishing always moves the in-flight stamp over, so a round can never
+/// inherit the activation of the round before it.
+struct RefreshRoundStamp: Equatable, Sendable {
+    private(set) var inFlight: RefreshTicket?
+    private(set) var published: RefreshTicket?
+
+    init(inFlight: RefreshTicket? = nil, published: RefreshTicket? = nil) {
+        self.inFlight = inFlight
+        self.published = published
+    }
+
+    /// The round is about to go async. Nothing else may stamp it afterwards.
+    mutating func begin(_ ticket: RefreshTicket?) {
+        inFlight = ticket
+    }
+
+    /// The round landed. `published` becomes whatever this round was stamped with, including
+    /// `nil`, so an untracked round does not keep a previous round's activation alive.
+    mutating func publish() {
+        published = inFlight
+        inFlight = nil
+    }
+}

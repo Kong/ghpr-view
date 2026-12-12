@@ -160,6 +160,45 @@ final class ProfileRefreshGateTests: XCTestCase {
         )
     }
 
+    // MARK: - The stamp that carries a round to its publish
+
+    func testTheStampMovesWithTheRoundItWasStartedWith() {
+        var stamp = RefreshRoundStamp()
+        stamp.begin(RefreshTicket(profileID: "a", generation: 1))
+        XCTAssertNil(stamp.published, "a round in flight is not published yet")
+
+        stamp.publish()
+        XCTAssertEqual(stamp.published, RefreshTicket(profileID: "a", generation: 1))
+        XCTAssertNil(stamp.inFlight, "publishing consumes the stamp")
+    }
+
+    func testASecondRoundNeverInheritsTheFirstOneSTicket() {
+        var stamp = RefreshRoundStamp()
+        stamp.begin(RefreshTicket(profileID: "a", generation: 1))
+        stamp.publish()
+
+        // From here on nobody stamps a round: an untracked round must publish `nil` rather than
+        // leave the previous round's activation in place.
+        stamp.publish()
+        XCTAssertNil(stamp.published)
+
+        stamp.begin(RefreshTicket(profileID: "b", generation: 2))
+        stamp.publish()
+        XCTAssertEqual(stamp.published, RefreshTicket(profileID: "b", generation: 2))
+    }
+
+    func testARoundStillFetchingDoesNotDisturbWhatWasAlreadyPublished() {
+        var stamp = RefreshRoundStamp()
+        stamp.begin(RefreshTicket(profileID: "a", generation: 1))
+        stamp.publish()
+
+        stamp.begin(RefreshTicket(profileID: "b", generation: 2))
+        XCTAssertEqual(
+            stamp.published, RefreshTicket(profileID: "a", generation: 1),
+            "a surface drawing the published round must not see the next round's activation"
+        )
+    }
+
     // MARK: - Non-active decisions
 
     func testAnInactiveProfileRefreshesOnlyWhenItAskedTo() {

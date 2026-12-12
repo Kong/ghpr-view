@@ -58,6 +58,29 @@ final class SavedViewsAppContext {
         )
     }
     private var loadState: SavedViewLoadState = .notYetRequested
+    /// The activation rounds are judged against. The app moves this when a profile is activated; a
+    /// round that carries an older generation is dropped here rather than reaching either surface.
+    ///
+    /// An empty id until something activates a profile, so a build with one profile keeps the
+    /// v1.9.0 behaviour without anybody setting it.
+    private(set) var profileActivation = ProfileActivation(activeProfileID: "")
+    /// How many rounds were dropped as stale. Visibility for tests and for a diagnostic line.
+    private(set) var discardedRounds = 0
+    /// How many rounds belonged to an inactive profile. They never reached a surface.
+    private(set) var cachedInactiveRounds = 0
+    /// Where a round for an inactive profile goes when its own cache wants it. `nil` means nobody
+    /// keeps it yet, which loses the round rather than showing it in the wrong place.
+    ///
+    /// The whole round is handed over — the evaluation, the row index and the slot readings — not
+    /// just the evaluation: the row table and the slot numbers are that profile's own cache once
+    /// the cache is partitioned per profile (§3.1), and a sink that only received the evaluation
+    /// would have to be widened the day it is first used.
+    var inactiveRoundSink: ((
+        _ profileID: String,
+        _ evaluation: SavedViewsEvaluation,
+        _ rows: SavedViewRowSnapshotLookup.Index?,
+        _ slotReadings: [String: SlotReading]
+    ) -> Void)?
 
     init(store: SavedViewsStore, controller: SavedViewUIStateController) {
         self.store = store
@@ -94,8 +117,31 @@ final class SavedViewsAppContext {
         evaluation: SavedViewsEvaluation,
         load: SavedViewLoadState = .received,
         rows: SavedViewRowSnapshotLookup.Index? = nil,
-        slotReadings: [String: SlotReading] = [:]
+        slotReadings: [String: SlotReading] = [:],
+        ticket: RefreshTicket? = nil
     ) {
+        // A round is judged by the activation it was started under, not by the profile it names
+        // (§3.3). A round nobody stamped belongs to the activation running now, which is what
+        // keeps every existing caller and every fixture behaving exactly as before.
+        let ticket = ticket ?? profileActivation.currentTicket()
+        switch profileActivation.disposition(for: ticket) {
+        case .discard:
+            // Drop it whole: no evaluation, no rows, no badge, no notification. Recording it in
+            // `noteLoad` would half-apply a round that belongs to an activation that is over.
+            discardedRounds += 1
+            return
+        case .cacheInactive(let profileID):
+            // A round for a profile nobody is looking at. It may be kept, and it may not move a
+            // pixel: presenting it would put another profile's numbers under this profile's name,
+            // which is the failure the generation exists to prevent. Until the cache is
+            // partitioned per profile (§3.1) there is often nobody to hand it to, so the round is
+            // counted and dropped from the window — lossy, and correct.
+            inactiveRoundSink?(profileID, evaluation, rows, slotReadings)
+            cachedInactiveRounds += 1
+            return
+        case .cacheAndPresent:
+            break
+        }
         lastEvaluation = evaluation
         lastSlotReadings = slotReadings
         lastRowIndex = rows
@@ -103,6 +149,28 @@ final class SavedViewsAppContext {
         workspace.setRowIndex(rows)
         loadState = load
         push(evaluation: evaluation, load: load)
+    }
+
+    /// Move to a profile, which is what makes every round in flight belong to an activation that
+    /// is over. Switching to the profile already active is not a switch and changes nothing.
+    /// Returns whether this was a real switch. A no-op (same id) keeps the generation, so rounds
+    /// already in flight stay valid and nothing needs refreshing.
+    @discardableResult
+    func activateProfile(_ profileID: String, profileCount: Int, behaviors: [String: InactiveBehavior]) -> Bool {
+        let before = profileActivation.generation
+        profileActivation.activate(profileID)
+        profileActivation = ProfileActivation(
+            activeProfileID: profileActivation.activeProfileID,
+            profileCount: profileCount,
+            behaviors: behaviors,
+            generation: profileActivation.generation
+        )
+        return profileActivation.generation != before
+    }
+
+    /// The ticket a round started right now must carry, for whoever starts one.
+    func currentRefreshTicket(for profileID: String? = nil) -> RefreshTicket {
+        profileActivation.currentTicket(for: profileID)
     }
 
     /// Record that a read is in flight or failed, without changing the views.

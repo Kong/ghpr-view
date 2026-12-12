@@ -17,6 +17,125 @@ final class SavedViewsAppContextTests: XCTestCase {
         if let directory { try? FileManager.default.removeItem(at: directory) }
     }
 
+    // MARK: - §3.3 the refresh chain
+
+    private func freshnessContext() -> SavedViewsAppContext {
+        SavedViewsAppContext.applyingFixture(
+            SavedViewsFixtureSeed(views: [definition("alpha")], evaluations: [:], load: .notYetRequested),
+            directory: directory
+        )
+    }
+
+    private func shown(_ context: SavedViewsAppContext) -> [Int]? {
+        context.workspace.columns(for: "alpha")?.rows.map(\.ref.number)
+    }
+
+    /// A → B → A with the first A's round arriving last: the shape Jonathan asked for by name,
+    /// driven through the same `refresh(...)` the app calls. The late round names the profile that
+    /// is on screen and belongs to an activation that is over, so anything comparing ids accepts it.
+    func testARoundFromThePreviousActivationOfTheSameProfileDoesNotReachTheSurfaces() {
+        let context = freshnessContext()
+        context.activateProfile("a", profileCount: 2, behaviors: [:])
+        let whileOnFirstA = context.currentRefreshTicket()
+
+        context.refresh(evaluation: round([evaluation("alpha", prs: [1])]))
+        XCTAssertEqual(shown(context), [1])
+        XCTAssertEqual(context.coordinator.rendered(viewID: "alpha", on: .menuBar)?.allRows.map(\.ref.number), [1])
+
+        context.activateProfile("b", profileCount: 2, behaviors: [:])
+        context.refresh(evaluation: round([evaluation("alpha", prs: [2])]))
+        XCTAssertEqual(shown(context), [2])
+
+        context.activateProfile("a", profileCount: 2, behaviors: [:])
+        context.refresh(evaluation: round([evaluation("alpha", prs: [9])]), ticket: whileOnFirstA)
+
+        XCTAssertEqual(context.discardedRounds, 1)
+        XCTAssertEqual(shown(context), [2], "the surfaces still show the round of the current activation")
+        XCTAssertEqual(context.coordinator.rendered(viewID: "alpha", on: .menuBar)?.allRows.map(\.ref.number), [2])
+
+        context.refresh(evaluation: round([evaluation("alpha", prs: [3])]))
+        XCTAssertEqual(shown(context), [3], "and a round of the current activation is still accepted")
+        XCTAssertEqual(context.discardedRounds, 1)
+    }
+
+    func testActivatingTheProfileAlreadyActiveDoesNotInvalidateAStartedRound() {
+        let context = freshnessContext()
+        context.activateProfile("a", profileCount: 2, behaviors: [:])
+        let started = context.currentRefreshTicket()
+        context.activateProfile("a", profileCount: 2, behaviors: [:])
+
+        context.refresh(evaluation: round([evaluation("alpha", prs: [4])]), ticket: started)
+
+        XCTAssertEqual(context.discardedRounds, 0, "a no-op switch is not a switch")
+        XCTAssertEqual(shown(context), [4])
+    }
+
+    /// A round for a profile that keeps polling may be cached and must still not move anything.
+    /// The earlier version of this guard only stopped `.discard` and let this case walk straight
+    /// into the presentation path -- the panel would have shown another profile's numbers.
+    func testARoundForAnInactiveProfileIsOfferedToItsCacheAndNeverPresented() {
+        let context = freshnessContext()
+        let behaviors: [String: InactiveBehavior] = ["other": InactiveBehavior(polling: .continue)]
+
+        context.activateProfile("shown", profileCount: 2, behaviors: behaviors)
+        context.refresh(evaluation: round([evaluation("alpha", prs: [1])]))
+        XCTAssertEqual(shown(context), [1])
+        let badgeBefore = context.statusItemBadgeCount
+
+        var handedOver: [(String, [Int])] = []
+        var handedOverReadings: [[String: SlotReading]] = []
+        context.inactiveRoundSink = { profileID, evaluation, _, slotReadings in
+            handedOver.append((profileID, evaluation.views.flatMap { $0.prs.map(\.number) }))
+            handedOverReadings.append(slotReadings)
+        }
+
+        let inactiveTicket = context.currentRefreshTicket(for: "other")
+        let inactiveRound = round([evaluation("alpha", prs: [7, 8])])
+        let reading = SlotReading.total(of: inactiveRound.views[0].prs)
+        context.refresh(evaluation: inactiveRound, slotReadings: ["alpha": reading], ticket: inactiveTicket)
+
+        XCTAssertEqual(handedOver.count, 1)
+        XCTAssertEqual(handedOver.first?.0, "other")
+        XCTAssertEqual(handedOver.first?.1, [7, 8], "the round is offered whole, for that profile only")
+        XCTAssertEqual(
+            handedOverReadings.first?["alpha"]?.count, 2,
+            "the slot numbers travel with the round; a profile's own cache needs them too"
+        )
+        XCTAssertEqual(shown(context), [1], "the workspace still shows the active profile's round")
+        XCTAssertEqual(context.coordinator.rendered(viewID: "alpha", on: .menuBar)?.allRows.map(\.ref.number), [1])
+        XCTAssertEqual(context.statusItemBadgeCount, badgeBefore, "and the badge counts the active profile only")
+        XCTAssertEqual(context.cachedInactiveRounds, 1)
+        XCTAssertEqual(context.discardedRounds, 0)
+
+        // With nobody listening the round is lost rather than misplaced, which is the safe side.
+        context.inactiveRoundSink = nil
+        context.refresh(evaluation: round([evaluation("alpha", prs: [9])]), ticket: inactiveTicket)
+        XCTAssertEqual(shown(context), [1])
+        XCTAssertEqual(context.cachedInactiveRounds, 2)
+    }
+
+    func testOnlyARealSwitchAdvancesTheGenerationAndAsksForARefresh() {
+        let context = freshnessContext()
+        XCTAssertTrue(context.activateProfile("a", profileCount: 2, behaviors: [:]))
+        let generation = context.profileActivation.generation
+
+        XCTAssertFalse(
+            context.activateProfile("a", profileCount: 2, behaviors: [:]),
+            "the entry must say 'no switch' so the caller does not start a round nothing asked for"
+        )
+        XCTAssertEqual(context.profileActivation.generation, generation, "same id keeps the generation")
+
+        XCTAssertTrue(context.activateProfile("b", profileCount: 2, behaviors: [:]))
+        XCTAssertEqual(context.profileActivation.generation, generation + 1)
+    }
+
+    func testARoundNobodyStampedIsAcceptedSoOneProfileBehavesAsBefore() {
+        let context = freshnessContext()
+        context.refresh(evaluation: round([evaluation("alpha", prs: [5])]))
+        XCTAssertEqual(context.discardedRounds, 0)
+        XCTAssertEqual(shown(context), [5])
+    }
+
     // MARK: - Fixtures
 
     private func makeContext() -> SavedViewsAppContext {

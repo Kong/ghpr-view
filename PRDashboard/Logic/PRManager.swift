@@ -173,6 +173,21 @@ final class PRManager: PRManagerType, ObservableObject {
     @Published private(set) var prList: PRList = .empty
     // A boot-time empty list and the cached projection are not proof of a complete open set.
     private(set) var lastPublishedOpenPRRoundAt: Date?
+    /// The activation the published round was **started** under.
+    ///
+    /// §3.3: a round is judged by the activation it was sent under, not by the profile that is
+    /// active when it lands. Tagging at publish time would stamp a round fetched for the old
+    /// profile with the new activation — exactly the case the generation exists to refuse — so the
+    /// ticket is taken once in `startRefresh` and carried here unchanged.
+    ///
+    /// `nil` means "nobody is tracking activations" (older callers, socket-only paths): the round
+    /// then belongs to whatever is active now, which is the pre-§3.3 behaviour.
+    var lastPublishedRoundTicket: RefreshTicket? { roundStamp.published }
+    /// Injected by the app, which is the only layer that knows the activation. Kept as a closure so
+    /// this type never learns what a profile is.
+    var savedViewsRoundTicketProvider: (() -> RefreshTicket?)?
+    /// Stamped in `startRefresh`, published next to `lastPublishedOpenPRRoundAt`.
+    private var roundStamp = RefreshRoundStamp()
     @Published private(set) var refreshState: RefreshState = .idle
     @Published private(set) var rateLimitInfo: RateLimitInfo = .empty
     @Published private(set) var restRateLimitInfo: RateLimitInfo = .empty
@@ -679,6 +694,9 @@ final class PRManager: PRManagerType, ObservableObject {
 
     private func startRefresh(username: String, trigger: RefreshTrigger) {
         let refreshGeneration = foregroundRefreshGeneration
+        // Stamped here and nowhere else: this is the last moment before the work goes async, so it
+        // is the only point where "which activation asked for this round" is still a fact.
+        roundStamp.begin(savedViewsRoundTicketProvider?())
         let hadUsableData = prList.hasUsableData
         let visiblePRs = prList.allPRs
         refreshState = .loading
@@ -856,6 +874,9 @@ final class PRManager: PRManagerType, ObservableObject {
                     return
                 }
                 self.lastPublishedOpenPRRoundAt = newPRList.lastUpdated
+                // Move the stamp with the round it belongs to; leaving the old one in place would
+                // let a later push read a previous round's activation.
+                self.roundStamp.publish()
                 self.prList = newPRList
                 self.applyReadState(to: &self.prList)
                 self.refreshState = .idle
