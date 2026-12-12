@@ -1,6 +1,9 @@
 import Cocoa
 import Combine
+import OSLog
 import SwiftUI
+
+private let rosterSyncLogger = Logger(subsystem: "com.prdashboard", category: "TeamRosterSync")
 
 @MainActor
 class AppDelegate: NSObject, NSApplicationDelegate {
@@ -918,11 +921,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.teamRosterSyncInFlight = false }
+            // No client is our own state, not the team's: recording a failure here would make the
+            // roster look like it failed to fetch when nothing was ever asked.
+            guard let client = self.prManager?.apiClient else {
+                rosterSyncLogger.debug("team roster sync skipped: no GitHub client")
+                return
+            }
             do {
-                let logins = try await self.prManager?.apiClient.fetchTeamMemberLogins(
-                    org: org,
-                    slug: slug
-                ) ?? []
+                let logins = try await client.fetchTeamMemberLogins(org: org, slug: slug)
                 try TeamMemberSync.record(
                     logins: logins,
                     org: org,
@@ -932,11 +938,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     profileID: profileID
                 )
             } catch {
-                // A failed or empty fetch keeps the roster and its timestamp and records the
-                // failure, so the parse falls back to the hand-written roster instead of showing
-                // stale people as if they were current.
+                // A failed fetch keeps the roster and its timestamp and records the failure, so the
+                // parse falls back to the hand-written roster instead of showing stale people as if
+                // they were current. An empty answer is named separately: "nobody came back" and
+                // "the request failed" are different things to read in the file later.
+                let reason: String
+                if case TeamMemberSync.RecordError.emptyRoster = error {
+                    reason = "the team returned no members"
+                } else {
+                    reason = "team roster fetch failed: \(error.localizedDescription)"
+                }
                 try? TeamMemberSync.recordFailure(
-                    reason: "team roster fetch failed: \(error.localizedDescription)",
+                    reason: reason,
                     org: org,
                     slug: slug,
                     at: Date(),
