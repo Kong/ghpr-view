@@ -36962,7 +36962,7 @@ function profileText(profile, active) {
     profile.name,
     profile.kind,
     `${profile.pinnedViewIDs.length} pinned`,
-    `${profile.memberCount} members`,
+    profile.memberCount == null ? "members unknown" : `${profile.memberCount} members`,
     // `—` in text, `null` in structuredContent: two audiences, two spellings, one fact.
     `updated ${updated ?? "\u2014"}`
   ].join("  ");
@@ -36989,7 +36989,7 @@ function registerProfileTools(server2, transport) {
           name: profile.name,
           kind: profile.kind,
           pinned_view_ids: profile.pinnedViewIDs,
-          member_count: profile.memberCount,
+          member_count: profile.memberCount ?? null,
           created_at: stamp(profile.createdAt),
           updated_at: stamp(profile.updatedAt)
         }))

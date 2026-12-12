@@ -14,7 +14,7 @@ export interface ProfileSummaryPayload {
   name: string;
   kind: string;
   pinnedViewIDs: string[];
-  memberCount: number;
+  memberCount?: number | null;
   createdAt?: string | null;
   updatedAt?: string | null;
 }
@@ -116,7 +116,7 @@ function profileText(profile: ProfileSummaryPayload, active: string): string {
     profile.name,
     profile.kind,
     `${profile.pinnedViewIDs.length} pinned`,
-    `${profile.memberCount} members`,
+    profile.memberCount == null ? "members unknown" : `${profile.memberCount} members`,
     // `—` in text, `null` in structuredContent: two audiences, two spellings, one fact.
     `updated ${updated ?? "—"}`,
   ].join("  ");
@@ -152,7 +152,7 @@ export function registerProfileTools(server: McpServer, transport: ProfileTransp
           name: profile.name,
           kind: profile.kind,
           pinned_view_ids: profile.pinnedViewIDs,
-          member_count: profile.memberCount,
+          member_count: profile.memberCount ?? null,
           created_at: stamp(profile.createdAt),
           updated_at: stamp(profile.updatedAt),
         })),

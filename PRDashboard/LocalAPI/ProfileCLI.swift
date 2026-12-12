@@ -159,7 +159,7 @@ enum ProfileCLI {
                     profile.name,
                     profile.kind,
                     "\(profile.pinnedViewIDs.count) pinned",
-                    "\(profile.memberCount) members",
+                    profile.memberCount.map { "\($0) members" } ?? "members unknown",
                     "updated \(display(profile.updatedAt))"
                 ].joined(separator: "  ")
             )
@@ -239,7 +239,7 @@ enum ProfileCLI {
                     "name": profile.name,
                     "kind": profile.kind,
                     "pinnedViewIDs": profile.pinnedViewIDs,
-                    "memberCount": profile.memberCount,
+                    "memberCount": profile.memberCount.map { $0 } ?? NSNull(),
                     "createdAt": jsonTimestamp(profile.createdAt),
                     "updatedAt": jsonTimestamp(profile.updatedAt)
                 ] as [String: Any]

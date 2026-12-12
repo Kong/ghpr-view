@@ -263,7 +263,9 @@ struct LocalAPIProfileSummary: Codable, Equatable {
     /// kind it has never heard of.
     let kind: String
     let pinnedViewIDs: [String]
-    let memberCount: Int
+    /// `nil` when this profile has no roster this build could produce. Never `0` for that case:
+    /// an unavailable roster and an empty one are different facts (§4.2's "0 is the lie").
+    let memberCount: Int?
     /// `nil` when the file carries no timestamp (migrated from a `views.json` that had no mtime).
     /// Never a sentinel: §5.5 forbids re-inventing 1970 in the output layer, and an epoch here
     /// would be indistinguishable from a profile genuinely created in 1970.

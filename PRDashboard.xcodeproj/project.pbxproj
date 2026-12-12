@@ -85,6 +85,7 @@
 		C100010A /* SavedViewFilters.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200010A /* SavedViewFilters.swift */; };
 		C1000106 /* SavedViewCLI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000106 /* SavedViewCLI.swift */; };
 		C1000F02 /* ProfileCLI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F02 /* ProfileCLI.swift */; };
+		C1000F04 /* ProfilesService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F04 /* ProfilesService.swift */; };
 		C1000107 /* SavedViewMCP.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000107 /* SavedViewMCP.swift */; };
 		C1000108 /* SavedViewsService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000108 /* SavedViewsService.swift */; };
 		C1000109 /* SavedViewsBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000109 /* SavedViewsBridge.swift */; };
@@ -95,6 +96,7 @@
 		B1000105 /* SavedViewCLITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000105 /* SavedViewCLITests.swift */; };
 		B1000F01 /* ProfileProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000F01 /* ProfileProtocolTests.swift */; };
 		B1000F03 /* ProfileCLITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000F03 /* ProfileCLITests.swift */; };
+		B1000F05 /* ProfilesServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000F05 /* ProfilesServiceTests.swift */; };
 		B1000104 /* SavedViewAPITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000104 /* SavedViewAPITests.swift */; };
 		C1000103 /* SavedViewSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000103 /* SavedViewSummary.swift */; };
 		C1000104 /* SavedViewSummaryRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000104 /* SavedViewSummaryRenderer.swift */; };
@@ -155,6 +157,7 @@
 		D100000F /* GitHubSubjectResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = K2000001 /* GitHubSubjectResolver.swift */; };
 		D1000009 /* SavedViewCLI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000106 /* SavedViewCLI.swift */; };
 		D1000F02 /* ProfileCLI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F02 /* ProfileCLI.swift */; };
+		D1000F04 /* ProfilesService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F04 /* ProfilesService.swift */; };
 		D100000A /* SavedViewSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000103 /* SavedViewSummary.swift */; };
 		D100000B /* PRSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000D3 /* PRSnapshot.swift */; };
 		D100000C /* PullRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000C /* PullRequest.swift */; };
@@ -307,6 +310,7 @@
 		A200010A /* SavedViewFilters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewFilters.swift; sourceTree = "<group>"; };
 		A2000106 /* SavedViewCLI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewCLI.swift; sourceTree = "<group>"; };
 		A2000F02 /* ProfileCLI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileCLI.swift; sourceTree = "<group>"; };
+		A2000F04 /* ProfilesService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfilesService.swift; sourceTree = "<group>"; };
 		A2000107 /* SavedViewMCP.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewMCP.swift; sourceTree = "<group>"; };
 		A2000108 /* SavedViewsService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsService.swift; sourceTree = "<group>"; };
 		A2000109 /* SavedViewsBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsBridge.swift; sourceTree = "<group>"; };
@@ -317,6 +321,7 @@
 		B2000105 /* SavedViewCLITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewCLITests.swift; sourceTree = "<group>"; };
 		B2000F01 /* ProfileProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileProtocolTests.swift; sourceTree = "<group>"; };
 		B2000F03 /* ProfileCLITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileCLITests.swift; sourceTree = "<group>"; };
+		B2000F05 /* ProfilesServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfilesServiceTests.swift; sourceTree = "<group>"; };
 		B2000104 /* SavedViewAPITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewAPITests.swift; sourceTree = "<group>"; };
 		A2000103 /* SavedViewSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewSummary.swift; sourceTree = "<group>"; };
 		A2000104 /* SavedViewSummaryRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewSummaryRenderer.swift; sourceTree = "<group>"; };
@@ -713,6 +718,7 @@
 				B2000105 /* SavedViewCLITests.swift */,
 				B2000F01 /* ProfileProtocolTests.swift */,
 				B2000F03 /* ProfileCLITests.swift */,
+				B2000F05 /* ProfilesServiceTests.swift */,
 				B2000106 /* SavedViewMCPTests.swift */,
 				B2000108 /* SavedViewsIntegrationTests.swift */,
 				B2000109 /* SavedViewsCallFixturesTests.swift */,
@@ -744,6 +750,7 @@
 				A200010A /* SavedViewFilters.swift */,
 				A2000106 /* SavedViewCLI.swift */,
 				A2000F02 /* ProfileCLI.swift */,
+				A2000F04 /* ProfilesService.swift */,
 				A2000107 /* SavedViewMCP.swift */,
 				A2000108 /* SavedViewsService.swift */,
 				A2000109 /* SavedViewsBridge.swift */,
@@ -1052,6 +1059,7 @@
 				C100010A /* SavedViewFilters.swift in Sources */,
 				C1000106 /* SavedViewCLI.swift in Sources */,
 				C1000F02 /* ProfileCLI.swift in Sources */,
+				C1000F04 /* ProfilesService.swift in Sources */,
 				C1000107 /* SavedViewMCP.swift in Sources */,
 				C1000108 /* SavedViewsService.swift in Sources */,
 				C1000109 /* SavedViewsBridge.swift in Sources */,
@@ -1152,6 +1160,7 @@
 				B1000105 /* SavedViewCLITests.swift in Sources */,
 				B1000F01 /* ProfileProtocolTests.swift in Sources */,
 				B1000F03 /* ProfileCLITests.swift in Sources */,
+				B1000F05 /* ProfilesServiceTests.swift in Sources */,
 				B1000106 /* SavedViewMCPTests.swift in Sources */,
 				B1000108 /* SavedViewsIntegrationTests.swift in Sources */,
 				B1000109 /* SavedViewsCallFixturesTests.swift in Sources */,
@@ -1186,6 +1195,7 @@
 				D1100101 /* CommentShortcut.swift in Sources */,
 				D1000009 /* SavedViewCLI.swift in Sources */,
 				D1000F02 /* ProfileCLI.swift in Sources */,
+				D1000F04 /* ProfilesService.swift in Sources */,
 				D1000001 /* main.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

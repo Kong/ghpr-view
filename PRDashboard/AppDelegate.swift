@@ -10,6 +10,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// This pass's evidence, mapped for Saved Views. One runtime for the app: the answers every
     /// view gets must describe the same pass.
     let savedViewsRuntime = SavedViewsRuntime()
+    /// The one owner of `profiles.json` for the app, shared by the window and the socket. A second
+    /// instance would still be correct — the store serialises on the file — but it would migrate
+    /// and re-read for no reason.
+    let profileStore = ProfileStore()
     /// The one owner of the Saved Views feature for the app's surfaces. It reads `views.json` and is
     /// handed a round of evaluation; it never fetches. Created lazily so the panel can open without
     /// touching disk until it is actually wired.
@@ -375,6 +379,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     refresh: nil
                 )
                 return service.respond(to: request, command: command)
+            },
+            profilesProvider: { [weak self] request, command in
+                // The socket reads and writes the same store the window does, so a switch made
+                // with `ghpr profile use` is the switch the person sees, and the read that
+                // follows on the same connection sees it (§5.4's write-then-read rule).
+                ProfilesService.respond(
+                    to: request,
+                    command: command,
+                    store: self?.profileStore ?? ProfileStore()
+                )
             }
         )
         localSocketServer?.start()
