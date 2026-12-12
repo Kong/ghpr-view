@@ -118,8 +118,13 @@ enum ProfilesService {
             // "all of them" is the only honest reading of an absent filter.
             visiblePRIDs: Set(prs.map(PRKey.init)),
             rules: profile.defaultBlockerRules,
-            // No fetch runs on this path: a list must not spend the person's network budget.
-            syncOutcome: .notAttempted,
+            // No fetch runs on this path: a list must not spend the person's network budget. What
+            // it reports is what the cache's last write left behind, so a recorded failure makes
+            // the roster degrade here exactly as it does on the panel.
+            syncOutcome: TeamSyncOutcome.derive(
+                lastFailure: teamContext.githubTeam?.lastFailure,
+                lastSyncedAt: teamContext.githubTeam?.lastSyncedAt
+            ),
             now: now,
             calendar: calendar
         )
@@ -201,8 +206,16 @@ enum ProfilesService {
     /// roster and an empty one are different facts, and only the second may print a count.
     private static func memberCount(of profile: Profile, now: Date) -> Int? {
         guard let context = profile.teamContext else { return nil }
-        // A list never fetches: the answer describes the roster as this build currently knows it.
-        let resolved = resolveTeamMembers(context, sync: .notAttempted, now: now)
+        // A list never fetches: the answer describes the roster as this build currently knows it,
+        // including a failure the last write recorded.
+        let resolved = resolveTeamMembers(
+            context,
+            sync: TeamSyncOutcome.derive(
+                lastFailure: context.githubTeam?.lastFailure,
+                lastSyncedAt: context.githubTeam?.lastSyncedAt
+            ),
+            now: now
+        )
         return resolved.isUnavailable ? nil : resolved.members.count
     }
 

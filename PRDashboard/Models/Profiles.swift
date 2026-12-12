@@ -291,6 +291,24 @@ enum TeamSyncOutcome: Equatable, Sendable {
     /// An explicit failure or missing permission — the case where the hand-written roster wins
     /// over a stale cache.
     case failed(reason: String)
+
+    /// What a reader should say about a roster that was last handled by a *write*, not by this
+    /// pass. A socket read never fetches, so it reports the cache's own state: a recorded failure
+    /// means the roster is degraded until the next success clears it.
+    ///
+    /// `lastFailure` and `lastSyncedAt` are both non-nil after an ordinary failure — that is the
+    /// design, not a broken record: the failure is recorded beside the roster it did not replace.
+    /// So failure wins here, and the "a success must clear the failure" guarantee is enforced where
+    /// the write happens (`TeamMemberSync.record`), not by guessing from this pair.
+    static func derive(lastFailure: TeamSyncFailure?, lastSyncedAt: Date?) -> TeamSyncOutcome {
+        if let lastFailure {
+            return .failed(reason: lastFailure.reason)
+        }
+        if let lastSyncedAt {
+            return .succeeded(at: lastSyncedAt)
+        }
+        return .notAttempted
+    }
 }
 
 /// A member as the UI needs it: canonical casing, display name and SLA already resolved.

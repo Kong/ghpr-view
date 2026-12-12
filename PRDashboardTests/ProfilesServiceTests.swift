@@ -331,6 +331,89 @@ final class ProfilesServiceTests: XCTestCase {
         XCTAssertTrue(team.markdown.contains("median review wait: —"), team.markdown)
     }
 
+    // MARK: - Team Ops reflects the committed sync state
+
+    /// A team profile whose roster comes from the remote cache, with one hand-written member so a
+    /// failure has something to fall back to.
+    private func syncedTeamDocument(cache: GitHubTeamCache) -> ProfilesDocument {
+        ProfilesDocument(
+            activeProfileID: "team-kong",
+            profiles: [
+                Profile(id: "personal-default", name: "Personal", kind: .personal),
+                Profile(
+                    id: "team-kong",
+                    name: "Kong",
+                    kind: .team,
+                    teamContext: TeamContext(
+                        memberSource: .githubTeam,
+                        members: [TeamMemberEntry(login: "carol")],
+                        githubTeam: cache
+                    )
+                )
+            ]
+        )
+    }
+
+    private func teamMarkdown(_ store: ProfileStore) throws -> String {
+        let response = ProfilesService.respond(
+            to: LocalAPIRequest(command: .teamLoad, profileID: "team-kong"),
+            command: .teamLoad,
+            store: store,
+            prs: { [] },
+            now: now
+        )
+        XCTAssertTrue(response.ok, response.error?.message ?? "")
+        return try XCTUnwrap(response.team).markdown
+    }
+
+    /// The socket read never fetches: it reports what the last write left behind. A committed
+    /// failure must degrade the roster here exactly as it does on the panel, and a later success
+    /// must restore it — the three states end to end.
+    func testTeamOpsShowsSuccessThenAFailureFallsBackThenASuccessRestores() throws {
+        let store = store()
+        _ = try seed(syncedTeamDocument(cache: GitHubTeamCache(
+            org: "kong", slug: "gateway", lastSyncedAt: now, logins: ["alice", "bob"]
+        )), store: store)
+
+        let synced = try teamMarkdown(store)
+        XCTAssertTrue(synced.contains("@alice") && synced.contains("@bob"), synced)
+        XCTAssertFalse(synced.contains("@carol"), "a successful cache wins over the hand-written list")
+
+        _ = try TeamMemberSync.recordFailure(
+            reason: "403 Forbidden", org: "kong", slug: "gateway", at: now,
+            store: store, profileID: "team-kong"
+        )
+        let failed = try teamMarkdown(store)
+        XCTAssertTrue(failed.contains("@carol"), "an explicit failure falls back to the hand-written roster")
+        XCTAssertFalse(failed.contains("@alice"), "and never presents the stale cache as current")
+
+        _ = try TeamMemberSync.record(
+            logins: ["dave"], org: "kong", slug: "gateway", at: now.addingTimeInterval(60),
+            store: store, profileID: "team-kong"
+        )
+        let recovered = try teamMarkdown(store)
+        XCTAssertTrue(recovered.contains("@dave"), "a success restores the remote roster")
+        XCTAssertFalse(recovered.contains("@carol"), "and stops using the fallback")
+    }
+
+    /// `profiles_list`'s member count is the same derivation, so it cannot report a roster that
+    /// `team_load` would refuse to show.
+    func testMemberCountAlsoFollowsTheCommittedFailure() throws {
+        let store = store()
+        _ = try seed(syncedTeamDocument(cache: GitHubTeamCache(
+            org: "kong", slug: "gateway", lastSyncedAt: now, logins: ["alice", "bob"]
+        )), store: store)
+        XCTAssertEqual(try XCTUnwrap(respond(LocalAPIRequest(command: .profilesList), store: store).profiles)
+            .profiles.first { $0.id == "team-kong" }?.memberCount, 2)
+
+        _ = try TeamMemberSync.recordFailure(
+            reason: "403 Forbidden", org: "kong", slug: "gateway", at: now,
+            store: store, profileID: "team-kong"
+        )
+        XCTAssertEqual(try XCTUnwrap(respond(LocalAPIRequest(command: .profilesList), store: store).profiles)
+            .profiles.first { $0.id == "team-kong" }?.memberCount, 1, "the hand-written fallback")
+    }
+
     func testAnUnknownProfileIsReportedAsNotFound() throws {
         let store = store()
         let revision = try seed(document(), store: store)

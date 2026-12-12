@@ -208,6 +208,52 @@ final class TeamMemberSyncTests: XCTestCase {
         XCTAssertNil(written.lastFailure)
     }
 
+    /// Both halves of the success promise, asserted together: the failure must be cleared **and**
+    /// the roster and its timestamp must move to the new values. Asserting only one half lets a
+    /// write that clears the failure but keeps the old roster pass.
+    func testASuccessClearsTheFailureAndReplacesTheRosterAndTimestampTogether() throws {
+        let store = store()
+        let syncedAt = now.addingTimeInterval(-30 * hour)
+        try seed(document(cache: GitHubTeamCache(
+            org: "kong", slug: "gateway", lastSyncedAt: syncedAt, logins: ["alice"]
+        )), into: store)
+        _ = try TeamMemberSync.recordFailure(
+            reason: "boom", org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
+        )
+
+        let later = now.addingTimeInterval(hour)
+        _ = try TeamMemberSync.record(
+            logins: ["bob", "dave"], org: "kong", slug: "gateway", at: later, store: store, profileID: "team-kong"
+        )
+
+        let written = try XCTUnwrap(cache(store))
+        XCTAssertNil(written.lastFailure, "a success must clear the failure")
+        XCTAssertEqual(written.logins, ["bob", "dave"], "and replace the roster")
+        XCTAssertEqual(written.lastSyncedAt, later, "and advance the timestamp")
+    }
+
+    // MARK: - The read-side derivation
+
+    /// A socket read never fetches; it reports what the last write left behind. The three states
+    /// map straight off the pair, and failure wins so a recorded failure degrades the roster.
+    func testTheDerivationReadsTheCommittedPair() {
+        XCTAssertEqual(TeamSyncOutcome.derive(lastFailure: nil, lastSyncedAt: nil), .notAttempted)
+        XCTAssertEqual(
+            TeamSyncOutcome.derive(lastFailure: nil, lastSyncedAt: now),
+            .succeeded(at: now)
+        )
+        XCTAssertEqual(
+            TeamSyncOutcome.derive(lastFailure: TeamSyncFailure(reason: "boom", at: now), lastSyncedAt: now),
+            .failed(reason: "boom"),
+            "both non-nil is the ordinary post-failure state, and it degrades"
+        )
+        XCTAssertEqual(
+            TeamSyncOutcome.derive(lastFailure: TeamSyncFailure(reason: "boom", at: now), lastSyncedAt: nil),
+            .failed(reason: "boom"),
+            "a failure with no success behind it is still a failure"
+        )
+    }
+
     func testRecordingTheSameAnswerTwiceWritesOnce() throws {
         let store = store()
         try seed(document(), into: store)
@@ -275,6 +321,26 @@ final class TeamMemberSyncTests: XCTestCase {
         XCTAssertEqual(written.logins, ["alice", "bob"], "a failure must not empty the roster")
         XCTAssertEqual(written.lastSyncedAt, syncedAt, "nor pretend it was refreshed")
         XCTAssertEqual(written.lastFailure, TeamSyncFailure(reason: "403 Forbidden", at: now))
+        // A failure living beside the last success is the expected outcome, not an inconsistency:
+        // the roster and its time are what the cache still knows, the failure says not to trust
+        // them as current.
+        XCTAssertNotNil(written.lastFailure, "failure and last success coexist by design")
+    }
+
+    /// A failure before the first success keeps `nil` as `nil` on both fields: it wins nothing from
+    /// an empty roster, and must not invent an empty timestamp or a roster.
+    func testAFailureBeforeAnySuccessKeepsTheAbsentRosterAbsent() throws {
+        let store = store()
+        try seed(document(cache: GitHubTeamCache(org: "kong", slug: "gateway")), into: store)
+
+        _ = try TeamMemberSync.recordFailure(
+            reason: "boom", org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
+        )
+
+        let written = try XCTUnwrap(cache(store))
+        XCTAssertNil(written.lastSyncedAt, "nil must stay nil, never a fabricated time")
+        XCTAssertEqual(written.logins, [], "and no roster is invented")
+        XCTAssertEqual(written.lastFailure, TeamSyncFailure(reason: "boom", at: now))
     }
 
     /// An empty answer is a failure to get a roster, not evidence that the team has nobody.
