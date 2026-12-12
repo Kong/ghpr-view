@@ -13,6 +13,13 @@ import {
   type SavedViewsTransport,
 } from "./saved-views.js";
 import {
+  describeProfileFailure,
+  profileIdSchema,
+  registerProfileTools,
+  type ProfileTransport,
+  type ProfileTransportResponse,
+} from "./profile.js";
+import {
   registerImportReviewTool,
   type ImportReviewResult,
   type ImportReviewSocketRequest,
@@ -47,6 +54,8 @@ type WireSection = "authored" | "review" | "mentioned" | "directMentions" | "mer
 
 interface SocketRequest {
   command: Command;
+  /** Profiles: read this profile instead of the active one (§5.2's seven scoped commands). */
+  profileID?: string;
   repository?: string;
   number?: number;
   review?: ImportReviewSocketRequest["review"];
@@ -257,16 +266,16 @@ async function call(request: SocketRequest): Promise<SocketResponse> {
   return response;
 }
 
-async function fetchSnapshot(): Promise<Snapshot> {
-  const response = await call({ command: "snapshot" });
+async function fetchSnapshot(profileID?: string): Promise<Snapshot> {
+  const response = await call({ command: "snapshot", ...(profileID ? { profileID } : {}) });
   if (!response.snapshot) {
     throw new GhprSocketError("Response did not include a snapshot.", "invalid_response");
   }
   return response.snapshot;
 }
 
-async function fetchPr(repository: string, number: number): Promise<PRSnapshot> {
-  const response = await call({ command: "pr", repository, number });
+async function fetchPr(repository: string, number: number, profileID?: string): Promise<PRSnapshot> {
+  const response = await call({ command: "pr", repository, number, ...(profileID ? { profileID } : {}) });
   if (!response.pullRequest) {
     throw new GhprSocketError("Response did not include a pull request.", "invalid_response");
   }
@@ -286,9 +295,13 @@ async function importReviewOverSocket(request: ImportReviewSocketRequest): Promi
   return response.reviewImport;
 }
 
-async function fetchPrWithFallback(repository: string, number: number): Promise<PRSnapshot> {
+async function fetchPrWithFallback(
+  repository: string,
+  number: number,
+  profileID?: string,
+): Promise<PRSnapshot> {
   try {
-    return await fetchPr(repository, number);
+    return await fetchPr(repository, number, profileID);
   } catch (err) {
     if (!shouldFallbackToGh(err)) throw err;
     try {
@@ -647,9 +660,11 @@ function asTextResult(payload: unknown) {
 }
 
 function asErrorResult(err: unknown) {
+  // A profile refusal carries a next step (`list_profiles`, update the app, retry with a
+  // revision). Retrying a refusal verbatim is what a model does when the text says nothing else.
   const message =
     err instanceof GhprSocketError
-      ? err.message
+      ? describeProfileFailure(err.code, err.message)
       : err instanceof Error
         ? err.message
         : String(err);
@@ -681,10 +696,10 @@ server.tool(
 server.tool(
   "status",
   "Show app version, auth state, refresh state, summary counters, and GitHub rate limit.",
-  {},
-  async () => {
+  { profile_id: profileIdSchema },
+  async ({ profile_id }) => {
     try {
-      const snapshot = await fetchSnapshot();
+      const snapshot = await fetchSnapshot(profile_id);
       return asTextResult({
         app: snapshot.app,
         auth: snapshot.auth,
@@ -702,10 +717,10 @@ server.tool(
 server.tool(
   "summary",
   "Return only the summary counters (authored, review, unresolved, CI, etc.) from the current snapshot.",
-  {},
-  async () => {
+  { profile_id: profileIdSchema },
+  async ({ profile_id }) => {
     try {
-      const snapshot = await fetchSnapshot();
+      const snapshot = await fetchSnapshot(profile_id);
       return asTextResult(snapshot.summary);
     } catch (err) {
       return asErrorResult(err);
@@ -732,10 +747,11 @@ server.tool(
       .max(500)
       .optional()
       .describe("Maximum rows to return after filtering."),
+    profile_id: profileIdSchema,
   },
-  async ({ repository, section, limit }) => {
+  async ({ repository, section, limit, profile_id }) => {
     try {
-      const snapshot = await fetchSnapshot();
+      const snapshot = await fetchSnapshot(profile_id);
       let prs = flattenPrs(snapshot, section ?? "all");
       if (repository) prs = prs.filter((pr) => matchesRepository(pr, repository));
       if (limit) prs = prs.slice(0, limit);
@@ -757,10 +773,11 @@ server.tool(
   {
     repository: z.string().describe("OWNER/NAME, e.g. 'example-org/example-repo'."),
     number: z.number().int().positive().describe("PR number."),
+    profile_id: profileIdSchema,
   },
-  async ({ repository, number }) => {
+  async ({ repository, number, profile_id }) => {
     try {
-      const pr = await fetchPrWithFallback(repository, number);
+      const pr = await fetchPrWithFallback(repository, number, profile_id);
       return asTextResult(compactPr(pr));
     } catch (err) {
       return asErrorResult(err);
@@ -774,10 +791,11 @@ server.tool(
   {
     repository: z.string().optional(),
     limit: z.number().int().positive().max(500).optional(),
+    profile_id: profileIdSchema,
   },
-  async ({ repository, limit }) => {
+  async ({ repository, limit, profile_id }) => {
     try {
-      const snapshot = await fetchSnapshot();
+      const snapshot = await fetchSnapshot(profile_id);
       let prs = flattenPrs(snapshot, "all").filter((pr) => pr.unresolvedCount > 0);
       if (repository) prs = prs.filter((pr) => matchesRepository(pr, repository));
       prs.sort((a, b) => b.unresolvedCount - a.unresolvedCount);
@@ -798,10 +816,11 @@ server.tool(
   {
     repository: z.string().optional(),
     limit: z.number().int().positive().max(500).optional(),
+    profile_id: profileIdSchema,
   },
-  async ({ repository, limit }) => {
+  async ({ repository, limit, profile_id }) => {
     try {
-      const snapshot = await fetchSnapshot();
+      const snapshot = await fetchSnapshot(profile_id);
       let prs = flattenPrs(snapshot, "all").filter((pr) => pr.checkFailureCount > 0);
       if (repository) prs = prs.filter((pr) => matchesRepository(pr, repository));
       prs.sort((a, b) => b.checkFailureCount - a.checkFailureCount);
@@ -819,10 +838,10 @@ server.tool(
 server.tool(
   "snapshot",
   "Return the full, raw snapshot JSON from PRDashboard. Use this when finer-grained filtering than the other tools provide is needed.",
-  {},
-  async () => {
+  { profile_id: profileIdSchema },
+  async ({ profile_id }) => {
     try {
-      const snapshot = await fetchSnapshot();
+      const snapshot = await fetchSnapshot(profile_id);
       return asTextResult(snapshot);
     } catch (err) {
       return asErrorResult(err);
@@ -836,6 +855,11 @@ registerImportReviewTool(server, importReviewOverSocket);
 const savedViewsTransport: SavedViewsTransport = (request) =>
   sendRequest(request as unknown as SocketRequest) as unknown as Promise<SavedViewsResponse>;
 registerSavedViewsTools(server, savedViewsTransport);
+
+// Profiles and Team Ops: the app owns the store and the aggregation, these tools carry requests.
+const profileTransport: ProfileTransport = (request) =>
+  sendRequest(request as unknown as SocketRequest) as unknown as Promise<ProfileTransportResponse>;
+registerProfileTools(server, profileTransport);
 registerSavedViewsResources(server, savedViewsTransport);
 
 async function main() {

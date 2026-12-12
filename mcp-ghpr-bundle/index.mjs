@@ -36913,6 +36913,120 @@ var StdioServerTransport = class {
   }
 };
 
+// src/profile.ts
+var ProfileToolError = class extends Error {
+  constructor(message, code = "internal_error", revision) {
+    super(message);
+    this.code = code;
+    this.revision = revision;
+  }
+  code;
+  revision;
+};
+var HINTS = {
+  // Not profile-specific, but every surface needs them and the wording already existed in
+  // `saved-views.ts`: one table means a new tool cannot ship without the sentences the older
+  // ones have.
+  unsupported_command: "The running PRDashboard predates this command; update the app.",
+  data_unavailable: "PRDashboard has not collected this data yet; open the app and let it refresh.",
+  profile_not_found: "Call list_profiles to see the ids this app knows, then use one of those.",
+  profile_read_only: "Profiles were written by a newer PRDashboard, so this build only reads them; update the app to change profiles.",
+  profile_invalid: "The profiles file failed validation; open Settings in PRDashboard to see what needs fixing.",
+  profile_revision_conflict: "Profiles changed since this request was prepared; retry once with the revision from details.revision."
+};
+function describeProfileFailure(code, message) {
+  const hint = HINTS[code];
+  return hint ? `${message} ${hint}` : message;
+}
+var profileIdSchema = external_exports.string().min(1).optional().describe(
+  "Read as this profile id instead of the active one. Omit to follow the active profile."
+);
+function unwrap(response) {
+  if (response.ok) return response;
+  const code = response.error?.code ?? "internal_error";
+  const message = response.error?.message ?? "PRDashboard refused the request.";
+  throw new ProfileToolError(
+    describeProfileFailure(code, message),
+    code,
+    response.error?.details?.revision
+  );
+}
+function stamp(value) {
+  return value ?? null;
+}
+function profileText(profile, active) {
+  const marker = profile.id === active ? "*" : " ";
+  const updated = stamp(profile.updatedAt);
+  return [
+    `${marker} ${profile.id}`,
+    profile.name,
+    profile.kind,
+    `${profile.pinnedViewIDs.length} pinned`,
+    `${profile.memberCount} members`,
+    // `—` in text, `null` in structuredContent: two audiences, two spellings, one fact.
+    `updated ${updated ?? "\u2014"}`
+  ].join("  ");
+}
+function registerProfileTools(server2, transport) {
+  server2.registerTool(
+    "list_profiles",
+    {
+      title: "List profiles",
+      description: "List the profiles PRDashboard holds, which one is active, and the revision any write must be prepared against. A profile whose timestamp was never recorded reports null, which means unknown \u2014 not an old date. `is_read_only` means a newer app wrote the file and this build will refuse every change.",
+      inputSchema: {},
+      annotations: { title: "List profiles", readOnlyHint: true, openWorldHint: false }
+    },
+    async () => {
+      const response = unwrap(await transport({ command: "profiles_list" }));
+      const payload = response.profiles;
+      if (!payload) throw new ProfileToolError("The answer did not include any profiles.");
+      const structuredContent = {
+        revision: payload.revision,
+        is_read_only: payload.isReadOnly,
+        active_profile_id: payload.activeProfileID,
+        profiles: payload.profiles.map((profile) => ({
+          id: profile.id,
+          name: profile.name,
+          kind: profile.kind,
+          pinned_view_ids: profile.pinnedViewIDs,
+          member_count: profile.memberCount,
+          created_at: stamp(profile.createdAt),
+          updated_at: stamp(profile.updatedAt)
+        }))
+      };
+      const header = `revision ${payload.revision} \xB7 active ${payload.activeProfileID} \xB7 ${payload.isReadOnly ? "read-only" : "read-write"}`;
+      const text = payload.profiles.length === 0 ? `${header}
+No profiles.` : [header, ...payload.profiles.map((profile) => profileText(profile, payload.activeProfileID))].join("\n");
+      return {
+        content: [{ type: "text", text }],
+        structuredContent
+      };
+    }
+  );
+  server2.registerTool(
+    "get_team_ops_summary",
+    {
+      title: "Get Team Ops summary",
+      description: "Team review load, bottlenecks and standup numbers for the active profile, rendered by PRDashboard itself. A number the app could not collect is reported as unknown rather than as zero, so read the summary's own wording instead of counting rows.",
+      inputSchema: {},
+      annotations: { title: "Get Team Ops summary", readOnlyHint: true, openWorldHint: false }
+    },
+    async () => {
+      const response = unwrap(await transport({ command: "team_bottlenecks" }));
+      const team = response.team;
+      if (!team) throw new ProfileToolError("The answer did not include a Team Ops summary.");
+      return {
+        content: [{ type: "text", text: team.markdown }],
+        structuredContent: {
+          profile_id: team.profileID,
+          revision: team.revision,
+          markdown: team.markdown
+        }
+      };
+    }
+  );
+}
+
 // src/saved-views.ts
 var DEFAULT_LIMIT = 20;
 var MAXIMUM_LIMIT = 50;
@@ -36926,23 +37040,11 @@ var SavedViewsToolError = class extends Error {
 function missingMilestoneTarget(tool) {
   return new SavedViewsToolError(`${tool} requires 'view_id', or 'repo' with 'milestone_title'.`, "invalid_request");
 }
-function unwrap(response) {
+function unwrap2(response) {
   if (response.ok) return response;
   const code = response.error?.code ?? "internal_error";
   const message = response.error?.message ?? "PRDashboard refused the request.";
-  if (code === "unsupported_command") {
-    throw new SavedViewsToolError(
-      `${message} The running PRDashboard predates this command; update the app.`,
-      code
-    );
-  }
-  if (code === "data_unavailable") {
-    throw new SavedViewsToolError(
-      `${message} PRDashboard has not collected this data yet; open the app and let it refresh.`,
-      code
-    );
-  }
-  throw new SavedViewsToolError(message, code);
+  throw new SavedViewsToolError(describeProfileFailure(code, message), code);
 }
 function clampLimit(value) {
   if (value === void 0) return DEFAULT_LIMIT;
@@ -36966,15 +37068,17 @@ function registerSavedViewsTools(server2, transport) {
       title: "List Saved Views",
       description: "List the Saved Views configured in PRDashboard with their PR and blocked counts. A view whose membership could not be confirmed this round reports null counts, which means unknown \u2014 not zero.",
       inputSchema: {
-        kind: external_exports.enum(["all", "builtin", "search", "milestone"]).optional().describe("Filter by view kind.")
+        kind: external_exports.enum(["all", "builtin", "search", "milestone"]).optional().describe("Filter by view kind."),
+        profile_id: profileIdSchema
       },
       annotations: { title: "List Saved Views", readOnlyHint: true, openWorldHint: false }
     },
     async (input2) => {
-      const response = unwrap(
+      const response = unwrap2(
         await transport({
           command: "views_list",
-          ...input2.kind ? { viewKind: input2.kind } : {}
+          ...input2.kind ? { viewKind: input2.kind } : {},
+          ...input2.profile_id ? { profileID: input2.profile_id } : {}
         })
       );
       const views = response.views?.views ?? [];
@@ -37014,15 +37118,17 @@ function registerSavedViewsTools(server2, transport) {
       inputSchema: {
         view_id: external_exports.string().min(1).describe("Saved View id, as returned by list_views."),
         limit: limitSchema("Maximum PRs to return."),
-        filters: external_exports.array(external_exports.string()).optional().describe("Blocker kinds to keep, e.g. ['ci_failed'].")
+        filters: external_exports.array(external_exports.string()).optional().describe("Blocker kinds to keep, e.g. ['ci_failed']."),
+        profile_id: profileIdSchema
       },
       annotations: { title: "Query a Saved View", readOnlyHint: true, openWorldHint: false }
     },
     async (input2) => {
-      const response = unwrap(
+      const response = unwrap2(
         await transport({
           command: "view_query",
           viewID: input2.view_id,
+          ...input2.profile_id ? { profileID: input2.profile_id } : {},
           // Lists are always compact: `full` is only for a single named PR, and the app refuses
           // a list that asks for it.
           detailLevel: "compact",
@@ -37064,7 +37170,8 @@ function registerSavedViewsTools(server2, transport) {
         repo: external_exports.string().min(1).optional().describe("OWNER/NAME for a milestone no view tracks."),
         milestone_title: external_exports.string().min(1).optional().describe("Milestone title, used with repo."),
         include_merged: external_exports.boolean().optional().describe("Include merged PRs in the blocking list."),
-        limit: limitSchema("Maximum blocking PRs to list.")
+        limit: limitSchema("Maximum blocking PRs to list."),
+        profile_id: profileIdSchema
       },
       annotations: { title: "Get milestone status", readOnlyHint: true, openWorldHint: false }
     },
@@ -37072,9 +37179,10 @@ function registerSavedViewsTools(server2, transport) {
       if (!input2.view_id && !(input2.repo && input2.milestone_title)) {
         throw missingMilestoneTarget("get_milestone_status");
       }
-      const response = unwrap(
+      const response = unwrap2(
         await transport({
           command: "milestone_summary",
+          ...input2.profile_id ? { profileID: input2.profile_id } : {},
           ...input2.view_id ? { viewID: input2.view_id } : {},
           ...input2.repo ? { repository: input2.repo } : {},
           ...input2.milestone_title ? { milestone: input2.milestone_title } : {},
@@ -37137,14 +37245,16 @@ function registerSavedViewsTools(server2, transport) {
       inputSchema: {
         query: external_exports.string().min(1).describe("Query string, e.g. 'is:open review-requested:@me'."),
         scope: external_exports.enum(["cache_only", "live_github"]).optional().describe("Where to look (default cache_only)."),
-        limit: limitSchema("Maximum results.")
+        limit: limitSchema("Maximum results."),
+        profile_id: profileIdSchema
       },
       annotations: { title: "Search pull requests", readOnlyHint: true, openWorldHint: true }
     },
     async (input2) => {
-      const response = unwrap(
+      const response = unwrap2(
         await transport({
           command: "prs_search",
+          ...input2.profile_id ? { profileID: input2.profile_id } : {},
           query: input2.query,
           scope: input2.scope ?? "cache_only",
           limit: clampLimit(input2.limit)
@@ -37175,15 +37285,17 @@ function registerSavedViewsTools(server2, transport) {
       inputSchema: {
         view_id: external_exports.string().min(1).describe("Saved View the PR belongs to."),
         repository: external_exports.string().min(1).describe("OWNER/NAME."),
-        number: external_exports.number().int().positive().describe("PR number.")
+        number: external_exports.number().int().positive().describe("PR number."),
+        profile_id: profileIdSchema
       },
       annotations: { title: "Get one pull request's blockers", readOnlyHint: true, openWorldHint: false }
     },
     async (input2) => {
-      const response = unwrap(
+      const response = unwrap2(
         await transport({
           command: "view_query",
           viewID: input2.view_id,
+          ...input2.profile_id ? { profileID: input2.profile_id } : {},
           repository: input2.repository,
           number: input2.number,
           detailLevel: "full",
@@ -37236,15 +37348,17 @@ function registerSavedViewsTools(server2, transport) {
         view_id: external_exports.string().min(1).describe("Saved View id."),
         template: external_exports.enum(["release", "standup"]).optional().describe("Digest template (default release)."),
         include_merged: external_exports.boolean().optional().describe("Include the merged-in-the-last-24h section."),
-        limit: limitSchema("Maximum items per group.")
+        limit: limitSchema("Maximum items per group."),
+        profile_id: profileIdSchema
       },
       annotations: { title: "Get a Saved View digest", readOnlyHint: true, openWorldHint: false }
     },
     async (input2) => {
-      const response = unwrap(
+      const response = unwrap2(
         await transport({
           command: "view_digest",
           viewID: input2.view_id,
+          ...input2.profile_id ? { profileID: input2.profile_id } : {},
           template: input2.template ?? "release",
           includeMerged: input2.include_merged ?? false,
           limit: clampLimit(input2.limit)
@@ -37269,7 +37383,7 @@ function registerSavedViewsResources(server2, transport) {
     "ghpr://views",
     { title: "Saved Views", description: "Every Saved View with its counts, as JSON.", mimeType: "application/json" },
     async (uri) => {
-      const response = unwrap(await transport({ command: "views_list" }));
+      const response = unwrap2(await transport({ command: "views_list" }));
       return {
         contents: [
           {
@@ -37287,7 +37401,7 @@ function registerSavedViewsResources(server2, transport) {
     { title: "One Saved View", description: "The PRs in one Saved View, evaluated with its rules.", mimeType: "application/json" },
     async (uri, variables) => {
       const viewID = String(variables.id);
-      const response = unwrap(
+      const response = unwrap2(
         await transport({
           command: "view_query",
           viewID,
@@ -37310,7 +37424,7 @@ function registerSavedViewsResources(server2, transport) {
     },
     async (uri, variables) => {
       const viewID = String(variables.id);
-      const response = unwrap(
+      const response = unwrap2(
         await transport({ command: "view_digest", viewID, template: "release", includeMerged: false, limit: DEFAULT_LIMIT })
       );
       const digest = response.digest;
@@ -37592,15 +37706,15 @@ async function call(request) {
   }
   return response;
 }
-async function fetchSnapshot() {
-  const response = await call({ command: "snapshot" });
+async function fetchSnapshot(profileID) {
+  const response = await call({ command: "snapshot", ...profileID ? { profileID } : {} });
   if (!response.snapshot) {
     throw new GhprSocketError("Response did not include a snapshot.", "invalid_response");
   }
   return response.snapshot;
 }
-async function fetchPr(repository, number4) {
-  const response = await call({ command: "pr", repository, number: number4 });
+async function fetchPr(repository, number4, profileID) {
+  const response = await call({ command: "pr", repository, number: number4, ...profileID ? { profileID } : {} });
   if (!response.pullRequest) {
     throw new GhprSocketError("Response did not include a pull request.", "invalid_response");
   }
@@ -37618,9 +37732,9 @@ async function importReviewOverSocket(request) {
   }
   return response.reviewImport;
 }
-async function fetchPrWithFallback(repository, number4) {
+async function fetchPrWithFallback(repository, number4, profileID) {
   try {
-    return await fetchPr(repository, number4);
+    return await fetchPr(repository, number4, profileID);
   } catch (err) {
     if (!shouldFallbackToGh(err)) throw err;
     try {
@@ -37924,7 +38038,7 @@ function asTextResult(payload) {
   };
 }
 function asErrorResult(err) {
-  const message = err instanceof GhprSocketError ? err.message : err instanceof Error ? err.message : String(err);
+  const message = err instanceof GhprSocketError ? describeProfileFailure(err.code, err.message) : err instanceof Error ? err.message : String(err);
   return {
     isError: true,
     content: [{ type: "text", text: message }]
@@ -37950,10 +38064,10 @@ server.tool(
 server.tool(
   "status",
   "Show app version, auth state, refresh state, summary counters, and GitHub rate limit.",
-  {},
-  async () => {
+  { profile_id: profileIdSchema },
+  async ({ profile_id }) => {
     try {
-      const snapshot = await fetchSnapshot();
+      const snapshot = await fetchSnapshot(profile_id);
       return asTextResult({
         app: snapshot.app,
         auth: snapshot.auth,
@@ -37970,10 +38084,10 @@ server.tool(
 server.tool(
   "summary",
   "Return only the summary counters (authored, review, unresolved, CI, etc.) from the current snapshot.",
-  {},
-  async () => {
+  { profile_id: profileIdSchema },
+  async ({ profile_id }) => {
     try {
-      const snapshot = await fetchSnapshot();
+      const snapshot = await fetchSnapshot(profile_id);
       return asTextResult(snapshot.summary);
     } catch (err) {
       return asErrorResult(err);
@@ -37986,11 +38100,12 @@ server.tool(
   {
     repository: external_exports.string().optional().describe("Case-insensitive substring of OWNER/NAME, e.g. 'example-org/example-repo' or just 'example-org'."),
     section: external_exports.enum(["authored", "review", "mentioned", "direct-mentions", "merged", "all"]).optional().describe("Which snapshot section to pull from. Defaults to 'all'."),
-    limit: external_exports.number().int().positive().max(500).optional().describe("Maximum rows to return after filtering.")
+    limit: external_exports.number().int().positive().max(500).optional().describe("Maximum rows to return after filtering."),
+    profile_id: profileIdSchema
   },
-  async ({ repository, section, limit }) => {
+  async ({ repository, section, limit, profile_id }) => {
     try {
-      const snapshot = await fetchSnapshot();
+      const snapshot = await fetchSnapshot(profile_id);
       let prs = flattenPrs(snapshot, section ?? "all");
       if (repository) prs = prs.filter((pr) => matchesRepository(pr, repository));
       if (limit) prs = prs.slice(0, limit);
@@ -38010,11 +38125,12 @@ server.tool(
   "Fetch details for a single PR by repository and number. Falls back to `gh pr view` if the PR is not available from PRDashboard's local snapshot.",
   {
     repository: external_exports.string().describe("OWNER/NAME, e.g. 'example-org/example-repo'."),
-    number: external_exports.number().int().positive().describe("PR number.")
+    number: external_exports.number().int().positive().describe("PR number."),
+    profile_id: profileIdSchema
   },
-  async ({ repository, number: number4 }) => {
+  async ({ repository, number: number4, profile_id }) => {
     try {
-      const pr = await fetchPrWithFallback(repository, number4);
+      const pr = await fetchPrWithFallback(repository, number4, profile_id);
       return asTextResult(compactPr(pr));
     } catch (err) {
       return asErrorResult(err);
@@ -38026,11 +38142,12 @@ server.tool(
   "List PRs that currently have unresolved review comments. Optional `repository` substring filter.",
   {
     repository: external_exports.string().optional(),
-    limit: external_exports.number().int().positive().max(500).optional()
+    limit: external_exports.number().int().positive().max(500).optional(),
+    profile_id: profileIdSchema
   },
-  async ({ repository, limit }) => {
+  async ({ repository, limit, profile_id }) => {
     try {
-      const snapshot = await fetchSnapshot();
+      const snapshot = await fetchSnapshot(profile_id);
       let prs = flattenPrs(snapshot, "all").filter((pr) => pr.unresolvedCount > 0);
       if (repository) prs = prs.filter((pr) => matchesRepository(pr, repository));
       prs.sort((a, b) => b.unresolvedCount - a.unresolvedCount);
@@ -38049,11 +38166,12 @@ server.tool(
   "List PRs whose CI is currently failing. Optional `repository` substring filter.",
   {
     repository: external_exports.string().optional(),
-    limit: external_exports.number().int().positive().max(500).optional()
+    limit: external_exports.number().int().positive().max(500).optional(),
+    profile_id: profileIdSchema
   },
-  async ({ repository, limit }) => {
+  async ({ repository, limit, profile_id }) => {
     try {
-      const snapshot = await fetchSnapshot();
+      const snapshot = await fetchSnapshot(profile_id);
       let prs = flattenPrs(snapshot, "all").filter((pr) => pr.checkFailureCount > 0);
       if (repository) prs = prs.filter((pr) => matchesRepository(pr, repository));
       prs.sort((a, b) => b.checkFailureCount - a.checkFailureCount);
@@ -38070,10 +38188,10 @@ server.tool(
 server.tool(
   "snapshot",
   "Return the full, raw snapshot JSON from PRDashboard. Use this when finer-grained filtering than the other tools provide is needed.",
-  {},
-  async () => {
+  { profile_id: profileIdSchema },
+  async ({ profile_id }) => {
     try {
-      const snapshot = await fetchSnapshot();
+      const snapshot = await fetchSnapshot(profile_id);
       return asTextResult(snapshot);
     } catch (err) {
       return asErrorResult(err);
@@ -38083,6 +38201,8 @@ server.tool(
 registerImportReviewTool(server, importReviewOverSocket);
 var savedViewsTransport = (request) => sendRequest(request);
 registerSavedViewsTools(server, savedViewsTransport);
+var profileTransport = (request) => sendRequest(request);
+registerProfileTools(server, profileTransport);
 registerSavedViewsResources(server, savedViewsTransport);
 async function main() {
   const transport = new StdioServerTransport();

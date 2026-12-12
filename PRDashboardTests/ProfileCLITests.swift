@@ -1,0 +1,242 @@
+import XCTest
+@testable import PRDashboard
+
+/// The Profiles/Team Ops CLI surface (contract v2.10 §5.1–§5.5): arguments in, request or text
+/// out. No socket is involved, which is the point of keeping parsing and rendering apart from the
+/// executor.
+final class ProfileCLITests: XCTestCase {
+
+    private let generatedAt = ISO8601DateFormatter().date(from: "2026-12-10T09:00:00Z")!
+
+    // MARK: - Parsing
+
+    func testParsesTheDocumentedCommands() throws {
+        XCTAssertEqual(
+            try ProfileCLI.parse(family: "profile", arguments: ["list", "--json"]),
+            .list(json: true)
+        )
+        XCTAssertEqual(
+            try ProfileCLI.parse(family: "profile", arguments: ["use", "team-kong"]),
+            .use(profileID: "team-kong", expectedRevision: nil, json: false)
+        )
+        XCTAssertEqual(
+            try ProfileCLI.parse(
+                family: "profile",
+                arguments: ["use", "team-kong", "--revision", "7", "--json"]
+            ),
+            .use(profileID: "team-kong", expectedRevision: 7, json: true)
+        )
+        XCTAssertEqual(
+            try ProfileCLI.parse(family: "team", arguments: ["load"]),
+            .teamLoad(json: false)
+        )
+        XCTAssertEqual(
+            try ProfileCLI.parse(family: "team", arguments: ["bottlenecks", "--json"]),
+            .teamBottlenecks(json: true)
+        )
+    }
+
+    func testRejectsMisuseWithUsageInsteadOfGuessing() {
+        assertUsage(["list", "--bogus"], family: "profile")
+        // A missing id must not fall back to the active profile: that would silently write what
+        // the caller never asked for.
+        assertUsage(["use"], family: "profile")
+        assertUsage(["use", "--json"], family: "profile")
+        assertUsage(["use", "x", "--revision"], family: "profile")
+        assertUsage(["use", "x", "--revision", "-3"], family: "profile")
+        assertUsage([], family: "profile")
+        assertUsage([], family: "team")
+        assertUsage(["unknown"], family: "team")
+    }
+
+    private func assertUsage(
+        _ arguments: [String],
+        family: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertThrowsError(try ProfileCLI.parse(family: family, arguments: arguments), file: file, line: line) { error in
+            guard case ProfileCLIError.usage = error else {
+                return XCTFail("Expected a usage error, got \(error)", file: file, line: line)
+            }
+        }
+    }
+
+    // MARK: - Request mapping
+
+    func testEachCommandMapsToItsDocumentedWireCommand() {
+        XCTAssertEqual(
+            ProfileCLI.request(for: .list(json: false)),
+            LocalAPIRequest(command: .profilesList)
+        )
+        XCTAssertEqual(
+            ProfileCLI.request(for: .use(profileID: "work", expectedRevision: 9, json: false)),
+            LocalAPIRequest(command: .profileUse, profileID: "work", expectedRevision: 9)
+        )
+        XCTAssertEqual(
+            ProfileCLI.request(for: .teamLoad(json: false)),
+            LocalAPIRequest(command: .teamLoad)
+        )
+        XCTAssertEqual(
+            ProfileCLI.request(for: .teamBottlenecks(json: true)),
+            LocalAPIRequest(command: .teamBottlenecks)
+        )
+    }
+
+    /// Without a pin the request carries no revision at all, so the app decides whether the write
+    /// is guarded; a `0` or an absent-but-encoded key would be a different instruction.
+    func testAnUnpinnedUseSendsNoRevisionKey() throws {
+        let payload = try LocalAPIJSON.encode(
+            ProfileCLI.request(for: .use(profileID: "work", expectedRevision: nil, json: false))
+        )
+        XCTAssertEqual(
+            String(decoding: payload, as: UTF8.self),
+            #"{"command":"profile_use","profileID":"work"}"#
+        )
+    }
+
+    // MARK: - Retry (§5.4)
+
+    func testRetryRevisionComesFromTheConflictItself() {
+        let conflict = LocalAPIResponse.failure(
+            code: .profileRevisionConflict,
+            message: "changed",
+            details: LocalAPIErrorDetails(
+                viewID: nil, repository: nil, milestone: nil, cachedAt: nil, stale: nil, revision: 11
+            )
+        )
+        XCTAssertEqual(ProfileCLI.retryRevision(for: conflict), 11)
+    }
+
+    func testOtherRefusalsAreNotRetried() {
+        let notFound = LocalAPIResponse.failure(code: .profileNotFound, message: "nope")
+        XCTAssertNil(ProfileCLI.retryRevision(for: notFound))
+        // A conflict without a revision leaves nothing to retry with, and inventing one would
+        // write against a revision the app never named.
+        let bare = LocalAPIResponse.failure(code: .profileRevisionConflict, message: "changed")
+        XCTAssertNil(ProfileCLI.retryRevision(for: bare))
+    }
+
+    // MARK: - Rendering
+
+    func testListTextMarksTheActiveProfileAndPrintsADashForAMissingTimestamp() throws {
+        let text = try ProfileCLI.render(.success(profiles: payload()), for: .list(json: false))
+        let lines = text.split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines[0], "revision 7 · active personal-default · read-write")
+        XCTAssertTrue(lines[1].hasPrefix("* personal-default"), lines[1])
+        XCTAssertTrue(lines[1].hasSuffix("updated —"), lines[1])
+        XCTAssertTrue(lines[2].hasPrefix("  team-kong"), lines[2])
+        XCTAssertTrue(lines[2].hasSuffix("updated 2026-12-10T09:00:00Z"), lines[2])
+    }
+
+    func testListJSONKeepsAMissingTimestampNull() throws {
+        let json = try ProfileCLI.render(.success(profiles: payload()), for: .list(json: true))
+        XCTAssertTrue(json.contains(#""updatedAt" : null"#), json)
+        XCTAssertFalse(json.contains("1970"), json)
+        XCTAssertFalse(json.contains("—"), "the dash is a text convention, not a JSON value")
+        XCTAssertTrue(json.contains(#""updatedAt" : "2026-12-10T09:00:00Z""#), json)
+    }
+
+    func testReadOnlyPayloadSaysSo() throws {
+        let text = try ProfileCLI.render(
+            .success(profiles: payload(isReadOnly: true)),
+            for: .list(json: false)
+        )
+        XCTAssertTrue(text.hasPrefix("revision 7 · active personal-default · read-only"), text)
+    }
+
+    /// A `use` that changed nothing and one that wrote a new active profile both exit 0, so the
+    /// text is the only place the difference can be told.
+    func testUseTextDistinguishesAlreadyActiveFromARealSwitch() throws {
+        let unchanged = try ProfileCLI.render(
+            .success(profiles: payload()),
+            for: .use(profileID: "personal-default", expectedRevision: 7, json: false)
+        )
+        XCTAssertEqual(unchanged, "personal-default is already active (revision 7). Nothing written.")
+
+        let switched = try ProfileCLI.render(
+            .success(profiles: payload(revision: 8, active: "team-kong")),
+            for: .use(profileID: "team-kong", expectedRevision: 7, json: false)
+        )
+        XCTAssertEqual(switched, "Now using team-kong (revision 8).")
+    }
+
+    func testTeamPrintsTheAppsMarkdownUnchanged() throws {
+        let markdown = "## Cards\nactive 4 · blocked unknown\n"
+        let response = LocalAPIResponse.success(
+            team: LocalAPITeamPayload(profileID: "team-kong", revision: 12, markdown: markdown)
+        )
+        XCTAssertEqual(try ProfileCLI.render(response, for: .teamLoad(json: false)), markdown)
+        let json = try ProfileCLI.render(response, for: .teamBottlenecks(json: true))
+        XCTAssertTrue(json.contains(#""revision" : 12"#), json)
+        XCTAssertTrue(json.contains(#""profileID" : "team-kong""#), json)
+    }
+
+    func testAMissingPayloadIsAProtocolErrorRatherThanEmptyOutput() {
+        XCTAssertThrowsError(try ProfileCLI.render(.success(), for: .list(json: true))) { error in
+            guard case SavedViewCLI.SavedViewCLIRenderError.missingPayload = error else {
+                return XCTFail("Expected a missing-payload error, got \(error)")
+            }
+        }
+    }
+
+    // MARK: - Exit codes
+
+    func testExitCodesSeparateWhatTheCallerCanFix() {
+        XCTAssertEqual(ProfileCLI.exitCode(for: ProfileCLIError.usage("x")), .usage)
+        XCTAssertEqual(
+            ProfileCLI.exitCode(for: SavedViewCLI.SavedViewCLIRenderError.failed(code: "profile_not_found", message: "x")),
+            .usage
+        )
+        XCTAssertEqual(
+            ProfileCLI.exitCode(for: SavedViewCLI.SavedViewCLIRenderError.failed(code: "profile_invalid", message: "x")),
+            .usage
+        )
+        XCTAssertEqual(
+            ProfileCLI.exitCode(for: SavedViewCLI.SavedViewCLIRenderError.failed(code: "data_unavailable", message: "x")),
+            .unavailable
+        )
+        XCTAssertEqual(
+            ProfileCLI.exitCode(for: SavedViewCLI.SavedViewCLIRenderError.failed(code: "profile_read_only", message: "x")),
+            .unavailable
+        )
+        XCTAssertEqual(
+            ProfileCLI.exitCode(for: SavedViewCLI.SavedViewCLIRenderError.failed(code: "profile_revision_conflict", message: "x")),
+            .protocolError
+        )
+    }
+
+    // MARK: - Helpers
+
+    private func payload(
+        revision: UInt64 = 7,
+        active: String = "personal-default",
+        isReadOnly: Bool = false
+    ) -> LocalAPIProfilesPayload {
+        LocalAPIProfilesPayload(
+            revision: revision,
+            isReadOnly: isReadOnly,
+            activeProfileID: active,
+            profiles: [
+                LocalAPIProfileSummary(
+                    id: "personal-default",
+                    name: "Personal",
+                    kind: "personal",
+                    pinnedViewIDs: ["builtin-all"],
+                    memberCount: 0,
+                    createdAt: nil,
+                    updatedAt: nil
+                ),
+                LocalAPIProfileSummary(
+                    id: "team-kong",
+                    name: "Kong",
+                    kind: "team",
+                    pinnedViewIDs: [],
+                    memberCount: 12,
+                    createdAt: generatedAt,
+                    updatedAt: generatedAt
+                )
+            ]
+        )
+    }
+}

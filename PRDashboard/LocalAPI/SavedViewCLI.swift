@@ -373,6 +373,16 @@ enum SavedViewCLI {
                 return "The running PRDashboard does not know this command. Update the app, or run the matching subcommand instead."
             case .failed(let code, _) where code == LocalAPIErrorCode.dataUnavailable.rawValue:
                 return "PRDashboard has not collected this data yet. Open the app and let it refresh, or ask again without --refresh."
+            // Profiles (contract v2.10 §5.3). Each of these is a different next step for the
+            // person, which is why they cannot share one message.
+            case .failed(let code, _) where code == LocalAPIErrorCode.profileNotFound.rawValue:
+                return "Run `ghpr profile list` to see the ids this app knows."
+            case .failed(let code, _) where code == LocalAPIErrorCode.profileReadOnly.rawValue:
+                return "Profiles were written by a newer PRDashboard, so this build only reads them. Update the app to change profiles."
+            case .failed(let code, _) where code == LocalAPIErrorCode.profileInvalid.rawValue:
+                return "The profiles file failed validation. Open Settings in PRDashboard to see what needs fixing."
+            case .failed(let code, _) where code == LocalAPIErrorCode.profileRevisionConflict.rawValue:
+                return "Profiles changed while this command ran. Re-run it; without --revision it retries once on its own."
             default:
                 return nil
             }

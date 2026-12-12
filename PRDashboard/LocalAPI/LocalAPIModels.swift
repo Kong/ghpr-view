@@ -90,6 +90,10 @@ struct LocalAPIRequest: Codable, Equatable {
     /// Phase 2. `nil` = the active profile, which is what every older client means by saying
     /// nothing, so an old request keeps encoding byte-for-byte as it did (contract v2.10 §5.2).
     let profileID: String?
+    /// Phase 2. The revision the caller prepared this write against. Absent means "do not guard"
+    /// for a first write and "retry with what the conflict reported" for `profile_use` (§5.4);
+    /// the store's compare-and-swap is what makes the value worth carrying.
+    let expectedRevision: UInt64?
 
     init(
         command: LocalAPICommand,
@@ -108,7 +112,8 @@ struct LocalAPIRequest: Codable, Equatable {
         includeLocalNote: Bool? = nil,
         template: String? = nil,
         refresh: Bool? = nil,
-        profileID: String? = nil
+        profileID: String? = nil,
+        expectedRevision: UInt64? = nil
     ) {
         self.init(
             command: command.rawValue,
@@ -127,7 +132,8 @@ struct LocalAPIRequest: Codable, Equatable {
             includeLocalNote: includeLocalNote,
             template: template,
             refresh: refresh,
-            profileID: profileID
+            profileID: profileID,
+            expectedRevision: expectedRevision
         )
     }
 
@@ -148,7 +154,8 @@ struct LocalAPIRequest: Codable, Equatable {
         includeLocalNote: Bool? = nil,
         template: String? = nil,
         refresh: Bool? = nil,
-        profileID: String? = nil
+        profileID: String? = nil,
+        expectedRevision: UInt64? = nil
     ) {
         self.command = command
         self.repository = repository
@@ -167,6 +174,7 @@ struct LocalAPIRequest: Codable, Equatable {
         self.template = template
         self.refresh = refresh
         self.profileID = profileID
+        self.expectedRevision = expectedRevision
     }
 }
 
