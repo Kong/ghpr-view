@@ -1,0 +1,478 @@
+import Foundation
+
+private enum ProfilesRead {
+    case missing
+    case data(Data)
+    case failed(String)
+}
+
+/// The single read-modify-write entry for `profiles.json`.
+///
+/// Everything a profile needs lives in this one file, so every write is a whole-document
+/// compare-and-swap: read under an exclusive lock, refuse if the caller's revision is stale,
+/// then replace the file atomically. Two writers cannot interleave, and a Settings draft
+/// computed earlier cannot silently overwrite newer edits.
+///
+/// Three rules shape the implementation and are easy to get wrong:
+///
+/// * **The store owns both timestamps.** A caller that passes its own `updatedAt` is ignored.
+///   Otherwise a draft that stamps `now` on every save makes "an unchanged save does not touch
+///   the file" unreachable — the bytes always differ — and a unit test that builds a candidate
+///   without touching the timestamp stays green while the rule is dead.
+/// * **Migration never invents a time.** v1's `views.json` has no timestamps at all, so the only
+///   honest source is that file's modification date; when it cannot be read the fields stay
+///   `nil` rather than borrowing `now` or the epoch.
+/// * **A no-op save writes nothing.** The comparison ignores the two timestamps, so "the values
+///   are already right" means the same bytes, not "close enough".
+final class ProfileStore {
+
+    static let fileName = ProfilesDocument.fileName
+    /// Exposed for the schema migration and for tests that must place a file next to it.
+    static let legacyViewsFileName = SavedViewsStore.fileName
+
+    let directory: URL
+    private let fileManager: FileManager
+    private let clock: () -> Date
+    private var fileLockDescriptor: Int32?
+    /// Shared across every store instance pointing at the same file: two instances with their
+    /// own in-process locks would still race on the same bytes.
+    private static let lockRegistry = LockRegistry()
+    private var lock: NSLock { Self.lockRegistry.lock(for: fileURL.path) }
+
+    init(
+        directory: URL = SavedViewsStore.defaultDirectory(),
+        fileManager: FileManager = .default,
+        clock: @escaping () -> Date = Date.init
+    ) {
+        self.directory = directory
+        self.fileManager = fileManager
+        self.clock = clock
+    }
+
+    var fileURL: URL { directory.appendingPathComponent(Self.fileName) }
+    var legacyViewsURL: URL { directory.appendingPathComponent(Self.legacyViewsFileName) }
+
+    // MARK: - Read
+
+    /// Document, problems and revision from **one** locked read.
+    ///
+    /// `activeProfileID` and `revision` therefore come from the same bytes: there is no moment
+    /// where a caller can pair one profile's id with another read's revision.
+    func snapshot() -> ProfilesSnapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        try? acquireFileLock(shared: true)
+        defer { releaseFileLock() }
+        return buildSnapshot(from: readLocked())
+    }
+
+    /// The revision of the current file, from one locked read. Callers that need a document too
+    /// must use `snapshot()`: reading twice can straddle a concurrent write.
+    func revision() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        try? acquireFileLock(shared: true)
+        defer { releaseFileLock() }
+        return revisionFor(readLocked())
+    }
+
+    private func readLocked() -> ProfilesRead {
+        guard fileManager.fileExists(atPath: fileURL.path) else { return .missing }
+        do {
+            return .data(try Data(contentsOf: fileURL))
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    private func revisionFor(_ read: ProfilesRead) -> UInt64 {
+        guard case .data(let data) = read else { return 0 }
+        return FNV1a.hash(data)
+    }
+
+    private func buildSnapshot(from read: ProfilesRead) -> ProfilesSnapshot {
+        switch read {
+        case .missing:
+            // No file yet: the profile list is whatever migration derives, but nothing is
+            // written. Browsing must never create files (§2.6).
+            let migrated = migrationCandidate()
+            return ProfilesSnapshot(
+                document: migrated.document,
+                problem: nil,
+                diagnostics: migrated.diagnostics,
+                revision: 0,
+                isReadOnly: false
+            )
+
+        case .failed(let reason):
+            return ProfilesSnapshot(
+                document: ProfilesDocument(),
+                problem: .unreadable(backupURL: nil),
+                diagnostics: [SavedViewsDiagnostic("profiles.json could not be read: \(reason)")],
+                revision: 0,
+                isReadOnly: true
+            )
+
+        case .data(let data):
+            guard let decoded = try? ProfilesCodec.decode(data) else {
+                return ProfilesSnapshot(
+                    document: ProfilesDocument(),
+                    problem: .unreadable(backupURL: nil),
+                    diagnostics: [SavedViewsDiagnostic("profiles.json could not be decoded")],
+                    revision: FNV1a.hash(data),
+                    isReadOnly: true
+                )
+            }
+            if decoded.schemaVersion > ProfilesDocument.currentVersion {
+                // A newer build wrote this. Read what we understand, refuse every write: the
+                // alternative is silently downgrading somebody's profiles.
+                return ProfilesSnapshot(
+                    document: decoded,
+                    problem: .unsupportedVersion(found: decoded.schemaVersion),
+                    diagnostics: [
+                        SavedViewsDiagnostic(
+                            "profiles.json was written by a newer build (schema \(decoded.schemaVersion))"
+                        )
+                    ],
+                    revision: FNV1a.hash(data),
+                    isReadOnly: true
+                )
+            }
+            return ProfilesSnapshot(
+                document: decoded,
+                problem: nil,
+                diagnostics: fixes(for: decoded),
+                revision: FNV1a.hash(data),
+                isReadOnly: false
+            )
+        }
+    }
+
+    /// Repairs that are safe to apply in memory but that must not be written unless the person
+    /// changes something: an over-pinned profile is trimmed to three (the UI cannot show more),
+    /// and a dangling `activeProfileID` falls back to the first profile.
+    private func fixes(for document: ProfilesDocument) -> [SavedViewsDiagnostic] {
+        var diagnostics: [SavedViewsDiagnostic] = []
+        if document.resolvedActiveProfile?.id != document.activeProfileID, !document.profiles.isEmpty {
+            diagnostics.append(
+                SavedViewsDiagnostic("activeProfileID \"\(document.activeProfileID)\" does not exist; using the first profile")
+            )
+        }
+        for profile in document.profiles where profile.pinnedViewCount > Profile.maxPinnedViews {
+            diagnostics.append(
+                SavedViewsDiagnostic(
+                    "profile \"\(profile.id)\" has \(profile.pinnedViewCount) pinned views; only \(Profile.maxPinnedViews) are shown",
+                    viewID: nil
+                )
+            )
+        }
+        return diagnostics
+    }
+
+    // MARK: - v1 migration
+
+    /// The profile list derived from a v1 `views.json`, in memory only.
+    ///
+    /// Deterministic by construction: the timestamps come from the file's modification date, so
+    /// migrating twice produces the same bytes. `Date()` here would break exactly the idempotency
+    /// the contract promises.
+    private func migrationCandidate() -> (document: ProfilesDocument, diagnostics: [SavedViewsDiagnostic]) {
+        let viewsStore = SavedViewsStore(directory: directory, fileManager: fileManager)
+        let legacy = viewsStore.snapshot()
+
+        guard fileManager.fileExists(atPath: legacyViewsURL.path) else {
+            // First launch with neither file: one empty personal profile, ready to edit.
+            return (
+                ProfilesDocument(profiles: [Profile(id: ProfilesDocument.defaultProfileID, name: "个人日常", kind: .personal)]),
+                []
+            )
+        }
+
+        var diagnostics: [SavedViewsDiagnostic] = []
+        let stamp: Date?
+        if let attributes = try? fileManager.attributesOfItem(atPath: legacyViewsURL.path),
+           let modified = attributes[.modificationDate] as? Date {
+            stamp = modified
+        } else {
+            // Not `now`, not the epoch: the moment is genuinely unknown, and both stand-ins
+            // would look like facts later.
+            stamp = nil
+            diagnostics.append(
+                SavedViewsDiagnostic("views.json modification date is unavailable; profile timestamps left empty")
+            )
+        }
+
+        let profile = Profile(
+            id: ProfilesDocument.defaultProfileID,
+            name: "个人日常",
+            kind: .personal,
+            views: legacy.load.document.views,
+            badgePolicy: legacy.load.document.badgePolicy,
+            createdAt: stamp,
+            updatedAt: stamp
+        )
+        return (ProfilesDocument(profiles: [profile]), diagnostics + legacy.load.diagnostics)
+    }
+
+    // MARK: - Write
+
+    /// Replace the whole document if the caller's revision is current.
+    func applyProfiles(_ document: ProfilesDocument, expectedRevision: UInt64) throws -> ProfilesSnapshot {
+        try mutate(expectedRevision: expectedRevision) { _, _ in document }
+    }
+
+    /// Make `profileID` active. The only entry that changes `activeProfileID`.
+    ///
+    /// Order matters and has no exception: check the revision first, decide whether to write
+    /// second. "The target is already active" is a result of passing the check, not a reason to
+    /// skip it — otherwise a stale client's switch to the value it already has reports success,
+    /// and the error surfaces at some later, unrelated write.
+    func use(profileID: String, expectedRevision: UInt64) throws -> ProfilesSnapshot {
+        try mutate(expectedRevision: expectedRevision) { current, _ in
+            guard current.profile(id: profileID) != nil else {
+                throw ProfilesStoreError.unknownProfile(profileID)
+            }
+            var next = current
+            next.activeProfileID = profileID
+            return next
+        }
+    }
+
+    private func mutate(
+        expectedRevision: UInt64,
+        _ body: (ProfilesDocument, ProfilesSnapshot) throws -> ProfilesDocument
+    ) throws -> ProfilesSnapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        try acquireFileLock(shared: false)
+        defer { releaseFileLock() }
+
+        let read = readLocked()
+        let current = buildSnapshot(from: read)
+        guard !current.isReadOnly else { throw ProfilesStoreError.readOnly }
+        if case .failed = read { throw ProfilesStoreError.fileUnreadable }
+        // Compare-and-swap happens before the candidate is even looked at: a stale caller must
+        // not be able to influence the result, not even by having its document validated.
+        guard current.revision == expectedRevision else {
+            throw ProfilesStoreError.revisionConflict(expected: expectedRevision, actual: current.revision)
+        }
+
+        let base = current.document
+        var next = try validated(try body(base, current))
+
+        // Store-owned timestamps. `createdAt` is preserved for anything already on disk and only
+        // minted for a profile that did not exist; `updatedAt` moves only when the *content*
+        // changes, which is what makes "an unchanged save does not touch the file" reachable.
+        let now = clock()
+        for index in next.profiles.indices {
+            let id = next.profiles[index].id
+            if let before = base.profile(id: id) {
+                next.profiles[index].createdAt = before.createdAt
+                if !contentEqual(next.profiles[index], before) {
+                    next.profiles[index].updatedAt = now
+                } else {
+                    next.profiles[index].updatedAt = before.updatedAt
+                }
+            } else {
+                next.profiles[index].createdAt = next.profiles[index].createdAt ?? now
+                next.profiles[index].updatedAt = now
+            }
+        }
+
+        // Nothing moved — not the profiles, not the active id — so the file is not touched.
+        //
+        // Except when there is no file yet: "unchanged" compares against what is on disk, and a
+        // pending migration has only ever existed in memory. Returning early there would report a
+        // successful save that creates nothing, and the next snapshot would migrate again.
+        let fileExists: Bool
+        if case .missing = read { fileExists = false } else { fileExists = true }
+        if fileExists && contentEqual(next, base) { return current }
+        return try write(next, replacing: read)
+    }
+
+    private func write(_ document: ProfilesDocument, replacing read: ProfilesRead) throws -> ProfilesSnapshot {
+        let data: Data
+        do {
+            data = try ProfilesCodec.encode(document)
+        } catch {
+            throw ProfilesStoreError.encodingFailed
+        }
+        if case .data(let existing) = read, existing == data { return buildSnapshot(from: read) }
+        do {
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: fileURL, options: .atomic)
+        } catch {
+            throw ProfilesStoreError.encodingFailed
+        }
+        return buildSnapshot(from: .data(data))
+    }
+
+    /// Content equality, ignoring the two store-owned timestamps. Two profiles that differ only
+    /// in when they were last touched are the same profile.
+    private func contentEqual(_ lhs: Profile, _ rhs: Profile) -> Bool {
+        var left = lhs
+        var right = rhs
+        left.createdAt = nil
+        left.updatedAt = nil
+        right.createdAt = nil
+        right.updatedAt = nil
+        return left == right
+    }
+
+    private func contentEqual(_ lhs: ProfilesDocument, _ rhs: ProfilesDocument) -> Bool {
+        guard lhs.activeProfileID == rhs.activeProfileID,
+              lhs.schemaVersion == rhs.schemaVersion,
+              lhs.profiles.count == rhs.profiles.count
+        else { return false }
+        return zip(lhs.profiles, rhs.profiles).allSatisfy { contentEqual($0, $1) }
+    }
+
+    // MARK: - Validation
+
+    private func validated(_ document: ProfilesDocument) throws -> ProfilesDocument {
+        var violations: [ProfileViolation] = []
+        var seen = Set<String>()
+
+        for profile in document.profiles {
+            if !profile.isValidIdentifier {
+                violations.append(.invalidIdentifier(profile.id))
+            }
+            if !profile.isValidName {
+                violations.append(.invalidName(profile.id))
+            }
+            if !seen.insert(profile.id).inserted {
+                violations.append(.duplicateIdentifier(profile.id))
+            }
+            if profile.pinnedViewCount > Profile.maxPinnedViews {
+                violations.append(.tooManyPinnedViews(profile.id, count: profile.pinnedViewCount))
+            }
+            switch profile.kind {
+            case .personal:
+                if profile.teamContext != nil {
+                    violations.append(.personalProfileHasTeamContext(profile.id))
+                }
+            case .team:
+                guard let team = profile.teamContext else {
+                    violations.append(.teamProfileMissingContext(profile.id))
+                    continue
+                }
+                // A sync-provided roster may legitimately leave the hand-written list empty
+                // (errata E9); only a manual roster has to name somebody.
+                if team.memberSource == .manual && team.members.isEmpty {
+                    violations.append(.manualRosterIsEmpty(profile.id))
+                }
+                if team.members.count > TeamLimits.maxMembers {
+                    violations.append(.tooManyMembers(profile.id, count: team.members.count))
+                }
+                if Set(team.members.map { $0.login.lowercased() }).count != team.members.count {
+                    violations.append(.duplicateMember(profile.id))
+                }
+            }
+        }
+
+        if document.profiles.isEmpty {
+            violations.append(.noProfiles)
+        }
+        if !document.profiles.isEmpty, document.profile(id: document.activeProfileID) == nil {
+            violations.append(.unknownActiveProfile(document.activeProfileID))
+        }
+        guard violations.isEmpty else {
+            throw ProfilesStoreError.invalidProfile(violations)
+        }
+        return document
+    }
+
+    // MARK: - File lock
+
+    private func acquireFileLock(shared: Bool) throws {
+        do {
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            throw ProfilesStoreError.lockUnavailable(reason: error.localizedDescription)
+        }
+        let lockURL = directory.appendingPathComponent(Self.fileName + ".lock")
+        let descriptor = open(lockURL.path, O_CREAT | O_RDWR, 0o644)
+        guard descriptor >= 0 else {
+            throw ProfilesStoreError.lockUnavailable(reason: String(cString: strerror(errno)))
+        }
+        guard flock(descriptor, shared ? LOCK_SH : LOCK_EX) == 0 else {
+            let reason = String(cString: strerror(errno))
+            close(descriptor)
+            throw ProfilesStoreError.lockUnavailable(reason: reason)
+        }
+        fileLockDescriptor = descriptor
+    }
+
+    private func releaseFileLock() {
+        guard let descriptor = fileLockDescriptor else { return }
+        flock(descriptor, LOCK_UN)
+        close(descriptor)
+        fileLockDescriptor = nil
+    }
+}
+
+enum TeamLimits {
+    /// Beyond this the planner degrades per-PR evaluation instead of exploding the window.
+    static let maxMembers = 25
+}
+
+enum ProfileViolation: Equatable, Sendable {
+    case noProfiles
+    case invalidIdentifier(String)
+    case invalidName(String)
+    case duplicateIdentifier(String)
+    case tooManyPinnedViews(String, count: Int)
+    case personalProfileHasTeamContext(String)
+    case teamProfileMissingContext(String)
+    case manualRosterIsEmpty(String)
+    case tooManyMembers(String, count: Int)
+    case duplicateMember(String)
+    case unknownActiveProfile(String)
+}
+
+enum ProfilesStoreError: Error, Equatable {
+    case readOnly
+    case fileUnreadable
+    case lockUnavailable(reason: String)
+    case encodingFailed
+    case unknownProfile(String)
+    case builtinNotDeletable(String)
+    /// The caller's revision is stale: they must re-read before writing.
+    case revisionConflict(expected: UInt64, actual: UInt64)
+    case invalidProfile([ProfileViolation])
+    case importRejected([ProfileViolation])
+}
+
+struct ProfilesSnapshot: Equatable, Sendable {
+    var document: ProfilesDocument
+    var problem: ProfilesProblem?
+    var diagnostics: [SavedViewsDiagnostic]
+    /// FNV-1a of the bytes this document came from; `0` when the file does not exist yet.
+    var revision: UInt64
+    var isReadOnly: Bool
+
+    var activeProfileID: String { document.activeProfileID }
+}
+
+enum ProfilesCodec {
+    static func encoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }
+
+    static func decoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+
+    static func encode(_ document: ProfilesDocument) throws -> Data {
+        try encoder().encode(document)
+    }
+
+    static func decode(_ data: Data) throws -> ProfilesDocument {
+        try decoder().decode(ProfilesDocument.self, from: data)
+    }
+}
