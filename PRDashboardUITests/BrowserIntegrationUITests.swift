@@ -69,6 +69,14 @@ final class BrowserIntegrationUITests: XCTestCase {
             "Expanded connection details should expose Browser Test"
         )
 
+        // Fold the browser details back up before touching Coding Agent. On master the revoke
+        // click scrolled the form down ~400pt and kept the Coding Agent toggle on screen; this
+        // case no longer clicks revoke, so collapsing here shortens the distance and keeps the
+        // toggle in view. A click on an off-screen control goes through XCTest's auto-scroll,
+        // where an interrupt probe can swallow the synthesized click (the observed flake).
+        browserDetails.click()
+        XCTAssertEqual(browserDetails.value as? String, "Collapsed", "Browser details must fold back up")
+
         let integrationSection = app.buttons["browser-integration-coding-agent-toggle"]
         XCTAssertTrue(integrationSection.waitForExistence(timeout: 3))
         XCTAssertEqual(
@@ -81,6 +89,10 @@ final class BrowserIntegrationUITests: XCTestCase {
             "The folded coding agent integration must stay hidden until it is opened"
         )
 
+        // Foreground protects the click without retrying: an off-screen auto-scroll is what lets a
+        // stray interrupt probe eat the click, so assert the app is frontmost before synthesizing.
+        app.activate()
+        XCTAssertEqual(app.state, .runningForeground, "Settings must be frontmost before the click")
         integrationSection.click()
         let integrationDetails = app.buttons["coding-agent-integration-details-toggle"]
         XCTAssertTrue(integrationDetails.waitForExistence(timeout: 3))
