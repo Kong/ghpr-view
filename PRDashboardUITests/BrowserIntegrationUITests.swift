@@ -59,23 +59,14 @@ final class BrowserIntegrationUITests: XCTestCase {
         browserDetails.click()
         XCTAssertEqual(browserDetails.value as? String, "Expanded")
         let revoke = app.buttons["revoke-dev.ghpr.ui-test-client"]
+        // Reachability and the revoke effect belong to
+        // `testRevokedPairingRemovesClientBrowserActions`, which asserts `Revoked`, the button
+        // disappearing and the paired count dropping 1 -> 0. This case only owns the collapse
+        // layer: expanding details must expose paired-client management at all.
         XCTAssertTrue(revoke.waitForExistence(timeout: 3), "Expanded details must expose paired-client management")
         XCTAssertTrue(
             app.buttons["open-browser-test"].waitForExistence(timeout: 2),
             "Expanded connection details should expose Browser Test"
-        )
-        let form = app.scrollViews.firstMatch
-        for _ in 0..<3 where !revoke.isHittable {
-            form.scroll(byDeltaX: 0, deltaY: -350)
-        }
-        guard waitUntilHittable(revoke, timeout: 5) else {
-            XCTFail("The Revoke action must be reachable before it is clicked")
-            return
-        }
-        revoke.click()
-        XCTAssertTrue(
-            app.staticTexts["Revoked"].waitForExistence(timeout: 5),
-            "Revocation must update the settings UI immediately"
         )
 
         let integrationSection = app.buttons["browser-integration-coding-agent-toggle"]
@@ -351,19 +342,6 @@ final class BrowserIntegrationUITests: XCTestCase {
 
     }
 
-
-    /// `exists` is true for an element that is merely present; only a hittable one can be clicked
-    /// without the click being swallowed. Polling for that is stronger than asserting `exists`.
-    private func waitUntilHittable(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if element.exists && element.isHittable && element.isEnabled {
-                return true
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-        }
-        return element.exists && element.isHittable && element.isEnabled
-    }
 
     private func showIntegrationsTab(in app: XCUIApplication) {
         let page = app.descendants(matching: .any).matching(identifier: "settings-page-integrations").firstMatch
