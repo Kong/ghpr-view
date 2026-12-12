@@ -1,5 +1,60 @@
 import Foundation
 
+/// A parsed JSON value, kept only for fields this build does not model.
+///
+/// A newer build may add a key to `profiles.json`; rewriting the file must not delete it. Since
+/// the store re-encodes the whole document, those keys are carried as values rather than dropped.
+enum ProfileJSONValue: Equatable, Sendable {
+    case null
+    case bool(Bool)
+    case number(Double)
+    case string(String)
+    case array([ProfileJSONValue])
+    case object([String: ProfileJSONValue])
+
+    init?(any value: Any) {
+        switch value {
+        case is NSNull: self = .null
+        case let value as Bool: self = .bool(value)
+        case let value as NSNumber: self = .number(value.doubleValue)
+        case let value as String: self = .string(value)
+        case let value as [Any]:
+            let converted = value.compactMap(ProfileJSONValue.init(any:))
+            guard converted.count == value.count else { return nil }
+            self = .array(converted)
+        case let value as [String: Any]:
+            var object: [String: ProfileJSONValue] = [:]
+            for (key, element) in value {
+                guard let converted = ProfileJSONValue(any: element) else { return nil }
+                object[key] = converted
+            }
+            self = .object(object)
+        default:
+            return nil
+        }
+    }
+
+    var anyValue: Any {
+        switch self {
+        case .null: return NSNull()
+        case .bool(let value): return value
+        case .number(let value): return value
+        case .string(let value): return value
+        case .array(let values): return values.map(\.anyValue)
+        case .object(let values): return values.mapValues(\.anyValue)
+        }
+    }
+}
+
+/// Keys this build does not understand, remembered per container so a rewrite keeps them.
+struct ProfileJSONExtras: Equatable, Sendable {
+    var document: [String: ProfileJSONValue] = [:]
+    /// Keyed by profile id: a profile that is deleted takes its unknown keys with it.
+    var profiles: [String: [String: ProfileJSONValue]] = [:]
+
+    var isEmpty: Bool { document.isEmpty && profiles.isEmpty }
+}
+
 private enum ProfilesRead {
     case missing
     case data(Data)
@@ -161,9 +216,38 @@ final class ProfileStore {
                 problem: nil,
                 diagnostics: fixes(for: decoded),
                 revision: FNV1a.hash(data),
-                isReadOnly: false
+                isReadOnly: false,
+                extras: Self.extras(in: data)
             )
         }
+    }
+
+    /// Unknown keys, by container. Best effort: a file we cannot parse as objects simply yields no
+    /// extras, which is no worse than the decode that already failed.
+    static func extras(in data: Data) -> ProfileJSONExtras {
+        guard let root = try? JSONSerialization.jsonObject(with: data),
+              let object = root as? [String: Any] else { return ProfileJSONExtras() }
+
+        let knownDocumentKeys: Set<String> = ["schemaVersion", "activeProfileID", "profiles"]
+        var extras = ProfileJSONExtras()
+        for (key, value) in object where !knownDocumentKeys.contains(key) {
+            extras.document[key] = ProfileJSONValue(any: value)
+        }
+
+        let knownProfileKeys: Set<String> = [
+            "id", "name", "kind", "icon", "accent", "views", "badgePolicy",
+            "defaultBlockerRules", "notificationMode", "inactiveBehavior", "teamContext",
+            "createdAt", "updatedAt",
+        ]
+        for case let profile as [String: Any] in (object["profiles"] as? [Any] ?? []) {
+            guard let id = profile["id"] as? String else { continue }
+            var unknown: [String: ProfileJSONValue] = [:]
+            for (key, value) in profile where !knownProfileKeys.contains(key) {
+                unknown[key] = ProfileJSONValue(any: value)
+            }
+            if !unknown.isEmpty { extras.profiles[id] = unknown }
+        }
+        return extras
     }
 
     /// Repairs that are safe to apply in memory but that must not be written unless the person
@@ -365,13 +449,17 @@ final class ProfileStore {
         if !fileExists {
             try backupLegacyIfNeeded(readLegacyUnlocked())
         }
-        return try write(next, replacing: read)
+        return try write(next, replacing: read, extras: current.extras)
     }
 
-    private func write(_ document: ProfilesDocument, replacing read: ProfilesRead) throws -> ProfilesSnapshot {
+    private func write(
+        _ document: ProfilesDocument,
+        replacing read: ProfilesRead,
+        extras: ProfileJSONExtras = ProfileJSONExtras()
+    ) throws -> ProfilesSnapshot {
         let data: Data
         do {
-            data = try ProfilesCodec.encode(document)
+            data = try ProfilesCodec.encode(document, preserving: extras)
         } catch {
             throw ProfilesStoreError.encodingFailed
         }
@@ -680,6 +768,8 @@ struct ProfilesSnapshot: Equatable, Sendable {
     /// FNV-1a of the bytes this document came from; `0` when the file does not exist yet.
     var revision: UInt64
     var isReadOnly: Bool
+    /// Fields written by a newer build. Carried, never interpreted, and written back on save.
+    var extras: ProfileJSONExtras = ProfileJSONExtras()
 
     var activeProfileID: String { document.activeProfileID }
 }
@@ -700,6 +790,38 @@ enum ProfilesCodec {
 
     static func encode(_ document: ProfilesDocument) throws -> Data {
         try encoder().encode(document)
+    }
+
+    /// Encode, then write back any key this build does not model.
+    ///
+    /// The plain encoder is used when there is nothing to preserve, so a file without unknown
+    /// fields keeps byte-for-byte the shape it has always had; the JSON-object round trip only
+    /// pays when a newer build actually left something behind.
+    static func encode(_ document: ProfilesDocument, preserving extras: ProfileJSONExtras) throws -> Data {
+        let plain = try encode(document)
+        guard !extras.isEmpty else { return plain }
+        guard var object = try JSONSerialization.jsonObject(with: plain) as? [String: Any] else {
+            throw ProfilesStoreError.encodingFailed
+        }
+        for (key, value) in extras.document where object[key] == nil {
+            object[key] = value.anyValue
+        }
+        if case var profiles as [Any] = object["profiles"] {
+            for index in profiles.indices {
+                guard var profile = profiles[index] as? [String: Any],
+                      let id = profile["id"] as? String,
+                      let unknown = extras.profiles[id] else { continue }
+                for (key, value) in unknown where profile[key] == nil {
+                    profile[key] = value.anyValue
+                }
+                profiles[index] = profile
+            }
+            object["profiles"] = profiles
+        }
+        return try JSONSerialization.data(
+            withJSONObject: object,
+            options: [.prettyPrinted, .sortedKeys]
+        )
     }
 
     static func decode(_ data: Data) throws -> ProfilesDocument {

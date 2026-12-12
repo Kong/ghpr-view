@@ -299,6 +299,78 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertThrowsError(try store.applyProfiles(snapshot.document, expectedRevision: snapshot.revision))
     }
 
+    // MARK: - Unknown fields from a newer build
+
+    private func writeFileWithUnknownFields() throws {
+        let json = """
+        {
+          "schemaVersion" : 2,
+          "activeProfileID" : "kept",
+          "futureTopLevel" : { "a" : 1 },
+          "profiles" : [
+            {
+              "id" : "kept",
+              "name" : "Kept",
+              "kind" : "personal",
+              "views" : [],
+              "defaultBlockerRules" : {
+                "staleHours" : 48, "unassignedReviewHours" : 24, "treatDraftAsBlocked" : false,
+                "excludeWeekendsForStaleness" : true, "ignoreBotOnlyThreads" : true,
+                "treatOptionalCIFailureAsBlocked" : false, "allowReadyWithoutReview" : false
+              },
+              "notificationMode" : "normal",
+              "inactiveBehavior" : { "polling" : "suspend", "badge" : "exclude", "notifications" : "mute" },
+              "futureProfileKey" : "kept"
+            }
+          ]
+        }
+        """
+        try Data(json.utf8).write(to: profilesURL)
+    }
+
+    func testUnknownFieldsAreCarriedThroughARewrite() throws {
+        try writeFileWithUnknownFields()
+        let store = store()
+        let snapshot = store.snapshot()
+        XCTAssertFalse(
+            snapshot.extras.isEmpty,
+            "unknown keys were not noticed; problem=\(String(describing: snapshot.problem)) diagnostics=\(snapshot.diagnostics.map(\.message))"
+        )
+
+        var renamed = snapshot.document
+        renamed.profiles[0].name = "Renamed"
+        _ = try store.applyProfiles(renamed, expectedRevision: snapshot.revision)
+
+        let json = try XCTUnwrap(String(data: try XCTUnwrap(fileBytes()), encoding: .utf8))
+        XCTAssertTrue(json.contains("futureTopLevel"), "a top-level key from a newer build is not dropped")
+        XCTAssertTrue(json.contains("futureProfileKey"), "nor a profile-level key")
+        XCTAssertTrue(json.contains("Renamed"), "and the real edit still lands")
+    }
+
+    func testAFileWithoutUnknownFieldsKeepsThePlainEncoding() throws {
+        let store = store()
+        let snapshot = store.snapshot()
+        let written = try store.applyProfiles(snapshot.document, expectedRevision: snapshot.revision)
+
+        XCTAssertTrue(written.extras.isEmpty)
+        XCTAssertEqual(try ProfilesCodec.encode(written.document), try XCTUnwrap(fileBytes()))
+    }
+
+    func testUnknownFieldsOfADeletedProfileDisappear() throws {
+        try writeFileWithUnknownFields()
+        let store = store()
+        let snapshot = store.snapshot()
+
+        var replaced = snapshot.document
+        replaced.profiles = [Profile(id: "other", name: "Other", kind: .personal)]
+        replaced.activeProfileID = "other"
+        _ = try store.applyProfiles(replaced, expectedRevision: snapshot.revision)
+
+        let json = try XCTUnwrap(String(data: try XCTUnwrap(fileBytes()), encoding: .utf8))
+        XCTAssertFalse(json.contains("futureProfileKey"), "a profile that is gone takes its unknown keys with it")
+        XCTAssertTrue(json.contains("futureTopLevel"), "the document-level key is not tied to one profile")
+    }
+
     // MARK: - Export / import (§2.7)
 
     private func seededStore() throws -> ProfileStore {
