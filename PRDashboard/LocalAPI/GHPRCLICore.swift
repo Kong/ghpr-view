@@ -163,6 +163,15 @@ enum GHPRCLI {
                     throw GHPRCLIParseError.usage("--profile requires a profile id.")
                 }
                 profileID = arguments[index]
+            } else if argument.hasPrefix("--profile=") {
+                // The `=` form every other flag here accepts; `SavedViewCLI` takes it too, so a
+                // person who writes it out of habit should not get a different answer depending on
+                // which family the command belongs to.
+                let value = String(argument.dropFirst("--profile=".count))
+                guard !value.isEmpty else {
+                    throw GHPRCLIParseError.usage("--profile requires a profile id.")
+                }
+                profileID = value
             } else if argument == "--number" {
                 index += 1
                 guard index < arguments.count else {

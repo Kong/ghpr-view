@@ -64,6 +64,29 @@ final class ProfileCLITests: XCTestCase {
 
     // MARK: - Request mapping
 
+    /// The global `--profile` is how a snapshot or PR read is scoped (§5.2). The Saved Views
+    /// family goes through `SavedViewCLI` and is covered there; this is the other path.
+    func testTheGlobalProfileFlagIsParsedForSnapshotAndPRReads() throws {
+        let snapshot = try GHPRCLI.parse(
+            arguments: ["status", "--profile", "team-kong"],
+            environment: [:]
+        )
+        XCTAssertEqual(snapshot.profileID, "team-kong")
+        XCTAssertEqual(snapshot.command, .status, "status and prs are read as a snapshot later")
+
+        let pr = try GHPRCLI.parse(
+            arguments: ["pr", "--repo", "Kong/kong", "--number", "7", "--profile=work"],
+            environment: [:]
+        )
+        XCTAssertEqual(pr.profileID, "work")
+        XCTAssertEqual(pr.command, .pr)
+    }
+
+    func testWithoutTheFlagNoProfileIsClaimed() throws {
+        let options = try GHPRCLI.parse(arguments: ["status"], environment: [:])
+        XCTAssertNil(options.profileID, "the active profile is the app's to decide, not the CLI's")
+    }
+
     func testEachCommandMapsToItsDocumentedWireCommand() {
         XCTAssertEqual(
             ProfileCLI.request(for: .list(json: false)),
