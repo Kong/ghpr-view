@@ -114,6 +114,21 @@ final class SavedViewsAppContextTests: XCTestCase {
         XCTAssertEqual(context.cachedInactiveRounds, 2)
     }
 
+    func testOnlyARealSwitchAdvancesTheGenerationAndAsksForARefresh() {
+        let context = freshnessContext()
+        XCTAssertTrue(context.activateProfile("a", profileCount: 2, behaviors: [:]))
+        let generation = context.profileActivation.generation
+
+        XCTAssertFalse(
+            context.activateProfile("a", profileCount: 2, behaviors: [:]),
+            "the entry must say 'no switch' so the caller does not start a round nothing asked for"
+        )
+        XCTAssertEqual(context.profileActivation.generation, generation, "same id keeps the generation")
+
+        XCTAssertTrue(context.activateProfile("b", profileCount: 2, behaviors: [:]))
+        XCTAssertEqual(context.profileActivation.generation, generation + 1)
+    }
+
     func testARoundNobodyStampedIsAcceptedSoOneProfileBehavesAsBefore() {
         let context = freshnessContext()
         context.refresh(evaluation: round([evaluation("alpha", prs: [5])]))

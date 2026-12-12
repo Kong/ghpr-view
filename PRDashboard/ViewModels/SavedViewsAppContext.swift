@@ -153,7 +153,11 @@ final class SavedViewsAppContext {
 
     /// Move to a profile, which is what makes every round in flight belong to an activation that
     /// is over. Switching to the profile already active is not a switch and changes nothing.
-    func activateProfile(_ profileID: String, profileCount: Int, behaviors: [String: InactiveBehavior]) {
+    /// Returns whether this was a real switch. A no-op (same id) keeps the generation, so rounds
+    /// already in flight stay valid and nothing needs refreshing.
+    @discardableResult
+    func activateProfile(_ profileID: String, profileCount: Int, behaviors: [String: InactiveBehavior]) -> Bool {
+        let before = profileActivation.generation
         profileActivation.activate(profileID)
         profileActivation = ProfileActivation(
             activeProfileID: profileActivation.activeProfileID,
@@ -161,6 +165,7 @@ final class SavedViewsAppContext {
             behaviors: behaviors,
             generation: profileActivation.generation
         )
+        return profileActivation.generation != before
     }
 
     /// The ticket a round started right now must carry, for whoever starts one.

@@ -812,6 +812,43 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// It reads `views.json` (local, no network), evaluates once, and lets the context push that one
     /// evaluation to the panel and the workspace. Nothing here fetches, filters or judges a second
     /// time: `savedViewsRuntime` is the evaluator, and it is the same instance the local API uses.
+    /// The shared activation entry (§3.3 / §3.4).
+    ///
+    /// One entry for every way a profile becomes active: the capsule's switch, startup, and a
+    /// socket `use` arriving through the shared store's change signal. Two entries would mean two
+    /// opinions about the generation, and the generation is the only thing standing between a late
+    /// round and the wrong numbers on screen.
+    ///
+    /// - Parameters:
+    ///   - document: the **committed** `ProfileStore` snapshot. Read from the store, never from a
+    ///     draft: a profile that is being edited is not a profile that is active.
+    ///   - thenRefresh: start a round when this was a real switch. Startup passes `false` because
+    ///     the launch path refreshes anyway, and a no-op never refreshes — the round in flight
+    ///     still belongs to the activation that is current.
+    /// - Returns: whether this was a real switch (`false` for the same id).
+    @discardableResult
+    func activateSavedViewsProfile(
+        _ profileID: String,
+        document: ProfilesDocument,
+        thenRefresh: Bool = true
+    ) -> Bool {
+        let behaviors = Dictionary(
+            document.profiles.map { ($0.id, $0.inactiveBehavior) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let switched = savedViewsContext.activateProfile(
+            profileID,
+            profileCount: document.profiles.count,
+            behaviors: behaviors
+        )
+        if switched, thenRefresh {
+            // The round starts after the generation moved, so the ticket it is stamped with is the
+            // new activation's -- a round started before the switch keeps the old one by design.
+            prManager?.refresh()
+        }
+        return switched
+    }
+
     private func pushSavedViewsRound() {
         let context = savedViewsContext
         context.reloadViews()
