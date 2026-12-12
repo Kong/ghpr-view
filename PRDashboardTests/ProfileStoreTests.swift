@@ -221,6 +221,58 @@ final class ProfileStoreTests: XCTestCase {
         }
     }
 
+    func testUseOfTheAlreadyActiveProfileDoesNotCreateTheFile() throws {
+        // §5.4: switching to the profile that is already active writes nothing. With no file yet,
+        // "writes nothing" has to include "does not create the file" — a CLI no-op must not be the
+        // thing that materialises a migration.
+        let store = store()
+        let snapshot = store.snapshot()
+
+        let result = try store.use(profileID: ProfilesDocument.defaultProfileID, expectedRevision: snapshot.revision)
+
+        XCTAssertEqual(result.revision, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: profilesURL.path))
+    }
+
+    func testUseOfAProfileThatOnlyExistsInMemoryIsRejectedWithoutCreatingAFile() throws {
+        try writeViewsFile(SavedViewsDocument(views: []))
+
+        // With no `profiles.json` the profile list is derived by migration, and it contains one
+        // profile. A switch to anything else is a caller mistake, not a reason to write a file.
+        let store = store()
+        XCTAssertThrowsError(try store.use(profileID: "team-a", expectedRevision: 0)) { error in
+            XCTAssertEqual(error as? ProfilesStoreError, .unknownProfile("team-a"))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: profilesURL.path))
+    }
+
+    func testMigrationBacksUpTheLegacyFileAndNeverRewritesIt() throws {
+        let legacy = SavedViewsDocument(views: [])
+        try writeViewsFile(legacy)
+        let originalBytes = try Data(contentsOf: viewsURL)
+        let stamp = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: viewsURL.path)
+
+        let store = store()
+        let snapshot = store.snapshot()
+        _ = try store.applyProfiles(snapshot.document, expectedRevision: snapshot.revision)
+
+        let backupURL = directory.appendingPathComponent(SavedViewsStore.fileName + ".v1.bak")
+        XCTAssertEqual(try Data(contentsOf: backupURL), originalBytes, "the pre-migration copy is byte-identical")
+        XCTAssertEqual(try Data(contentsOf: viewsURL), originalBytes, "views.json is never rewritten")
+    }
+
+    func testProfileWritesTakeTheLegacyLockFileRatherThanTheirOwn() throws {
+        let store = store()
+        let snapshot = store.snapshot()
+        _ = try store.applyProfiles(snapshot.document, expectedRevision: snapshot.revision)
+
+        let legacyLock = directory.appendingPathComponent(SavedViewsStore.fileName + ".lock")
+        let ownLock = directory.appendingPathComponent(ProfilesDocument.fileName + ".lock")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: legacyLock.path), "§2.5: one lock per file pair")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ownLock.path), "a second lock would race the first")
+    }
+
     // MARK: - Refusing to write (§2.6, §0)
 
     func testNewerSchemaVersionIsReadOnly() throws {

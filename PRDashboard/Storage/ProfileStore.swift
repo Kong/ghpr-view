@@ -61,7 +61,17 @@ final class ProfileStore {
     func snapshot() -> ProfilesSnapshot {
         lock.lock()
         defer { lock.unlock() }
-        try? acquireFileLock(shared: true)
+        do {
+            try acquireFileLock(shared: true)
+        } catch {
+            // §2.5: an unavailable lock is reported, never ignored. The read still happens —
+            // writes are atomic renames, so the bytes are whole — but every write entry will
+            // refuse, and the caller learns why instead of silently racing a writer.
+            return buildSnapshot(
+                from: readLocked(),
+                lockDiagnostic: "profiles.json could not be locked: \(error)"
+            )
+        }
         defer { releaseFileLock() }
         return buildSnapshot(from: readLocked())
     }
@@ -90,12 +100,20 @@ final class ProfileStore {
         return FNV1a.hash(data)
     }
 
-    private func buildSnapshot(from read: ProfilesRead) -> ProfilesSnapshot {
+    private func buildSnapshot(from read: ProfilesRead, lockDiagnostic: String? = nil) -> ProfilesSnapshot {
+        var built = decodeSnapshot(from: read)
+        if let lockDiagnostic {
+            built.diagnostics.append(SavedViewsDiagnostic(lockDiagnostic))
+        }
+        return built
+    }
+
+    private func decodeSnapshot(from read: ProfilesRead) -> ProfilesSnapshot {
         switch read {
         case .missing:
             // No file yet: the profile list is whatever migration derives, but nothing is
             // written. Browsing must never create files (§2.6).
-            let migrated = migrationCandidate()
+            let migrated = migrationCandidate(legacy: readLegacyUnlocked())
             return ProfilesSnapshot(
                 document: migrated.document,
                 problem: nil,
@@ -171,32 +189,59 @@ final class ProfileStore {
 
     // MARK: - v1 migration
 
-    /// The profile list derived from a v1 `views.json`, in memory only.
+    /// The v1 state, read **without** taking the lock: `§2.5` makes migration a composite action
+    /// (read `views.json` → write its backup → write `profiles.json`) held under one lock, so
+    /// calling something that locks again here would deadlock against ourselves.
+    private struct LegacyState {
+        var exists = false
+        var data: Data?
+        var modifiedAt: Date?
+        var document: SavedViewsDocument?
+        var diagnostics: [SavedViewsDiagnostic] = []
+    }
+
+    private func readLegacyUnlocked() -> LegacyState {
+        guard fileManager.fileExists(atPath: legacyViewsURL.path) else { return LegacyState() }
+
+        var state = LegacyState(exists: true)
+        state.data = try? Data(contentsOf: legacyViewsURL)
+        state.modifiedAt = (try? fileManager.attributesOfItem(atPath: legacyViewsURL.path))?[.modificationDate] as? Date
+
+        if let data = state.data {
+            if let decoded = try? SavedViewsDecoder.decode(data) {
+                state.document = decoded.document
+                state.diagnostics = decoded.diagnostics
+            } else {
+                state.diagnostics = [SavedViewsDiagnostic("views.json could not be decoded; built-in views are used")]
+            }
+        } else {
+            state.diagnostics = [SavedViewsDiagnostic("views.json could not be read")]
+        }
+        return state
+    }
+
+    /// The profile list derived from v1, in memory only.
     ///
     /// Deterministic by construction: the timestamps come from the file's modification date, so
     /// migrating twice produces the same bytes. `Date()` here would break exactly the idempotency
     /// the contract promises.
-    private func migrationCandidate() -> (document: ProfilesDocument, diagnostics: [SavedViewsDiagnostic]) {
-        let viewsStore = SavedViewsStore(directory: directory, fileManager: fileManager)
-        let legacy = viewsStore.snapshot()
-
-        guard fileManager.fileExists(atPath: legacyViewsURL.path) else {
-            // First launch with neither file: one empty personal profile, ready to edit.
-            return (
-                ProfilesDocument(profiles: [Profile(id: ProfilesDocument.defaultProfileID, name: "个人日常", kind: .personal)]),
-                []
+    private func migrationCandidate(legacy: LegacyState) -> (document: ProfilesDocument, diagnostics: [SavedViewsDiagnostic]) {
+        guard legacy.exists else {
+            // First launch with neither file: the built-in views, and nothing written (§2.6).
+            let profile = Profile(
+                id: ProfilesDocument.defaultProfileID,
+                name: "个人日常",
+                kind: .personal,
+                views: BuiltinViews.normalized([])
             )
+            return (ProfilesDocument(profiles: [profile]), [])
         }
 
-        var diagnostics: [SavedViewsDiagnostic] = []
-        let stamp: Date?
-        if let attributes = try? fileManager.attributesOfItem(atPath: legacyViewsURL.path),
-           let modified = attributes[.modificationDate] as? Date {
-            stamp = modified
-        } else {
+        var diagnostics = legacy.diagnostics
+        let stamp = legacy.modifiedAt
+        if stamp == nil {
             // Not `now`, not the epoch: the moment is genuinely unknown, and both stand-ins
             // would look like facts later.
-            stamp = nil
             diagnostics.append(
                 SavedViewsDiagnostic("views.json modification date is unavailable; profile timestamps left empty")
             )
@@ -206,19 +251,34 @@ final class ProfileStore {
             id: ProfilesDocument.defaultProfileID,
             name: "个人日常",
             kind: .personal,
-            views: legacy.load.document.views,
-            badgePolicy: legacy.load.document.badgePolicy,
+            views: legacy.document?.views ?? BuiltinViews.normalized([]),
+            badgePolicy: legacy.document?.badgePolicy,
             createdAt: stamp,
             updatedAt: stamp
         )
-        return (ProfilesDocument(profiles: [profile]), diagnostics + legacy.load.diagnostics)
+        return (ProfilesDocument(profiles: [profile]), diagnostics)
+    }
+
+    /// Copy v1 aside before the first `profiles.json` exists, so a downgrade still finds the file
+    /// the person had. An existing backup is never overwritten: it is the only true pre-migration
+    /// snapshot, and a second migration attempt must not replace it with an already-migrated copy.
+    private func backupLegacyIfNeeded(_ legacy: LegacyState) throws {
+        guard legacy.exists, let data = legacy.data else { return }
+        let backupURL = directory.appendingPathComponent(Self.legacyViewsFileName + ".v1.bak")
+        guard !fileManager.fileExists(atPath: backupURL.path) else { return }
+        do {
+            try data.write(to: backupURL, options: .atomic)
+        } catch {
+            throw ProfilesStoreError.encodingFailed
+        }
     }
 
     // MARK: - Write
 
     /// Replace the whole document if the caller's revision is current.
     func applyProfiles(_ document: ProfilesDocument, expectedRevision: UInt64) throws -> ProfilesSnapshot {
-        try mutate(expectedRevision: expectedRevision) { _, _ in document }
+        // A save is an explicit action: it materialises a pending migration.
+        try mutate(expectedRevision: expectedRevision, materialiseWithoutChange: true) { _, _ in document }
     }
 
     /// Make `profileID` active. The only entry that changes `activeProfileID`.
@@ -228,7 +288,7 @@ final class ProfileStore {
     /// skip it — otherwise a stale client's switch to the value it already has reports success,
     /// and the error surfaces at some later, unrelated write.
     func use(profileID: String, expectedRevision: UInt64) throws -> ProfilesSnapshot {
-        try mutate(expectedRevision: expectedRevision) { current, _ in
+        try mutate(expectedRevision: expectedRevision, materialiseWithoutChange: false) { current, _ in
             guard current.profile(id: profileID) != nil else {
                 throw ProfilesStoreError.unknownProfile(profileID)
             }
@@ -238,8 +298,13 @@ final class ProfileStore {
         }
     }
 
+    /// - Parameter materialiseWithoutChange: whether an explicit save may create the file even
+    ///   though the derived document already has the requested content. A save may; a `use` of the
+    ///   profile that is already active may not — §5.4 says that switch writes nothing, and a CLI
+    ///   no-op silently creating `profiles.json` is exactly the surprise that rule forbids.
     private func mutate(
         expectedRevision: UInt64,
+        materialiseWithoutChange: Bool,
         _ body: (ProfilesDocument, ProfilesSnapshot) throws -> ProfilesDocument
     ) throws -> ProfilesSnapshot {
         lock.lock()
@@ -286,7 +351,17 @@ final class ProfileStore {
         // successful save that creates nothing, and the next snapshot would migrate again.
         let fileExists: Bool
         if case .missing = read { fileExists = false } else { fileExists = true }
-        if fileExists && contentEqual(next, base) { return current }
+
+        if contentEqual(next, base) {
+            // The values are already right. What that means depends on who asked:
+            // an explicit save may still need to create the file (first migration), a `use` of the
+            // already-active profile must not.
+            guard !fileExists, materialiseWithoutChange else { return current }
+        }
+
+        if !fileExists {
+            try backupLegacyIfNeeded(readLegacyUnlocked())
+        }
         return try write(next, replacing: read)
     }
 
@@ -390,7 +465,9 @@ final class ProfileStore {
         } catch {
             throw ProfilesStoreError.lockUnavailable(reason: error.localizedDescription)
         }
-        let lockURL = directory.appendingPathComponent(Self.fileName + ".lock")
+        // §2.5: the lock file name is not ours to change. Renaming it would give an old app
+        // instance and a new one separate locks on the same bytes.
+        let lockURL = directory.appendingPathComponent(Self.legacyViewsFileName + ".lock")
         let descriptor = open(lockURL.path, O_CREAT | O_RDWR, 0o644)
         guard descriptor >= 0 else {
             throw ProfilesStoreError.lockUnavailable(reason: String(cString: strerror(errno)))
