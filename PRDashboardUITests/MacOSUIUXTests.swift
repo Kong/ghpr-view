@@ -1344,7 +1344,14 @@ final class MacOSUIUXTests: XCTestCase {
     }
 
     func testSettingsFivePagesAndWindowReuseResetNavigation() {
-        let app = launch(count: 3)
+        // Point the Team page's roster read at an empty directory: with no `profiles.json` the
+        // store derives the built-in personal profile, so the page's landmark is the same on
+        // any machine (CI included) instead of following a human's real profiles.
+        let profilesDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("ghpr-profiles-settingsnav-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: profilesDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: profilesDir) }
+        let app = launch(count: 3, environment: ["GHPR_PROFILES_DIR": profilesDir.path])
         defer { app.terminate() }
         let controls = app.windows["UIUX Fixtures"]
         controls.buttons["uiux-open-settings"].click()
@@ -1354,7 +1361,10 @@ final class MacOSUIUXTests: XCTestCase {
         // intercepts hit testing, so it cannot serve as the measurement here.
         let pages: [(String, String)] = [
             ("general", "settings-launch-at-login"), ("pullRequests", "settings-show-drafts"),
-            ("views", "settings-views-reload"),
+            // The Team tab sits between Views and Alerts in `SettingsTab.allCases`, so it must be
+            // in the walk: the arrow-key section below presses ↓ once per entry and would land on
+            // Team when it expects Alerts without this row.
+            ("views", "settings-views-reload"), ("team", "settings-team-members-profile"),
             ("alerts", "settings-enable-notifications"), ("integrations", "settings-jira"),
             ("advanced", "settings-show-onboarding-again")
         ]
