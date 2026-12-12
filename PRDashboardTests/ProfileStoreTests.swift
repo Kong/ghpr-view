@@ -301,6 +301,43 @@ final class ProfileStoreTests: XCTestCase {
 
     // MARK: - Unknown fields from a newer build
 
+    /// A file that decodes cleanly and then carries keys this build does not model, at two depths.
+    ///
+    /// Built by injecting into a real encoding rather than by hand: a hand-written document that
+    /// fails to decode makes every assertion downstream pass for the wrong reason (the store
+    /// simply refuses to write), which is exactly the trap this test exists to avoid.
+    private func writeFileWithUnknownFieldsNested() throws {
+        var document = ProfilesDocument(
+            profiles: [
+                Profile(
+                    id: "kept",
+                    name: "Kept",
+                    kind: .team,
+                    // §2.3 / errata E9: a team-role profile may leave the hand-written roster
+                    // empty when its members come from the sync; a manual roster may not.
+                    teamContext: TeamContext(memberSource: .githubTeam, members: [])
+                )
+            ]
+        )
+        document.activeProfileID = "kept"
+
+        var object = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: ProfilesCodec.encode(document)) as? [String: Any]
+        )
+        object["futureTopLevel"] = ["a": 1]
+        var profiles = try XCTUnwrap(object["profiles"] as? [Any])
+        var profile = try XCTUnwrap(profiles[0] as? [String: Any])
+        var teamContext = try XCTUnwrap(profile["teamContext"] as? [String: Any])
+        teamContext["futureMemberField"] = 7
+        profile["teamContext"] = teamContext
+        profiles[0] = profile
+        object["profiles"] = profiles
+
+        try JSONSerialization
+            .data(withJSONObject: object, options: [.sortedKeys])
+            .write(to: profilesURL)
+    }
+
     private func writeFileWithUnknownFields() throws {
         let json = """
         {
@@ -354,6 +391,60 @@ final class ProfileStoreTests: XCTestCase {
 
         XCTAssertTrue(written.extras.isEmpty)
         XCTAssertEqual(try ProfilesCodec.encode(written.document), try XCTUnwrap(fileBytes()))
+    }
+
+    func testAnUnknownKeyNestedInsideAKnownObjectIsKeptToo() throws {
+        try writeFileWithUnknownFieldsNested()
+        let store = store()
+        let snapshot = store.snapshot()
+        XCTAssertFalse(snapshot.extras.isEmpty, "a key nested two levels down is still unknown")
+
+        var renamed = snapshot.document
+        renamed.profiles[0].name = "Renamed"
+        _ = try store.applyProfiles(renamed, expectedRevision: snapshot.revision)
+
+        let json = try XCTUnwrap(String(data: try XCTUnwrap(fileBytes()), encoding: .utf8))
+        XCTAssertTrue(json.contains("futureMemberField"), "a key inside teamContext is not dropped")
+        XCTAssertTrue(json.contains("futureTopLevel"), "the top-level one is still there")
+        XCTAssertTrue(json.contains("Renamed"))
+    }
+
+    func testAProfileThatDisappearsTakesItsNestedUnknownKeysWithIt() throws {
+        try writeFileWithUnknownFieldsNested()
+        let store = store()
+        let snapshot = store.snapshot()
+
+        var replaced = snapshot.document
+        replaced.profiles = [Profile(id: "other", name: "Other", kind: .personal)]
+        replaced.activeProfileID = "other"
+        _ = try store.applyProfiles(replaced, expectedRevision: snapshot.revision)
+
+        let json = try XCTUnwrap(String(data: try XCTUnwrap(fileBytes()), encoding: .utf8))
+        XCTAssertFalse(json.contains("futureMemberField"), "a deleted profile's nested keys go with it")
+        XCTAssertTrue(json.contains("futureTopLevel"), "the document-level key is not tied to one profile")
+    }
+
+    func testThePackageRoundTripsThroughImportAndExportAgain() throws {
+        let store = try seededStore()
+        let exported = try store.exportPackage(profileID: "kong-team")
+        let first = try store.importProfile(exported)
+        let reExported = try store.exportPackage(profileID: first.importedID)
+        let second = try store.importProfile(reExported)
+
+        let document = store.snapshot().document
+        let a = try XCTUnwrap(document.profile(id: first.importedID))
+        let b = try XCTUnwrap(document.profile(id: second.importedID))
+
+        XCTAssertEqual(a.kind, b.kind)
+        XCTAssertTrue(
+            b.name.hasPrefix(a.name),
+            "an import may suffix the name to keep two profiles distinguishable, but not change it"
+        )
+        XCTAssertEqual(a.teamContext, b.teamContext, "a roster that survives one hop must survive two")
+        XCTAssertEqual(a.inactiveBehavior, b.inactiveBehavior)
+        XCTAssertEqual(a.views.map(\.id), b.views.map(\.id))
+        XCTAssertNotEqual(a.id, b.id, "each import is a new profile, so the id is derived again")
+        XCTAssertNotEqual(a.id, "kong-team", "and the source profile is never written to")
     }
 
     func testUnknownFieldsOfADeletedProfileDisappear() throws {

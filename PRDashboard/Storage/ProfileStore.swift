@@ -47,12 +47,19 @@ enum ProfileJSONValue: Equatable, Sendable {
 }
 
 /// Keys this build does not understand, remembered per container so a rewrite keeps them.
+///
+/// A container is named by its path in the document, with an array element written as
+/// `key#id` when the elements carry an `id` (profiles, views) or `login` (members) and as
+/// `key#index` otherwise. Keeping the path rather than a flat per-profile bag is what makes a
+/// key nested inside `teamContext` survive as well as one sitting on the profile itself: the
+/// depth of something a newer build added is not our business, keeping it is.
+///
+/// A profile that is deleted takes its own keys — at any depth — with it, because no path under
+/// `profiles#<id>` is applied once that id is gone.
 struct ProfileJSONExtras: Equatable, Sendable {
-    var document: [String: ProfileJSONValue] = [:]
-    /// Keyed by profile id: a profile that is deleted takes its unknown keys with it.
-    var profiles: [String: [String: ProfileJSONValue]] = [:]
+    var containers: [String: [String: ProfileJSONValue]] = [:]
 
-    var isEmpty: Bool { document.isEmpty && profiles.isEmpty }
+    var isEmpty: Bool { containers.isEmpty }
 }
 
 private enum ProfilesRead {
@@ -217,37 +224,9 @@ final class ProfileStore {
                 diagnostics: fixes(for: decoded),
                 revision: FNV1a.hash(data),
                 isReadOnly: false,
-                extras: Self.extras(in: data)
+                extras: ProfilesCodec.extras(in: data)
             )
         }
-    }
-
-    /// Unknown keys, by container. Best effort: a file we cannot parse as objects simply yields no
-    /// extras, which is no worse than the decode that already failed.
-    static func extras(in data: Data) -> ProfileJSONExtras {
-        guard let root = try? JSONSerialization.jsonObject(with: data),
-              let object = root as? [String: Any] else { return ProfileJSONExtras() }
-
-        let knownDocumentKeys: Set<String> = ["schemaVersion", "activeProfileID", "profiles"]
-        var extras = ProfileJSONExtras()
-        for (key, value) in object where !knownDocumentKeys.contains(key) {
-            extras.document[key] = ProfileJSONValue(any: value)
-        }
-
-        let knownProfileKeys: Set<String> = [
-            "id", "name", "kind", "icon", "accent", "views", "badgePolicy",
-            "defaultBlockerRules", "notificationMode", "inactiveBehavior", "teamContext",
-            "createdAt", "updatedAt",
-        ]
-        for case let profile as [String: Any] in (object["profiles"] as? [Any] ?? []) {
-            guard let id = profile["id"] as? String else { continue }
-            var unknown: [String: ProfileJSONValue] = [:]
-            for (key, value) in profile where !knownProfileKeys.contains(key) {
-                unknown[key] = ProfileJSONValue(any: value)
-            }
-            if !unknown.isEmpty { extras.profiles[id] = unknown }
-        }
-        return extras
     }
 
     /// Repairs that are safe to apply in memory but that must not be written unless the person
@@ -803,21 +782,7 @@ enum ProfilesCodec {
         guard var object = try JSONSerialization.jsonObject(with: plain) as? [String: Any] else {
             throw ProfilesStoreError.encodingFailed
         }
-        for (key, value) in extras.document where object[key] == nil {
-            object[key] = value.anyValue
-        }
-        if case var profiles as [Any] = object["profiles"] {
-            for index in profiles.indices {
-                guard var profile = profiles[index] as? [String: Any],
-                      let id = profile["id"] as? String,
-                      let unknown = extras.profiles[id] else { continue }
-                for (key, value) in unknown where profile[key] == nil {
-                    profile[key] = value.anyValue
-                }
-                profiles[index] = profile
-            }
-            object["profiles"] = profiles
-        }
+        object = Self.restore(extras, into: object)
         return try JSONSerialization.data(
             withJSONObject: object,
             options: [.prettyPrinted, .sortedKeys]
@@ -827,6 +792,120 @@ enum ProfilesCodec {
     static func decode(_ data: Data) throws -> ProfilesDocument {
         try decoder().decode(ProfilesDocument.self, from: data)
     }
+    /// Unknown keys, by container.
+    ///
+    /// The reference is this build's own encoding of what it just decoded, not a list of key
+    /// names: anything the encoder does not produce is by definition something this build does
+    /// not understand, at whatever depth it sits. That keeps a nested key from being dropped just
+    /// because nobody maintained a list of known nested keys.
+    ///
+    /// Best effort: a file whose bytes do not re-encode to objects simply yields no extras, which
+    /// is no worse than the decode that already failed.
+    static func extras(in data: Data) -> ProfileJSONExtras {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let decoded = try? decode(data),
+              let reference = try? JSONSerialization.jsonObject(with: encode(decoded)) as? [String: Any]
+        else { return ProfileJSONExtras() }
+
+        var boxes: [String: [String: ProfileJSONValue]] = [:]
+        walk(unknown: root, against: reference, path: [], perform: { path, unknown in
+            guard !unknown.isEmpty else { return }
+            var converted: [String: ProfileJSONValue] = [:]
+            for (key, value) in unknown {
+                guard let value = ProfileJSONValue(any: value) else { return }
+                converted[key] = value
+            }
+            boxes[path.joined(separator: "/")] = converted
+        })
+        return ProfileJSONExtras(containers: boxes)
+    }
+
+    /// The one traversal both directions use, so capture and restore cannot disagree about where
+    /// a container is: they name it the same way and visit the same ones.
+    ///
+    /// `perform` receives the path and the keys `source` has that `reference` does not.
+    private static func walk(
+        unknown source: Any,
+        against reference: Any,
+        path: [String],
+        perform: ([String], [String: Any]) -> Void
+    ) {
+        if let sourceObject = source as? [String: Any], let referenceObject = reference as? [String: Any] {
+            var unknown: [String: Any] = [:]
+            for (key, value) in sourceObject where referenceObject[key] == nil {
+                unknown[key] = value
+            }
+            perform(path, unknown)
+            for (key, referenceValue) in referenceObject {
+                guard let sourceValue = sourceObject[key] else { continue }
+                walk(unknown: sourceValue, against: referenceValue, path: path + [key], perform: perform)
+            }
+            return
+        }
+        guard let sourceArray = source as? [Any], let referenceArray = reference as? [Any] else { return }
+        // Elements are paired by identity when they carry one, so an inserted or reordered
+        // element does not attach one element's unknown keys to another.
+        if let identity = arrayIdentity(of: referenceArray) {
+            let sourceByID = Dictionary(sourceArray.compactMap { element -> (String, Any)? in
+                guard let object = element as? [String: Any], let id = object[identity] as? String else { return nil }
+                return (id, element)
+            }, uniquingKeysWith: { first, _ in first })
+            for element in referenceArray {
+                guard let object = element as? [String: Any], let id = object[identity] as? String,
+                      let counterpart = sourceByID[id] else { continue }
+                walk(unknown: counterpart, against: element, path: path + ["\(identity)#\(id)"], perform: perform)
+            }
+            return
+        }
+        for index in referenceArray.indices where index < sourceArray.count {
+            walk(
+                unknown: sourceArray[index],
+                against: referenceArray[index],
+                path: path + ["#\(index)"],
+                perform: perform
+            )
+        }
+    }
+
+    private static func arrayIdentity(of array: [Any]) -> String? {
+        guard let first = array.first as? [String: Any] else { return nil }
+        if first["id"] != nil { return "id" }
+        if first["login"] != nil { return "login" }
+        return nil
+    }
+
+    /// Put the remembered containers back. Same traversal on the way out, so a path captured
+    /// there is found here; nothing is overwritten, because a key this build did produce is this
+    /// build's answer and the newer build's leftover only fills what is missing.
+    static func restore(_ extras: ProfileJSONExtras, into object: [String: Any]) -> [String: Any] {
+        func visit(_ node: Any, path: [String]) -> Any {
+            if var dictionary = node as? [String: Any] {
+                if let unknown = extras.containers[path.joined(separator: "/")] {
+                    for (key, value) in unknown where dictionary[key] == nil {
+                        dictionary[key] = value.anyValue
+                    }
+                }
+                for (key, value) in dictionary {
+                    dictionary[key] = visit(value, path: path + [key])
+                }
+                return dictionary
+            }
+            if let array = node as? [Any] {
+                let identity = arrayIdentity(of: array)
+                return array.enumerated().map { index, element -> Any in
+                    if let identity,
+                       let object = element as? [String: Any],
+                       let id = object[identity] as? String {
+                        return visit(element, path: path + ["\(identity)#\(id)"])
+                    }
+                    return visit(element, path: path + ["#\(index)"])
+                }
+            }
+            return node
+        }
+        return visit(object, path: []) as? [String: Any] ?? object
+    }
+
 
     static func encode(_ package: ProfileStore.Package) throws -> Data {
         try encoder().encode(package)
