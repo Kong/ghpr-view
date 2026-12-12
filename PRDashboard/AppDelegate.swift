@@ -834,6 +834,28 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     ///     the launch path refreshes anyway, and a no-op never refreshes — the round in flight
     ///     still belongs to the activation that is current.
     /// - Returns: whether this was a real switch (`false` for the same id).
+    /// Reads the committed snapshot itself and uses the active profile in it, so a caller only has
+    /// to say "this event happened": the capsule after a switch, startup, or the shared store after
+    /// a socket `use`. Reading the active id here rather than taking it from the caller is what
+    /// keeps "what the file says is active" and "what the window is showing" from drifting apart.
+    /// The shared profile store. Deliberately a second instance of the same file, not a second
+    /// file: `ProfileStore` locks per path, so two instances agree. Whoever owns the store for the
+    /// socket may keep their own; this one exists so the activation entry does not need a caller
+    /// to hand it a store.
+    lazy var savedViewsProfileStore = ProfileStore()
+
+    @discardableResult
+    func activateSavedViewsProfile(refresh: Bool = true) -> Bool {
+        let document = savedViewsProfileStore.snapshot().document
+        return activateSavedViewsProfile(
+            document.activeProfileID,
+            document: document,
+            thenRefresh: refresh
+        )
+    }
+
+    /// The explicit form, for a caller that already holds the committed document (tests, and the
+    /// switch path once it has read the snapshot for its own purposes).
     @discardableResult
     func activateSavedViewsProfile(
         _ profileID: String,
