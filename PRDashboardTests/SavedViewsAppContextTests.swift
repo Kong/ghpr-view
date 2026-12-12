@@ -70,6 +70,42 @@ final class SavedViewsAppContextTests: XCTestCase {
         XCTAssertEqual(shown(context), [4])
     }
 
+    /// A round for a profile that keeps polling may be cached and must still not move anything.
+    /// The earlier version of this guard only stopped `.discard` and let this case walk straight
+    /// into the presentation path -- the panel would have shown another profile's numbers.
+    func testARoundForAnInactiveProfileIsOfferedToItsCacheAndNeverPresented() {
+        let context = freshnessContext()
+        let behaviors: [String: InactiveBehavior] = ["other": InactiveBehavior(polling: .continue)]
+
+        context.activateProfile("shown", profileCount: 2, behaviors: behaviors)
+        context.refresh(evaluation: round([evaluation("alpha", prs: [1])]))
+        XCTAssertEqual(shown(context), [1])
+        let badgeBefore = context.statusItemBadgeCount
+
+        var handedOver: [(String, [Int])] = []
+        context.inactiveRoundSink = { profileID, evaluation in
+            handedOver.append((profileID, evaluation.views.flatMap { $0.prs.map(\.number) }))
+        }
+
+        let inactiveTicket = context.currentRefreshTicket(for: "other")
+        context.refresh(evaluation: round([evaluation("alpha", prs: [7, 8])]), ticket: inactiveTicket)
+
+        XCTAssertEqual(handedOver.count, 1)
+        XCTAssertEqual(handedOver.first?.0, "other")
+        XCTAssertEqual(handedOver.first?.1, [7, 8], "the round is offered whole, for that profile only")
+        XCTAssertEqual(shown(context), [1], "the workspace still shows the active profile's round")
+        XCTAssertEqual(context.coordinator.rendered(viewID: "alpha", on: .menuBar)?.allRows.map(\.ref.number), [1])
+        XCTAssertEqual(context.statusItemBadgeCount, badgeBefore, "and the badge counts the active profile only")
+        XCTAssertEqual(context.cachedInactiveRounds, 1)
+        XCTAssertEqual(context.discardedRounds, 0)
+
+        // With nobody listening the round is lost rather than misplaced, which is the safe side.
+        context.inactiveRoundSink = nil
+        context.refresh(evaluation: round([evaluation("alpha", prs: [9])]), ticket: inactiveTicket)
+        XCTAssertEqual(shown(context), [1])
+        XCTAssertEqual(context.cachedInactiveRounds, 2)
+    }
+
     func testARoundNobodyStampedIsAcceptedSoOneProfileBehavesAsBefore() {
         let context = freshnessContext()
         context.refresh(evaluation: round([evaluation("alpha", prs: [5])]))

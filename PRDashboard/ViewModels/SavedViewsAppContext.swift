@@ -66,6 +66,11 @@ final class SavedViewsAppContext {
     private(set) var profileActivation = ProfileActivation(activeProfileID: "")
     /// How many rounds were dropped as stale. Visibility for tests and for a diagnostic line.
     private(set) var discardedRounds = 0
+    /// How many rounds belonged to an inactive profile. They never reached a surface.
+    private(set) var cachedInactiveRounds = 0
+    /// Where a round for an inactive profile goes when its own cache wants it. `nil` means nobody
+    /// keeps it yet, which loses the round rather than showing it in the wrong place.
+    var inactiveRoundSink: ((_ profileID: String, _ evaluation: SavedViewsEvaluation) -> Void)?
 
     init(store: SavedViewsStore, controller: SavedViewUIStateController) {
         self.store = store
@@ -109,11 +114,23 @@ final class SavedViewsAppContext {
         // (§3.3). A round nobody stamped belongs to the activation running now, which is what
         // keeps every existing caller and every fixture behaving exactly as before.
         let ticket = ticket ?? profileActivation.currentTicket()
-        guard profileActivation.disposition(for: ticket) != .discard else {
+        switch profileActivation.disposition(for: ticket) {
+        case .discard:
             // Drop it whole: no evaluation, no rows, no badge, no notification. Recording it in
             // `noteLoad` would half-apply a round that belongs to an activation that is over.
             discardedRounds += 1
             return
+        case .cacheInactive(let profileID):
+            // A round for a profile nobody is looking at. It may be kept, and it may not move a
+            // pixel: presenting it would put another profile's numbers under this profile's name,
+            // which is the failure the generation exists to prevent. Until the cache is
+            // partitioned per profile (§3.1) there is often nobody to hand it to, so the round is
+            // counted and dropped from the window — lossy, and correct.
+            inactiveRoundSink?(profileID, evaluation)
+            cachedInactiveRounds += 1
+            return
+        case .cacheAndPresent:
+            break
         }
         lastEvaluation = evaluation
         lastSlotReadings = slotReadings
