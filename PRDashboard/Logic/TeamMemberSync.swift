@@ -1,26 +1,34 @@
 import Foundation
 
-/// Keeps `teamContext.githubTeam` honest: decides whether a roster is due for a fetch, and records
-/// the answer back through the store's compare-and-swap.
+/// Keeps `teamContext.githubTeam` honest: decides whether a roster is due for a fetch, records the
+/// answer, and records a failure without disturbing what the cache already knows.
 ///
-/// Deliberately split into a decision and a write, with no networking in either. The fetch lives
-/// with whoever already talks to GitHub; this type only says *whether* to fetch and how to record
-/// what came back. That keeps the socket path free of network calls, and lets the 24h window be
-/// tested against a fixed clock instead of a real one.
+/// Deliberately split into a decision and two writes, with no networking in any of them. The fetch
+/// lives with whoever already talks to GitHub; this type only says *whether* to fetch and how to
+/// record what came back. That keeps the socket path free of network calls, and lets the 24h window
+/// be tested against a fixed clock instead of a real one.
 enum TeamMemberSync {
 
     /// What a caller should do next for one profile.
     enum Plan: Equatable {
         /// A fetch is due; ask for this team.
         case fetch(org: String, slug: String)
-        /// Nothing is due: no remote roster configured, or the cache is inside its window.
+        /// Nothing is due: no remote roster configured, the cache is inside its window, or a
+        /// recent failure is still inside its backoff.
         case upToDate
     }
 
     /// The window is measured from the cache's own `lastSyncedAt`, so a file copied between
-    /// machines keeps its age instead of looking new.
+    /// machines keeps its age instead of looking new. A recent failure also counts as "not due":
+    /// without that, a team whose fetch is failing would be fetched again on every refresh, and
+    /// nothing would ever settle.
     static func isDue(_ cache: GitHubTeamCache?, now: Date) -> Bool {
-        guard let cache, let lastSyncedAt = cache.lastSyncedAt else { return true }
+        guard let cache else { return true }
+        if let failure = cache.lastFailure,
+           now.timeIntervalSince(failure.at) < ResolvedMembers.cacheWindow {
+            return false
+        }
+        guard let lastSyncedAt = cache.lastSyncedAt else { return true }
         return now.timeIntervalSince(lastSyncedAt) >= ResolvedMembers.cacheWindow
     }
 
@@ -46,23 +54,23 @@ enum TeamMemberSync {
 
     enum RecordResult: Equatable {
         case written
-        /// The roster and its timestamp were already exactly this; nothing was written.
+        /// The roster, its timestamp and the absence of a failure were already exactly this;
+        /// nothing was written.
         case unchanged
-        /// The file moved under us. The answer is still good — the next pass retries — but it was
-        /// not written, so the caller must not report success.
+        /// The file moved under us, or the profile now points at a different team. The answer is
+        /// not ours to write, so the caller must not report success.
         case superseded
     }
 
-    /// Records a fetched roster, including an empty one.
+    /// Records a fetched roster.
     ///
-    /// An empty answer is an answer: the team has nobody. Recording it is what lets §2.3's
-    /// "unavailable, not zero people" state be reached at all, and what makes the pass converge —
-    /// refusing it would leave the last non-empty roster on screen looking merely old while every
-    /// refresh fetches and is refused again, forever.
+    /// An empty answer is refused and belongs in `recordFailure` instead: "the team has nobody"
+    /// must not be inferred from a fetch that returned nothing, because the last successful roster
+    /// and its timestamp are kept and the failure is what the resolver reads.
     ///
-    /// A fetch that *fails* is the different case, and it never reaches here: the caller catches it
-    /// and leaves the cache alone, so a network hiccup cannot erase the people the cache knows
-    /// about. The 24h window then decides when to try again.
+    /// The cache's org and slug are checked against the ones this fetch was for: a profile whose
+    /// team configuration changed while the request was in flight must not receive an answer about
+    /// the team it no longer points at.
     @discardableResult
     static func record(
         logins: [String],
@@ -75,6 +83,7 @@ enum TeamMemberSync {
         let cleaned = logins
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+        guard !cleaned.isEmpty else { throw RecordError.emptyRoster }
 
         for _ in 0..<2 {
             let snapshot = store.snapshot()
@@ -84,11 +93,18 @@ enum TeamMemberSync {
                 return .superseded
             }
             let previous = context.githubTeam
-            let next = GitHubTeamCache(org: org, slug: slug, lastSyncedAt: date, logins: cleaned)
+            guard previous?.org == org, previous?.slug == slug else { return .superseded }
+            // A success clears the failure marker: that is what "the next success clears it" means.
+            let next = GitHubTeamCache(
+                org: org,
+                slug: slug,
+                lastSyncedAt: date,
+                logins: cleaned,
+                lastFailure: nil
+            )
             if previous?.logins == cleaned,
                previous?.lastSyncedAt == date,
-               previous?.org == org,
-               previous?.slug == slug {
+               previous?.lastFailure == nil {
                 return .unchanged
             }
             context.githubTeam = next
@@ -103,5 +119,50 @@ enum TeamMemberSync {
             }
         }
         return .superseded
+    }
+
+    /// Records that a fetch failed, without touching the roster or its timestamp: what the cache
+    /// knows stays true, and the failure is what makes the parse fall back to the hand-written
+    /// roster or to "unavailable" instead of showing stale people as current.
+    ///
+    /// This is also where an empty answer goes: an empty roster from a fetch is a failure to get a
+    /// roster, not evidence that the team has nobody.
+    @discardableResult
+    static func recordFailure(
+        reason: String,
+        org: String,
+        slug: String,
+        at date: Date,
+        store: ProfileStore,
+        profileID: String
+    ) throws -> RecordResult {
+        for _ in 0..<2 {
+            let snapshot = store.snapshot()
+            var document = snapshot.document
+            guard let index = document.profiles.firstIndex(where: { $0.id == profileID }),
+                  var context = document.profiles[index].teamContext,
+                  var cache = context.githubTeam else {
+                return .superseded
+            }
+            // The profile now points at a different team than the one that failed.
+            guard cache.org == org, cache.slug == slug else { return .superseded }
+            if let existing = cache.lastFailure, existing.reason == reason, existing.at == date {
+                return .unchanged
+            }
+            cache.lastFailure = TeamSyncFailure(reason: reason, at: date)
+            context.githubTeam = cache
+            document.profiles[index].teamContext = context
+            do {
+                try store.applyProfiles(document, expectedRevision: snapshot.revision)
+                return .written
+            } catch let error as ProfilesStoreError {
+                guard case .revisionConflict = error else { throw error }
+            }
+        }
+        return .superseded
+    }
+
+    enum RecordError: Error, Equatable {
+        case emptyRoster
     }
 }

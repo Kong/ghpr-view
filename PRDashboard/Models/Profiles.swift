@@ -92,17 +92,40 @@ struct MemberOverride: Equatable, Codable, Sendable {
 /// The remote roster as last fetched. A successful sync **replaces** `logins` wholesale:
 /// someone who left the team stops being counted. `lastSyncedAt` is what decides whether a
 /// fetch is due — not a timer.
+/// What went wrong the last time a roster was fetched. Kept beside the roster it failed to
+/// replace, so a failed sync is a fact in the file rather than a memory of a process: the roster
+/// and its timestamp stay as they were, the failure is recorded, and the next success clears it.
+struct TeamSyncFailure: Equatable, Codable, Sendable {
+    var reason: String
+    var at: Date
+
+    init(reason: String, at: Date) {
+        self.reason = reason
+        self.at = at
+    }
+}
+
 struct GitHubTeamCache: Equatable, Codable, Sendable {
     var org: String
     var slug: String
     var lastSyncedAt: Date?
     var logins: [String]
+    /// Set when the last fetch failed; cleared by the next success. Nil means "no failure since
+    /// the last successful sync".
+    var lastFailure: TeamSyncFailure?
 
-    init(org: String, slug: String, lastSyncedAt: Date? = nil, logins: [String] = []) {
+    init(
+        org: String,
+        slug: String,
+        lastSyncedAt: Date? = nil,
+        logins: [String] = [],
+        lastFailure: TeamSyncFailure? = nil
+    ) {
         self.org = org
         self.slug = slug
         self.lastSyncedAt = lastSyncedAt
         self.logins = logins
+        self.lastFailure = lastFailure
     }
 }
 

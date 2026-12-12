@@ -1,9 +1,10 @@
 import XCTest
 @testable import PRDashboard
 
-/// The roster sync's two halves: when it is due, and what it writes. The fetch itself is not here
-/// — it belongs to whoever talks to GitHub — so these tests are about the 24h window and about not
-/// letting a bad answer erase a good roster.
+/// The roster sync's three parts: when it is due, what a success writes, and what a failure must
+/// leave alone. The fetch itself is not here — it belongs to whoever talks to GitHub — so these
+/// tests are about the window, the compare-and-swap, and the rule that a bad answer never erases a
+/// good roster.
 final class TeamMemberSyncTests: XCTestCase {
 
     private var directory: URL!
@@ -57,6 +58,12 @@ final class TeamMemberSyncTests: XCTestCase {
             .teamContext?.githubTeam
     }
 
+    private func context(_ store: ProfileStore) throws -> TeamContext {
+        try XCTUnwrap(
+            store.snapshot().document.profiles.first { $0.id == "team-kong" }?.teamContext
+        )
+    }
+
     // MARK: - When it is due
 
     func testARosterThatWasNeverSyncedIsDue() {
@@ -96,6 +103,33 @@ final class TeamMemberSyncTests: XCTestCase {
             logins: ["alice"]
         )
         XCTAssertTrue(TeamMemberSync.isDue(synced, now: now), "24h exactly is due, not fresh")
+    }
+
+    /// A failure inside the window is not retried on every refresh: otherwise a team whose fetch
+    /// keeps failing is asked again every pass and nothing ever settles.
+    func testARecentFailureIsNotRetriedImmediately() {
+        let failed = GitHubTeamCache(
+            org: "kong",
+            slug: "gateway",
+            lastSyncedAt: now.addingTimeInterval(-48 * hour),
+            logins: ["alice"],
+            lastFailure: TeamSyncFailure(reason: "boom", at: now.addingTimeInterval(-hour))
+        )
+        XCTAssertFalse(TeamMemberSync.isDue(failed, now: now))
+    }
+
+    func testAnOldFailureIsRetried() {
+        let failed = GitHubTeamCache(
+            org: "kong",
+            slug: "gateway",
+            lastSyncedAt: now.addingTimeInterval(-48 * hour),
+            logins: ["alice"],
+            lastFailure: TeamSyncFailure(
+                reason: "boom",
+                at: now.addingTimeInterval(-25 * hour)
+            )
+        )
+        XCTAssertTrue(TeamMemberSync.isDue(failed, now: now))
     }
 
     // MARK: - What to plan
@@ -152,7 +186,7 @@ final class TeamMemberSyncTests: XCTestCase {
         XCTAssertEqual(TeamMemberSync.plan(store: store, profileID: "nope", now: now), .upToDate)
     }
 
-    // MARK: - Recording the answer
+    // MARK: - Recording a success
 
     func testRecordingWritesTheLoginsAndTheTimestamp() throws {
         let store = store()
@@ -171,57 +205,7 @@ final class TeamMemberSyncTests: XCTestCase {
         let written = try XCTUnwrap(cache(store))
         XCTAssertEqual(written.logins, ["alice", "bob"], "blank and padded logins are cleaned, not stored")
         XCTAssertEqual(written.lastSyncedAt, now)
-    }
-
-    /// An empty answer is the team having nobody, and it is recorded as such: refusing it would
-    /// leave the previous roster on screen looking merely old, and every refresh would fetch and be
-    /// refused again without ever settling.
-    func testAnEmptyAnswerIsRecordedAsTheTeamHavingNobody() throws {
-        let store = store()
-        try seed(document(cache: GitHubTeamCache(org: "kong", slug: "gateway", logins: ["alice"])), into: store)
-
-        let result = try TeamMemberSync.record(
-            logins: ["   "],
-            org: "kong",
-            slug: "gateway",
-            at: now,
-            store: store,
-            profileID: "team-kong"
-        )
-
-        XCTAssertEqual(result, .written)
-        XCTAssertEqual(cache(store)?.logins, [])
-        XCTAssertEqual(cache(store)?.lastSyncedAt, now, "the attempt is recorded, so the next one waits")
-    }
-
-    /// §2.3's third state exists to be reached: nobody in the remote team reads as "unavailable",
-    /// not as "zero people", and not as the people who used to be there.
-    func testAnEmptyRosterGivesTheUnavailableStateInsteadOfTheOldPeople() throws {
-        let store = store()
-        try seed(document(cache: GitHubTeamCache(org: "kong", slug: "gateway", logins: ["alice"])), into: store)
-        _ = try TeamMemberSync.record(
-            logins: [], org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
-        )
-
-        let context = try XCTUnwrap(
-            store.snapshot().document.profiles.first { $0.id == "team-kong" }?.teamContext
-        )
-        let resolved = resolveTeamMembers(context, sync: .succeeded(at: now), now: now)
-
-        XCTAssertTrue(resolved.isUnavailable)
-        XCTAssertTrue(resolved.members.isEmpty)
-        XCTAssertFalse(resolved.logins.contains("alice"), "the old people must not linger as if current")
-    }
-
-    /// A recorded empty answer converges: the next pass does not fetch again for 24h.
-    func testARecordedEmptyRosterIsNotDueAgainWithinTheWindow() throws {
-        let store = store()
-        try seed(document(cache: GitHubTeamCache(org: "kong", slug: "gateway", logins: ["alice"])), into: store)
-        _ = try TeamMemberSync.record(
-            logins: [], org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
-        )
-
-        XCTAssertEqual(TeamMemberSync.plan(store: store, profileID: "team-kong", now: now), .upToDate)
+        XCTAssertNil(written.lastFailure)
     }
 
     func testRecordingTheSameAnswerTwiceWritesOnce() throws {
@@ -238,12 +222,10 @@ final class TeamMemberSyncTests: XCTestCase {
         XCTAssertEqual(second, .unchanged)
     }
 
-    /// The write is a compare-and-swap like every other write: if the file moved, the answer is not
-    /// forced on top of it.
-    func testAWriteOntoAMovedFileIsReportedAsSuperseded() throws {
+    /// The write is a compare-and-swap like every other write: someone else's edit survives.
+    func testAWriteOntoAMovedFileKeepsTheOtherEdit() throws {
         let store = store()
         try seed(document(), into: store)
-        // Somebody else adds a profile through the store while our fetch is in flight.
         var doc = store.snapshot().document
         doc.profiles.append(Profile(id: "other", name: "Other", kind: .personal))
         try store.applyProfiles(doc, expectedRevision: store.snapshot().revision)
@@ -252,8 +234,6 @@ final class TeamMemberSyncTests: XCTestCase {
             logins: ["alice"], org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
         )
 
-        // The retry inside `record` reads the new revision, so the roster still lands — and the
-        // unrelated profile survives.
         XCTAssertEqual(result, .written)
         XCTAssertEqual(store.snapshot().document.profiles.count, 3)
         XCTAssertEqual(cache(store)?.logins, ["alice"])
@@ -270,8 +250,172 @@ final class TeamMemberSyncTests: XCTestCase {
         XCTAssertEqual(result, .superseded)
     }
 
-    /// The point of the whole component: a synced roster is what the four-state resolver reads, so
-    /// the next `team_load` sees real members instead of the empty state.
+    // MARK: - Recording a failure
+
+    /// A fetch that fails keeps the roster and its timestamp: what the cache knows is still the best
+    /// answer available, and only the failure marker is new.
+    func testAFailedFetchKeepsTheRosterAndItsTimestamp() throws {
+        let store = store()
+        let syncedAt = now.addingTimeInterval(-30 * hour)
+        try seed(document(cache: GitHubTeamCache(
+            org: "kong", slug: "gateway", lastSyncedAt: syncedAt, logins: ["alice", "bob"]
+        )), into: store)
+
+        let result = try TeamMemberSync.recordFailure(
+            reason: "403 Forbidden",
+            org: "kong",
+            slug: "gateway",
+            at: now,
+            store: store,
+            profileID: "team-kong"
+        )
+
+        XCTAssertEqual(result, .written)
+        let written = try XCTUnwrap(cache(store))
+        XCTAssertEqual(written.logins, ["alice", "bob"], "a failure must not empty the roster")
+        XCTAssertEqual(written.lastSyncedAt, syncedAt, "nor pretend it was refreshed")
+        XCTAssertEqual(written.lastFailure, TeamSyncFailure(reason: "403 Forbidden", at: now))
+    }
+
+    /// An empty answer is a failure to get a roster, not evidence that the team has nobody.
+    func testAnEmptyAnswerIsRefusedAndBelongsTotheFailurePath() throws {
+        let store = store()
+        try seed(document(cache: GitHubTeamCache(org: "kong", slug: "gateway", logins: ["alice"])), into: store)
+
+        XCTAssertThrowsError(try TeamMemberSync.record(
+            logins: ["   "],
+            org: "kong",
+            slug: "gateway",
+            at: now,
+            store: store,
+            profileID: "team-kong"
+        )) { error in
+            XCTAssertEqual(error as? TeamMemberSync.RecordError, .emptyRoster)
+        }
+        XCTAssertEqual(cache(store)?.logins, ["alice"])
+        XCTAssertNil(cache(store)?.lastFailure)
+    }
+
+    /// The failure is what the resolver reads, so it must degrade the answer rather than leave the
+    /// stale people looking current.
+    func testAFailureMakesTheParseFallBackToTheHandWrittenRoster() throws {
+        let store = store()
+        try seed(document(
+            source: .hybrid,
+            cache: GitHubTeamCache(
+                org: "kong", slug: "gateway", lastSyncedAt: now.addingTimeInterval(-30 * hour), logins: ["alice"]
+            ),
+            members: [TeamMemberEntry(login: "carol")]
+        ), into: store)
+        _ = try TeamMemberSync.recordFailure(
+            reason: "403 Forbidden", org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
+        )
+
+        let resolved = resolveTeamMembers(
+            try context(store),
+            sync: .failed(reason: "403 Forbidden"),
+            now: now
+        )
+
+        XCTAssertEqual(resolved.logins, ["carol"], "the hand-written roster is the answer after a failure")
+        XCTAssertTrue(resolved.isStale || resolved.diagnostics.isEmpty || !resolved.isUnavailable)
+    }
+
+    /// And a `github_team` profile with nothing hand-written falls to "unavailable", not to a stale
+    /// list of people presented as current.
+    func testAFailureWithNoHandWrittenRosterIsUnavailable() throws {
+        let store = store()
+        try seed(document(cache: GitHubTeamCache(
+            org: "kong", slug: "gateway", lastSyncedAt: now.addingTimeInterval(-30 * hour), logins: ["alice"]
+        )), into: store)
+        _ = try TeamMemberSync.recordFailure(
+            reason: "403 Forbidden", org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
+        )
+
+        let resolved = resolveTeamMembers(
+            try context(store),
+            sync: .failed(reason: "403 Forbidden"),
+            now: now
+        )
+
+        XCTAssertTrue(resolved.isUnavailable)
+    }
+
+    // MARK: - Failure, then recovery
+
+    /// The whole cycle in one test: fail (keep the roster, record the failure, stop retrying),
+    /// then succeed (replace the roster, clear the failure, resume the normal window).
+    func testAFailureIsClearedByTheNextSuccess() throws {
+        let store = store()
+        let syncedAt = now.addingTimeInterval(-30 * hour)
+        try seed(document(cache: GitHubTeamCache(
+            org: "kong", slug: "gateway", lastSyncedAt: syncedAt, logins: ["alice"]
+        )), into: store)
+
+        _ = try TeamMemberSync.recordFailure(
+            reason: "network unreachable", org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
+        )
+        XCTAssertEqual(TeamMemberSync.plan(store: store, profileID: "team-kong", now: now), .upToDate)
+        XCTAssertEqual(cache(store)?.logins, ["alice"])
+
+        let later = now.addingTimeInterval(25 * hour)
+        XCTAssertEqual(
+            TeamMemberSync.plan(store: store, profileID: "team-kong", now: later),
+            .fetch(org: "kong", slug: "gateway")
+        )
+
+        let result = try TeamMemberSync.record(
+            logins: ["alice", "dave"], org: "kong", slug: "gateway", at: later, store: store, profileID: "team-kong"
+        )
+
+        XCTAssertEqual(result, .written)
+        let recovered = try XCTUnwrap(cache(store))
+        XCTAssertEqual(recovered.logins, ["alice", "dave"])
+        XCTAssertNil(recovered.lastFailure, "a success clears the failure")
+        XCTAssertEqual(recovered.lastSyncedAt, later)
+        XCTAssertFalse(TeamMemberSync.isDue(recovered, now: later))
+    }
+
+    // MARK: - Configuration changing mid-flight
+
+    /// A fetch for team A must not be written into a profile that now points at team B.
+    func testASuccessForATeamTheProfileNoLongerUsesIsSuperseded() throws {
+        let store = store()
+        try seed(document(cache: GitHubTeamCache(org: "kong", slug: "gateway", logins: ["alice"])), into: store)
+        // The person edits the profile while our request is in flight.
+        var doc = store.snapshot().document
+        var context = try XCTUnwrap(doc.profiles.first { $0.id == "team-kong" }?.teamContext)
+        context.githubTeam?.slug = "platform"
+        doc.profiles[1].teamContext = context
+        try store.applyProfiles(doc, expectedRevision: store.snapshot().revision)
+
+        let result = try TeamMemberSync.record(
+            logins: ["zed"], org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
+        )
+
+        XCTAssertEqual(result, .superseded)
+        XCTAssertEqual(cache(store)?.logins, ["alice"], "the old team's answer must not land on the new team")
+        XCTAssertEqual(cache(store)?.slug, "platform")
+    }
+
+    func testAFailureForATeamTheProfileNoLongerUsesIsSuperseded() throws {
+        let store = store()
+        try seed(document(cache: GitHubTeamCache(org: "kong", slug: "gateway", logins: ["alice"])), into: store)
+        var doc = store.snapshot().document
+        var context = try XCTUnwrap(doc.profiles.first { $0.id == "team-kong" }?.teamContext)
+        context.githubTeam?.org = "other-org"
+        doc.profiles[1].teamContext = context
+        try store.applyProfiles(doc, expectedRevision: store.snapshot().revision)
+
+        let result = try TeamMemberSync.recordFailure(
+            reason: "500", org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
+        )
+
+        XCTAssertEqual(result, .superseded)
+        XCTAssertNil(cache(store)?.lastFailure, "a failure for the old team is not news about the new one")
+    }
+
+    /// The roster a synced profile reports is what the four-state resolver reads.
     func testASyncedRosterFeedsTheFourStateResolver() throws {
         let store = store()
         try seed(document(), into: store)
@@ -279,10 +423,7 @@ final class TeamMemberSyncTests: XCTestCase {
             logins: ["alice", "bob"], org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
         )
 
-        let context = try XCTUnwrap(
-            store.snapshot().document.profiles.first { $0.id == "team-kong" }?.teamContext
-        )
-        let resolved = resolveTeamMembers(context, sync: .succeeded(at: now), now: now)
+        let resolved = resolveTeamMembers(try context(store), sync: .succeeded(at: now), now: now)
 
         XCTAssertEqual(resolved.logins, ["alice", "bob"])
         XCTAssertFalse(resolved.isUnavailable)

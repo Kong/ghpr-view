@@ -387,9 +387,14 @@ enum GHPRCLI {
     ) -> Int32 {
         let command: SavedViewCLICommand
         let socketPath: String
+        let profileID: String?
         do {
             let extracted = try SavedViewCLI.extractSocketOption(from: arguments)
-            command = try SavedViewCLI.parse(subcommand: subcommand, arguments: extracted.arguments)
+            // `--profile` belongs to every scoped command (§5.2): pulling it out here keeps each
+            // subcommand parser unchanged and still puts it on the wire.
+            let scoped = try SavedViewCLI.extractProfileOption(from: extracted.arguments)
+            command = try SavedViewCLI.parse(subcommand: subcommand, arguments: scoped.arguments)
+            profileID = scoped.profileID
             socketPath = extracted.path ?? LocalSocketPath.resolvedPath(environment: environment)
         } catch let error as SavedViewCLIError {
             stderr(error.message)
@@ -403,7 +408,7 @@ enum GHPRCLI {
         do {
             response = try LocalSocketClient(
                 socketPath: socketPath
-            ).send(SavedViewCLI.request(for: command))
+            ).send(SavedViewCLI.request(for: command, profileID: profileID))
         } catch let error as LocalSocketClientError {
             // Both "the app is too old for this command" and "the app is not listening" are
             // unavailable (2); the hint is what tells a person which of the two it is.
