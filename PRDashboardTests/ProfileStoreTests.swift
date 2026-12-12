@@ -447,6 +447,76 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertNotEqual(a.id, "kong-team", "and the source profile is never written to")
     }
 
+    /// §2.7 as Jonathan refined it: compare the whole profile, not a hand-picked list of fields.
+    /// The import rules are applied first (a new id, reminders off, badge contributions cleared,
+    /// store-owned timestamps minted) and **everything else** must be identical. Comparing two
+    /// whole values means a field added after this test was written is covered without anybody
+    /// remembering to extend the test — which is the failure the field list had.
+    func testThePackageRoundTripKeepsEveryFieldTheImportRulesDoNotChange() throws {
+        let store = store()
+        let existing = store.snapshot()
+        var document = existing.document
+        document.profiles.append(
+            Profile(
+                id: "kong-team",
+                name: "Kong team",
+                kind: .team,
+                icon: "flag",
+                accent: "green",
+                views: [
+                    SavedViewDefinition(
+                        id: "triaged", name: "Triaged", kind: .search,
+                        display: ViewDisplay(pinned: true)
+                    )
+                ],
+                badgePolicy: BadgePolicy(includeViewIds: ["triaged"], countMode: .blockedOnly),
+                defaultBlockerRules: BlockerRules(staleHours: 72, allowReadyWithoutReview: true),
+                notificationMode: .normal,
+                inactiveBehavior: InactiveBehavior(polling: .continue, badge: .include, notifications: .allow),
+                teamContext: TeamContext(
+                    memberSource: .manual,
+                    members: [TeamMemberEntry(login: "octocat")],
+                    memberOverrides: ["octocat": MemberOverride(displayName: "Octo", slaHours: 8)],
+                    ciCommonCauseThreshold: 5
+                )
+            )
+        )
+        _ = try store.applyProfiles(document, expectedRevision: existing.revision)
+        let source = try XCTUnwrap(store.snapshot().document.profile(id: "kong-team"))
+
+        let exported = try store.exportPackage(profileID: "kong-team")
+        let result = try store.importProfile(exported)
+        var landed = try XCTUnwrap(result.snapshot.document.profile(id: result.importedID))
+
+        // Each rule the import is allowed to apply, asserted one by one: a silent change in a
+        // rule then fails here instead of being normalised away below.
+        XCTAssertEqual(landed.notificationMode, .focusMute)
+        XCTAssertEqual(landed.badgePolicy?.includeViewIds, [])
+        XCTAssertEqual(landed.badgePolicy?.countMode, source.badgePolicy?.countMode)
+        XCTAssertNotEqual(landed.id, source.id)
+        XCTAssertNotNil(landed.createdAt)
+        XCTAssertNotNil(landed.updatedAt)
+        // The source profile is still in the document, so its name is taken and the import adds
+        // the disambiguating suffix — prefix only, never a different name.
+        XCTAssertTrue(
+            landed.name.hasPrefix(source.name),
+            "an import may suffix the name to keep two profiles distinguishable: \(landed.name)"
+        )
+        XCTAssertNotEqual(landed.name, source.name)
+
+        landed.id = source.id
+        landed.name = source.name
+        landed.notificationMode = source.notificationMode
+        landed.badgePolicy = source.badgePolicy
+        landed.createdAt = source.createdAt
+        landed.updatedAt = source.updatedAt
+
+        XCTAssertEqual(
+            landed, source,
+            "every field the import rules do not change must survive the round trip"
+        )
+    }
+
     func testUnknownFieldsOfADeletedProfileDisappear() throws {
         try writeFileWithUnknownFields()
         let store = store()
