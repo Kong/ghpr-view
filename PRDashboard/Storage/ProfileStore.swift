@@ -303,7 +303,7 @@ final class ProfileStore {
     ///   profile that is already active may not — §5.4 says that switch writes nothing, and a CLI
     ///   no-op silently creating `profiles.json` is exactly the surprise that rule forbids.
     private func mutate(
-        expectedRevision: UInt64,
+        expectedRevision: UInt64?,
         materialiseWithoutChange: Bool,
         _ body: (ProfilesDocument, ProfilesSnapshot) throws -> ProfilesDocument
     ) throws -> ProfilesSnapshot {
@@ -318,7 +318,10 @@ final class ProfileStore {
         if case .failed = read { throw ProfilesStoreError.fileUnreadable }
         // Compare-and-swap happens before the candidate is even looked at: a stale caller must
         // not be able to influence the result, not even by having its document validated.
-        guard current.revision == expectedRevision else {
+        // `nil` means "whatever is current": only import uses it, and only because import never
+        // replaces anything — it appends a new profile. Everything that can overwrite data must
+        // present the revision it read.
+        if let expectedRevision, current.revision != expectedRevision {
             throw ProfilesStoreError.revisionConflict(expected: expectedRevision, actual: current.revision)
         }
 
@@ -457,6 +460,154 @@ final class ProfileStore {
         return document
     }
 
+    // MARK: - Export / import (§2.7)
+
+    /// A profile as it travels between people: everything except when it was created or touched.
+    /// Those two belong to whoever imports it, so shipping them would either be ignored (and
+    /// mislead) or be adopted (and lie about the new machine's history).
+    struct Package: Equatable, Codable, Sendable {
+        static let currentVersion = 2
+
+        var schemaVersion: Int
+        var exportedAt: Date
+        /// Display and audit only; it never decides a conflict.
+        var sourceProfileID: String
+        var profile: Payload
+
+        struct Payload: Equatable, Codable, Sendable {
+            var id: String
+            var name: String
+            var kind: ProfileKind
+            var icon: String?
+            var accent: String?
+            var views: [SavedViewDefinition]
+            var badgePolicy: BadgePolicy?
+            var defaultBlockerRules: BlockerRules
+            var notificationMode: NotificationMode
+            var inactiveBehavior: InactiveBehavior
+            var teamContext: TeamContext?
+
+            init(_ profile: Profile) {
+                id = profile.id
+                name = profile.name
+                kind = profile.kind
+                icon = profile.icon
+                accent = profile.accent
+                views = profile.views
+                badgePolicy = profile.badgePolicy
+                defaultBlockerRules = profile.defaultBlockerRules
+                notificationMode = profile.notificationMode
+                inactiveBehavior = profile.inactiveBehavior
+                teamContext = profile.teamContext
+            }
+
+            var asProfile: Profile {
+                Profile(
+                    id: id,
+                    name: name,
+                    kind: kind,
+                    icon: icon,
+                    accent: accent,
+                    views: views,
+                    badgePolicy: badgePolicy,
+                    defaultBlockerRules: defaultBlockerRules,
+                    notificationMode: notificationMode,
+                    inactiveBehavior: inactiveBehavior,
+                    teamContext: teamContext
+                )
+            }
+        }
+    }
+
+    func exportPackage(profileID: String) throws -> Data {
+        let snapshot = self.snapshot()
+        guard let profile = snapshot.document.profile(id: profileID) else {
+            throw ProfilesStoreError.unknownProfile(profileID)
+        }
+        let package = Package(
+            schemaVersion: Package.currentVersion,
+            exportedAt: clock(),
+            sourceProfileID: profile.id,
+            profile: Package.Payload(profile)
+        )
+        do {
+            return try ProfilesCodec.encode(package)
+        } catch {
+            throw ProfilesStoreError.encodingFailed
+        }
+    }
+
+    /// Import a package as a **new** profile, never over an existing one.
+    ///
+    /// This deliberately differs from view-level import, which may overwrite: a profile is a whole
+    /// personal context, so replacing one would delete the recipient's views, badge policy and team
+    /// roster in a single click. A collision therefore gets a new id rather than the old profile's
+    /// grave.
+    @discardableResult
+    func importProfile(_ data: Data) throws -> (snapshot: ProfilesSnapshot, importedID: String) {
+        let package: Package
+        do {
+            package = try ProfilesCodec.decode(package: data)
+        } catch {
+            throw ProfilesStoreError.importRejected([.unreadablePackage])
+        }
+
+        var imported = package.profile.asProfile
+        // Never into the personal defaults: a team package must not replace somebody's own setup.
+        guard imported.id != ProfilesDocument.defaultProfileID else {
+            throw ProfilesStoreError.importRejected([.cannotImportOverDefaultProfile])
+        }
+        // "Reminders off by default": no notification and no badge contribution until asked.
+        imported.notificationMode = .focusMute
+        if var policy = imported.badgePolicy {
+            policy.includeViewIds = []
+            imported.badgePolicy = policy
+        } else {
+            imported.badgePolicy = BadgePolicy(includeViewIds: [], countMode: .default)
+        }
+
+        let snapshot: ProfilesSnapshot
+        do {
+            snapshot = try mutate(expectedRevision: nil, materialiseWithoutChange: true) { current, _ in
+                let takenIDs = Set(current.profiles.map(\.id))
+                let takenNames = Set(current.profiles.map(\.name))
+                var candidate = imported
+                let id = Self.uniqueIdentifier(base: imported.id, taken: takenIDs)
+                if id != imported.id {
+                    candidate.id = id
+                    candidate.name = Self.uniqueName(base: imported.name, taken: takenNames)
+                }
+                var next = current
+                next.profiles.append(candidate)
+                // Activating someone else's setup unasked is a surprise; §2.7 keeps imports inactive.
+                return next
+            }
+        } catch ProfilesStoreError.invalidProfile(let violations) {
+            // Import either lands whole or not at all: a half-imported package is worse than none.
+            throw ProfilesStoreError.importRejected(violations)
+        }
+        let importedID = snapshot.document.profiles.last?.id ?? imported.id
+        return (snapshot, importedID)
+    }
+
+    private static func uniqueIdentifier(base: String, taken: Set<String>) -> String {
+        guard taken.contains(base) else { return base }
+        var index = 2
+        var candidate = "\(base)-imported"
+        while taken.contains(candidate) {
+            index += 1
+            candidate = "\(base)-imported-\(index)"
+        }
+        return candidate
+    }
+
+    private static func uniqueName(base: String, taken: Set<String>) -> String {
+        guard taken.contains(base) else { return base }
+        var index = 2
+        while taken.contains("\(base) (\(index))") { index += 1 }
+        return "\(base) (\(index))"
+    }
+
     // MARK: - File lock
 
     private func acquireFileLock(shared: Bool) throws {
@@ -505,6 +656,8 @@ enum ProfileViolation: Equatable, Sendable {
     case tooManyMembers(String, count: Int)
     case duplicateMember(String)
     case unknownActiveProfile(String)
+    case unreadablePackage
+    case cannotImportOverDefaultProfile
 }
 
 enum ProfilesStoreError: Error, Equatable {
@@ -551,5 +704,13 @@ enum ProfilesCodec {
 
     static func decode(_ data: Data) throws -> ProfilesDocument {
         try decoder().decode(ProfilesDocument.self, from: data)
+    }
+
+    static func encode(_ package: ProfileStore.Package) throws -> Data {
+        try encoder().encode(package)
+    }
+
+    static func decode(package data: Data) throws -> ProfileStore.Package {
+        try decoder().decode(ProfileStore.Package.self, from: data)
     }
 }

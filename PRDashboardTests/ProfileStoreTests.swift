@@ -299,6 +299,129 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertThrowsError(try store.applyProfiles(snapshot.document, expectedRevision: snapshot.revision))
     }
 
+    // MARK: - Export / import (§2.7)
+
+    private func seededStore() throws -> ProfileStore {
+        let store = store()
+        var document = store.snapshot().document
+        document.profiles = [
+            Profile(id: "personal-default", name: "Personal", kind: .personal),
+            Profile(
+                id: "kong-team",
+                name: "Kong team",
+                kind: .team,
+                teamContext: TeamContext(
+                    memberSource: .manual,
+                    members: [TeamMemberEntry(login: "octocat"), TeamMemberEntry(login: "hubot")]
+                )
+            ),
+        ]
+        _ = try store.applyProfiles(document, expectedRevision: 0)
+        return store
+    }
+
+    func testExportedPackageCarriesNoTimestamps() throws {
+        let store = try seededStore()
+        let data = try store.exportPackage(profileID: "kong-team")
+        let json = try XCTUnwrap(String(data: data, encoding: .utf8))
+
+        XCTAssertFalse(json.contains("createdAt"))
+        XCTAssertFalse(json.contains("updatedAt"))
+        XCTAssertTrue(json.contains("\"sourceProfileID\""))
+    }
+
+    func testImportCreatesANewProfileAndLeavesTheOriginalAlone() throws {
+        let store = try seededStore()
+        let package = try store.exportPackage(profileID: "kong-team")
+        let before = store.snapshot()
+
+        let result = try store.importProfile(package)
+
+        XCTAssertEqual(result.importedID, "kong-team-imported")
+        XCTAssertEqual(result.snapshot.document.profiles.count, before.document.profiles.count + 1)
+        XCTAssertEqual(result.snapshot.activeProfileID, "personal-default", "an import never activates itself")
+        let original = try XCTUnwrap(result.snapshot.document.profile(id: "kong-team"))
+        XCTAssertEqual(original, before.document.profile(id: "kong-team"), "the existing profile is untouched")
+    }
+
+    func testRepeatedImportsKeepFindingFreshIdentifiers() throws {
+        let store = try seededStore()
+        let package = try store.exportPackage(profileID: "kong-team")
+
+        let first = try store.importProfile(package)
+        let second = try store.importProfile(package)
+
+        XCTAssertEqual(first.importedID, "kong-team-imported")
+        XCTAssertEqual(second.importedID, "kong-team-imported-3")
+        XCTAssertEqual(Set(second.snapshot.document.profiles.map(\.name)).count, 4, "names stay distinct too")
+    }
+
+    func testImportedProfileIsMutedAndContributesNoBadge() throws {
+        let store = try seededStore()
+        var document = store.snapshot().document
+        document.profiles[1].badgePolicy = BadgePolicy(includeViewIds: ["something"], countMode: .blockedOnly)
+        _ = try store.applyProfiles(document, expectedRevision: store.revision())
+
+        let package = try store.exportPackage(profileID: "kong-team")
+        let result = try store.importProfile(package)
+        let imported = try XCTUnwrap(result.snapshot.document.profile(id: result.importedID))
+
+        XCTAssertEqual(imported.notificationMode, .focusMute)
+        XCTAssertEqual(imported.badgePolicy?.includeViewIds, [])
+        XCTAssertEqual(imported.badgePolicy?.countMode, .blockedOnly, "the mode survives; only the contribution is zeroed")
+    }
+
+    private func package(for profile: Profile) throws -> Data {
+        var payload = ProfileStore.Package.Payload(profile)
+        payload.id = profile.id
+        let package = ProfileStore.Package(
+            schemaVersion: ProfileStore.Package.currentVersion,
+            exportedAt: now,
+            sourceProfileID: profile.id,
+            profile: payload
+        )
+        return try ProfilesCodec.encode(package)
+    }
+
+    func testPackageForTheDefaultProfileIsRefused() throws {
+        let store = try seededStore()
+        let intruder = Profile(
+            id: ProfilesDocument.defaultProfileID,
+            name: "Team of one",
+            kind: .personal
+        )
+
+        XCTAssertThrowsError(try store.importProfile(try package(for: intruder))) { error in
+            guard case ProfilesStoreError.importRejected(let violations) = error else {
+                return XCTFail("expected importRejected, got \(error)")
+            }
+            XCTAssertTrue(violations.contains(.cannotImportOverDefaultProfile))
+        }
+    }
+
+    func testInvalidPackageIsRejectedWholeRatherThanPartlyImported() throws {
+        let store = try seededStore()
+        // A roster above the cap breaks §2.3, so §2.7 refuses the whole package.
+        let tooMany = Profile(
+            id: "too-many",
+            name: "Too many",
+            kind: .team,
+            teamContext: TeamContext(
+                memberSource: .manual,
+                members: (0..<26).map { TeamMemberEntry(login: "user\($0)") }
+            )
+        )
+        let before = store.snapshot()
+
+        XCTAssertThrowsError(try store.importProfile(try package(for: tooMany))) { error in
+            guard case ProfilesStoreError.importRejected(let violations) = error else {
+                return XCTFail("expected importRejected, got \(error)")
+            }
+            XCTAssertTrue(violations.contains { if case .tooManyMembers = $0 { return true } else { return false } })
+        }
+        XCTAssertEqual(store.snapshot().document.profiles.count, before.document.profiles.count, "nothing was added")
+    }
+
     // MARK: - Validation
 
     func testDocumentsThatCannotBeRenderedAreRejectedWhole() throws {
