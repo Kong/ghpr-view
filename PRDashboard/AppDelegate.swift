@@ -19,6 +19,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// switches it. The owner of the refresh gate sets this so a socket switch re-arms the gate;
     /// nil means nothing on this side consumes switches yet, and the write stands alone.
     var profileSwitchObserver: ((String) -> Void)?
+
+    /// One roster fetch at a time: a refresh round can arrive while the previous fetch is still in
+    /// flight, and two writes racing each other would only make one of them superseded.
+    private var teamRosterSyncInFlight = false
     /// The one owner of the Saved Views feature for the app's surfaces. It reads `views.json` and is
     /// handed a round of evaluation; it never fetches. Created lazily so the panel can open without
     /// touching disk until it is actually wired.
@@ -890,6 +894,57 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             )
         )
         statusBarController?.updateSavedViewsBadge(count: context.statusItemBadgeCount)
+        syncTeamRoster()
+    }
+
+    /// Keeps a team profile's remote roster current, beside a refresh round and never inside the
+    /// activation entry: activation decides which profile is active and which generation rounds
+    /// belong to, while a roster fetch is about who the team is. Mixing them would make the gate
+    /// depend on the network.
+    ///
+    /// The socket never does this — `team_load` reads the cache — so a CLI answer can be a day old,
+    /// which is the point: a read must not spend the person's GitHub quota.
+    private func syncTeamRoster() {
+        guard !teamRosterSyncInFlight else { return }
+        let profileID = profileStore.snapshot().activeProfileID
+        let now = Date()
+        guard case .fetch(let org, let slug) = TeamMemberSync.plan(
+            store: profileStore,
+            profileID: profileID,
+            now: now
+        ) else { return }
+
+        teamRosterSyncInFlight = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.teamRosterSyncInFlight = false }
+            do {
+                let logins = try await self.prManager?.apiClient.fetchTeamMemberLogins(
+                    org: org,
+                    slug: slug
+                ) ?? []
+                try TeamMemberSync.record(
+                    logins: logins,
+                    org: org,
+                    slug: slug,
+                    at: Date(),
+                    store: self.profileStore,
+                    profileID: profileID
+                )
+            } catch {
+                // A failed or empty fetch keeps the roster and its timestamp and records the
+                // failure, so the parse falls back to the hand-written roster instead of showing
+                // stale people as if they were current.
+                try? TeamMemberSync.recordFailure(
+                    reason: "team roster fetch failed: \(error.localizedDescription)",
+                    org: org,
+                    slug: slug,
+                    at: Date(),
+                    store: self.profileStore,
+                    profileID: profileID
+                )
+            }
+        }
     }
 
     private func hasCompleteSavedViewsOpenSet(snapshot: LocalSnapshot) -> Bool {

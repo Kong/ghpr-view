@@ -80,6 +80,7 @@
 		C10000D9 /* SavedViewsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000D8 /* SavedViewsStore.swift */; };
 		C10000EA /* ProfileStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000EA /* ProfileStore.swift */; };
 		C10000EB /* TeamOpsAggregator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000EB /* TeamOpsAggregator.swift */; };
+		C1000F0B /* TeamRosterResponse.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F0B /* TeamRosterResponse.swift */; };
 		C1000101 /* BadgeCounter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000101 /* BadgeCounter.swift */; };
 		C1000102 /* SavedViewDigestScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000102 /* SavedViewDigestScheduler.swift */; };
 		C1000105 /* SavedViewAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000105 /* SavedViewAPI.swift */; };
@@ -100,6 +101,7 @@
 		B1000F01 /* ProfileProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000F01 /* ProfileProtocolTests.swift */; };
 		B1000F03 /* ProfileCLITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000F03 /* ProfileCLITests.swift */; };
 		B1000F05 /* ProfilesServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000F05 /* ProfilesServiceTests.swift */; };
+		B1000F0B /* TeamRosterResponseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000F0B /* TeamRosterResponseTests.swift */; };
 		B1000F0A /* TeamMemberSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000F0A /* TeamMemberSyncTests.swift */; };
 		B1000F07 /* ProfileSocketEndToEndTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000F07 /* ProfileSocketEndToEndTests.swift */; };
 		B1000104 /* SavedViewAPITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000104 /* SavedViewAPITests.swift */; };
@@ -312,6 +314,7 @@
 		A20000D8 /* SavedViewsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsStore.swift; sourceTree = "<group>"; };
 		A20000EA /* ProfileStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileStore.swift; sourceTree = "<group>"; };
 		A20000EB /* TeamOpsAggregator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboard/Logic/TeamOpsAggregator.swift; sourceTree = SOURCE_ROOT; };
+		A2000F0B /* TeamRosterResponse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboard/Logic/TeamRosterResponse.swift; sourceTree = SOURCE_ROOT; };
 		A2000101 /* BadgeCounter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BadgeCounter.swift; sourceTree = "<group>"; };
 		A2000102 /* SavedViewDigestScheduler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewDigestScheduler.swift; sourceTree = "<group>"; };
 		A2000105 /* SavedViewAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewAPI.swift; sourceTree = "<group>"; };
@@ -332,6 +335,7 @@
 		B2000F01 /* ProfileProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileProtocolTests.swift; sourceTree = "<group>"; };
 		B2000F03 /* ProfileCLITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileCLITests.swift; sourceTree = "<group>"; };
 		B2000F05 /* ProfilesServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfilesServiceTests.swift; sourceTree = "<group>"; };
+		B2000F0B /* TeamRosterResponseTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamRosterResponseTests.swift; sourceTree = "<group>"; };
 		B2000F0A /* TeamMemberSyncTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamMemberSyncTests.swift; sourceTree = "<group>"; };
 		B2000F07 /* ProfileSocketEndToEndTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileSocketEndToEndTests.swift; sourceTree = "<group>"; };
 		B2000104 /* SavedViewAPITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewAPITests.swift; sourceTree = "<group>"; };
@@ -732,6 +736,7 @@
 				B2000F01 /* ProfileProtocolTests.swift */,
 				B2000F03 /* ProfileCLITests.swift */,
 				B2000F05 /* ProfilesServiceTests.swift */,
+				B2000F0B /* TeamRosterResponseTests.swift */,
 				B2000F0A /* TeamMemberSyncTests.swift */,
 				B2000F07 /* ProfileSocketEndToEndTests.swift */,
 				B2000106 /* SavedViewMCPTests.swift */,
@@ -1068,6 +1073,7 @@
 				C10000D9 /* SavedViewsStore.swift in Sources */,
 				C10000EA /* ProfileStore.swift in Sources */,
 				C10000EB /* TeamOpsAggregator.swift in Sources */,
+				C1000F0B /* TeamRosterResponse.swift in Sources */,
 				C1000101 /* BadgeCounter.swift in Sources */,
 				C1000102 /* SavedViewDigestScheduler.swift in Sources */,
 				C1000103 /* SavedViewSummary.swift in Sources */,
@@ -1181,6 +1187,7 @@
 				B1000F01 /* ProfileProtocolTests.swift in Sources */,
 				B1000F03 /* ProfileCLITests.swift in Sources */,
 				B1000F05 /* ProfilesServiceTests.swift in Sources */,
+				B1000F0B /* TeamRosterResponseTests.swift in Sources */,
 				B1000F0A /* TeamMemberSyncTests.swift in Sources */,
 				B1000F07 /* ProfileSocketEndToEndTests.swift in Sources */,
 				B1000106 /* SavedViewMCPTests.swift in Sources */,
