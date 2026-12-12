@@ -98,6 +98,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 )
                 : nil
         )
+        // §3.3: a round is judged by the activation it was **started** under. The manager takes the
+        // ticket once, before its work goes async, and hands it back with the published round; all
+        // this layer does is say what the activation is right now. Nothing else stamps a round.
+        prManager?.savedViewsRoundTicketProvider = { [weak self] in
+            self?.savedViewsContext.currentRefreshTicket()
+        }
         // Every monitor pass becomes Saved Views' evidence, mapped once. Recording it here rather
         // than at request time is what keeps two views in one response describing the same read.
         prManager?.activityMonitor.onObservationPass = { [weak self] outcome, prs in
@@ -833,7 +839,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 pullRequests: prList.allPRs.filter { $0.state == .open },
                 openSetComplete: openSetComplete,
                 evaluations: evaluation.views
-            )
+            ),
+            // The activation this round was started under, not the one active now. `nil` when the
+            // round was not tracked (a views-file change, a fixture), which the context takes as
+            // "belongs to the current activation" -- the pre-§3.3 behaviour.
+            ticket: prManager?.lastPublishedRoundTicket
         )
         statusBarController?.updateSavedViewsBadge(count: context.statusItemBadgeCount)
     }
