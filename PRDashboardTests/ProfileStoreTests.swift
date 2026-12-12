@@ -1,0 +1,306 @@
+import XCTest
+@testable import PRDashboard
+
+/// `profiles.json` is the only place a person's whole setup lives, so every test here is about
+/// losing or corrupting it: a migration that invents a time, a save that rewrites the file with
+/// nothing new, a stale writer that overwrites a newer edit, a newer build's file that this one
+/// must not touch.
+final class ProfileStoreTests: XCTestCase {
+
+    private var directory: URL!
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("profiles-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: directory)
+        directory = nil
+        try super.tearDownWithError()
+    }
+
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func store() -> ProfileStore {
+        ProfileStore(directory: directory, clock: { self.now })
+    }
+
+    private var profilesURL: URL { directory.appendingPathComponent(ProfilesDocument.fileName) }
+    private var viewsURL: URL { directory.appendingPathComponent(SavedViewsStore.fileName) }
+
+    private func fileBytes() -> Data? {
+        try? Data(contentsOf: profilesURL)
+    }
+
+    private func writeViewsFile(_ document: SavedViewsDocument) throws {
+        try SavedViewsCodec.encode(document).write(to: viewsURL)
+    }
+
+    private func writeProfilesFile(_ document: ProfilesDocument) throws {
+        try ProfilesCodec.encode(document).write(to: profilesURL)
+    }
+
+    // MARK: - First launch and migration (§2.6, #31, #32)
+
+    func testFirstLaunchDerivesOnePersonalProfileAndWritesNothing() {
+        let snapshot = store().snapshot()
+
+        XCTAssertEqual(snapshot.revision, 0, "no file yet: nothing to hash")
+        XCTAssertEqual(snapshot.document.profiles.map(\.id), [ProfilesDocument.defaultProfileID])
+        XCTAssertEqual(snapshot.document.activeProfileID, ProfilesDocument.defaultProfileID)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: profilesURL.path), "browsing must not create files")
+    }
+
+    func testMigrationTakesTheViewsFileModificationDateAsBothTimestamps() throws {
+        try writeViewsFile(SavedViewsDocument(views: []))
+        let stamp = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: viewsURL.path)
+
+        let profile = try XCTUnwrap(store().snapshot().document.profiles.first)
+
+        XCTAssertEqual(profile.createdAt, stamp)
+        XCTAssertEqual(profile.updatedAt, stamp)
+        XCTAssertNotEqual(profile.updatedAt, now, "a migration records when the config was set, not when it ran")
+    }
+
+    func testMigratingTwiceProducesIdenticalBytes() throws {
+        try writeViewsFile(SavedViewsDocument(views: []))
+        let stamp = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: viewsURL.path)
+
+        let store = store()
+        let first = store.snapshot()
+        _ = try store.applyProfiles(first.document, expectedRevision: first.revision)
+        let firstBytes = try XCTUnwrap(fileBytes())
+
+        let second = store.snapshot()
+        _ = try store.applyProfiles(second.document, expectedRevision: second.revision)
+
+        XCTAssertEqual(try XCTUnwrap(fileBytes()), firstBytes, "including the timestamps")
+    }
+
+    // MARK: - No-op saves (#30, §2.3)
+
+    func testUnchangedSaveDoesNotTouchBytesRevisionOrTimestamp() throws {
+        let store = store()
+        let initial = store.snapshot()
+        let written = try store.applyProfiles(initial.document, expectedRevision: initial.revision)
+        let bytes = try XCTUnwrap(fileBytes())
+
+        let set = try store.applyProfiles(written.document, expectedRevision: written.revision)
+
+        XCTAssertEqual(set.revision, written.revision)
+        XCTAssertEqual(set.document.profiles.first?.updatedAt, written.document.profiles.first?.updatedAt)
+        XCTAssertEqual(try XCTUnwrap(fileBytes()), bytes)
+    }
+
+    func testSaveThatOnlyChangesTimestampsIsAlsoANoOp() throws {
+        let store = store()
+        let initial = store.snapshot()
+        let written = try store.applyProfiles(initial.document, expectedRevision: initial.revision)
+
+        // A draft that stamps `now` on the candidate must not make the comparison fail.
+        var candidate = written.document
+        candidate.profiles[0].updatedAt = now.addingTimeInterval(9_999)
+        candidate.profiles[0].createdAt = now.addingTimeInterval(9_999)
+
+        let result = try store.applyProfiles(candidate, expectedRevision: written.revision)
+
+        XCTAssertEqual(result.revision, written.revision, "nothing changed, so nothing was written")
+    }
+
+    func testRealChangeRefreshesUpdatedAtAndKeepsCreatedAt() throws {
+        let store = store()
+        let initial = store.snapshot()
+        let written = try store.applyProfiles(initial.document, expectedRevision: initial.revision)
+
+        var candidate = written.document
+        candidate.profiles[0].name = "Renamed"
+        let later = ProfileStore(directory: directory, clock: { self.now.addingTimeInterval(3600) })
+        let result = try later.applyProfiles(candidate, expectedRevision: written.revision)
+
+        XCTAssertEqual(result.document.profiles[0].name, "Renamed")
+        XCTAssertEqual(result.document.profiles[0].createdAt, written.document.profiles[0].createdAt)
+        XCTAssertEqual(result.document.profiles[0].updatedAt, now.addingTimeInterval(3600))
+    }
+
+    // MARK: - Compare and swap (#22, #23)
+
+    func testStaleRevisionIsRefused() throws {
+        let store = store()
+        let initial = store.snapshot()
+        let written = try store.applyProfiles(initial.document, expectedRevision: initial.revision)
+
+        XCTAssertThrowsError(try store.applyProfiles(written.document, expectedRevision: 999_999)) { error in
+            guard case ProfilesStoreError.revisionConflict(let expected, let actual) = error else {
+                return XCTFail("expected a revision conflict, got \(error)")
+            }
+            XCTAssertEqual(expected, 999_999)
+            XCTAssertEqual(actual, written.revision)
+        }
+    }
+
+    func testAnExternalByteChangeInvalidatesTheOldRevision() throws {
+        let store = store()
+        let initial = store.snapshot()
+        let written = try store.applyProfiles(initial.document, expectedRevision: initial.revision)
+
+        var tampered = try XCTUnwrap(fileBytes())
+        tampered.append(0x20)
+        try tampered.write(to: profilesURL)
+
+        XCTAssertThrowsError(try store.applyProfiles(written.document, expectedRevision: written.revision))
+    }
+
+    func testRevisionIsNeverStoredInTheFile() throws {
+        let store = store()
+        let snapshot = store.snapshot()
+        _ = try store.applyProfiles(snapshot.document, expectedRevision: snapshot.revision)
+
+        let json = try XCTUnwrap(String(data: try XCTUnwrap(fileBytes()), encoding: .utf8))
+        XCTAssertFalse(json.contains("\"revision\""), "the revision is derived from the bytes, not persisted")
+    }
+
+    // MARK: - use() (#28, #29, #34)
+
+    func testUseToTheAlreadyActiveProfileWritesNothing() throws {
+        let store = store()
+        let initial = store.snapshot()
+        let written = try store.applyProfiles(initial.document, expectedRevision: initial.revision)
+        let bytes = try XCTUnwrap(fileBytes())
+
+        let result = try store.use(profileID: ProfilesDocument.defaultProfileID, expectedRevision: written.revision)
+
+        XCTAssertEqual(result.revision, written.revision)
+        XCTAssertEqual(try XCTUnwrap(fileBytes()), bytes)
+    }
+
+    func testUseToTheAlreadyActiveProfileWithAStaleRevisionIsStillRefused() throws {
+        let store = store()
+        let initial = store.snapshot()
+        let written = try store.applyProfiles(initial.document, expectedRevision: initial.revision)
+
+        // "The value is already right" is a result of passing the check, never a shortcut past it.
+        XCTAssertThrowsError(
+            try store.use(profileID: ProfilesDocument.defaultProfileID, expectedRevision: written.revision &+ 1)
+        ) { error in
+            guard case ProfilesStoreError.revisionConflict = error else {
+                return XCTFail("expected a revision conflict, got \(error)")
+            }
+        }
+    }
+
+    func testUseSwitchesTheActiveProfileAndTheNextSnapshotSeesIt() throws {
+        let store = store()
+        var document = store.snapshot().document
+        document.profiles = [
+            Profile(id: "personal-default", name: "Personal", kind: .personal),
+            Profile(id: "team-a", name: "Team A", kind: .personal),
+        ]
+        let written = try store.applyProfiles(document, expectedRevision: 0)
+
+        let switched = try store.use(profileID: "team-a", expectedRevision: written.revision)
+
+        XCTAssertEqual(switched.activeProfileID, "team-a")
+        // No caching anywhere: the value is re-read from disk, so a switch made by another
+        // process shows up on the very next snapshot.
+        XCTAssertEqual(store.snapshot().activeProfileID, "team-a")
+        XCTAssertEqual(ProfileStore(directory: directory, clock: { self.now }).snapshot().activeProfileID, "team-a")
+    }
+
+    func testUseOfAnUnknownProfileIsRejected() throws {
+        let store = store()
+        let snapshot = store.snapshot()
+        let written = try store.applyProfiles(snapshot.document, expectedRevision: snapshot.revision)
+
+        XCTAssertThrowsError(try store.use(profileID: "nope", expectedRevision: written.revision)) { error in
+            XCTAssertEqual(error as? ProfilesStoreError, .unknownProfile("nope"))
+        }
+    }
+
+    // MARK: - Refusing to write (§2.6, §0)
+
+    func testNewerSchemaVersionIsReadOnly() throws {
+        var document = ProfilesDocument(profiles: [Profile(id: "p", name: "P", kind: .personal)])
+        document.schemaVersion = ProfilesDocument.currentVersion + 1
+        try writeProfilesFile(document)
+
+        let snapshot = store().snapshot()
+
+        XCTAssertTrue(snapshot.isReadOnly)
+        XCTAssertEqual(snapshot.problem, .unsupportedVersion(found: ProfilesDocument.currentVersion + 1))
+        XCTAssertThrowsError(try store().applyProfiles(document, expectedRevision: snapshot.revision)) { error in
+            XCTAssertEqual(error as? ProfilesStoreError, .readOnly)
+        }
+    }
+
+    func testUnreadableFileIsReportedAndEveryWriteRefuses() throws {
+        try Data("not json".utf8).write(to: profilesURL)
+        let store = store()
+        let snapshot = store.snapshot()
+
+        XCTAssertTrue(snapshot.isReadOnly)
+        XCTAssertNotNil(snapshot.problem)
+        XCTAssertThrowsError(try store.applyProfiles(snapshot.document, expectedRevision: snapshot.revision))
+    }
+
+    // MARK: - Validation
+
+    func testDocumentsThatCannotBeRenderedAreRejectedWhole() throws {
+        let store = store()
+        let base = store.snapshot()
+        _ = try store.applyProfiles(base.document, expectedRevision: base.revision)
+        let current = store.snapshot()
+
+        let pinned = (0..<4).map { index in
+            SavedViewDefinition(
+                id: "v\(index)",
+                name: "V\(index)",
+                kind: .search,
+                display: ViewDisplay(pinned: true)
+            )
+        }
+        var overPinned = current.document
+        overPinned.profiles[0].views = pinned
+        XCTAssertThrowsError(try store.applyProfiles(overPinned, expectedRevision: current.revision))
+
+        var duplicate = current.document
+        duplicate.profiles = [
+            Profile(id: "same", name: "A", kind: .personal),
+            Profile(id: "same", name: "B", kind: .personal),
+        ]
+        XCTAssertThrowsError(try store.applyProfiles(duplicate, expectedRevision: current.revision))
+
+        var personalWithTeam = current.document
+        personalWithTeam.profiles[0].teamContext = TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "x")])
+        XCTAssertThrowsError(try store.applyProfiles(personalWithTeam, expectedRevision: current.revision))
+    }
+
+    func testTeamProfileMayLeaveTheHandWrittenRosterEmptyButManualMayNot() throws {
+        let store = store()
+        var document = ProfilesDocument(
+            activeProfileID: "team",
+            profiles: [
+                Profile(
+                    id: "team",
+                    name: "Team",
+                    kind: .team,
+                    teamContext: TeamContext(memberSource: .githubTeam, githubTeam: GitHubTeamCache(org: "Kong", slug: "core"))
+                )
+            ]
+        )
+        XCTAssertNoThrow(try store.applyProfiles(document, expectedRevision: 0))
+
+        var manual = store.snapshot().document
+        manual.profiles[0].teamContext = TeamContext(memberSource: .manual)
+        XCTAssertThrowsError(try store.applyProfiles(manual, expectedRevision: store.revision())) { error in
+            guard case ProfilesStoreError.invalidProfile(let violations) = error else {
+                return XCTFail("expected violations, got \(error)")
+            }
+            XCTAssertTrue(violations.contains(.manualRosterIsEmpty("team")))
+        }
+    }
+}
