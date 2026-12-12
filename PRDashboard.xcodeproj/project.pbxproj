@@ -90,6 +90,7 @@
 		B1000109 /* SavedViewsCallFixturesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000109 /* SavedViewsCallFixturesTests.swift */; };
 		B100010B /* SavedViewsEndToEndTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B200010B /* SavedViewsEndToEndTests.swift */; };
 		B1000105 /* SavedViewCLITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000105 /* SavedViewCLITests.swift */; };
+		B1000F01 /* ProfileProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000F01 /* ProfileProtocolTests.swift */; };
 		B1000104 /* SavedViewAPITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000104 /* SavedViewAPITests.swift */; };
 		C1000103 /* SavedViewSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000103 /* SavedViewSummary.swift */; };
 		C1000104 /* SavedViewSummaryRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000104 /* SavedViewSummaryRenderer.swift */; };
@@ -304,6 +305,7 @@
 		B2000109 /* SavedViewsCallFixturesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsCallFixturesTests.swift; sourceTree = "<group>"; };
 		B200010B /* SavedViewsEndToEndTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsEndToEndTests.swift; sourceTree = "<group>"; };
 		B2000105 /* SavedViewCLITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewCLITests.swift; sourceTree = "<group>"; };
+		B2000F01 /* ProfileProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileProtocolTests.swift; sourceTree = "<group>"; };
 		B2000104 /* SavedViewAPITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewAPITests.swift; sourceTree = "<group>"; };
 		A2000103 /* SavedViewSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewSummary.swift; sourceTree = "<group>"; };
 		A2000104 /* SavedViewSummaryRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewSummaryRenderer.swift; sourceTree = "<group>"; };
@@ -694,6 +696,7 @@
 				B2000103 /* SavedViewSummaryRendererTests.swift */,
 				B2000104 /* SavedViewAPITests.swift */,
 				B2000105 /* SavedViewCLITests.swift */,
+				B2000F01 /* ProfileProtocolTests.swift */,
 				B2000106 /* SavedViewMCPTests.swift */,
 				B2000108 /* SavedViewsIntegrationTests.swift */,
 				B2000109 /* SavedViewsCallFixturesTests.swift */,
@@ -1125,6 +1128,7 @@
 				B1000103 /* SavedViewSummaryRendererTests.swift in Sources */,
 				B1000104 /* SavedViewAPITests.swift in Sources */,
 				B1000105 /* SavedViewCLITests.swift in Sources */,
+				B1000F01 /* ProfileProtocolTests.swift in Sources */,
 				B1000106 /* SavedViewMCPTests.swift in Sources */,
 				B1000108 /* SavedViewsIntegrationTests.swift in Sources */,
 				B1000109 /* SavedViewsCallFixturesTests.swift in Sources */,
