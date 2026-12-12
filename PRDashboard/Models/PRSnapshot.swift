@@ -175,6 +175,14 @@ struct PRSnapshot: Equatable, Codable, Sendable {
     /// `false` => the Ready-for-review timeline query failed or was never sent.
     var timelineInspected: Bool = false
 
+    /// When the PR was merged, or `nil`.
+    ///
+    /// Only meaningful for `state == .merged`: an open or closed PR has no merge time, and it must
+    /// stay `nil` rather than borrow `closedAt`. The standup bucket "merged in the last 24h" skips
+    /// a PR whose `mergedAt` is unknown — guessing a time there would put a PR in a bucket nobody
+    /// can verify.
+    var mergedAt: Date?
+
     /// When the wait for a review starts, or `nil` when there is no honest starting point.
     ///
     /// One rule, in one place. Two call sites need it — the hard "nobody picked this up" claim and
