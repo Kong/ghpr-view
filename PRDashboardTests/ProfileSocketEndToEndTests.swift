@@ -106,7 +106,9 @@ final class ProfileSocketEndToEndTests: XCTestCase {
             },
             profilesProvider: { request, command in
                 ProfilesService.respond(
-                    to: request, command: command, store: store, now: self.now
+                    to: request, command: command, store: store,
+                    prs: { [] },
+                    now: self.now
                 )
             }
         )

@@ -32,6 +32,7 @@ final class ProfilesServiceTests: XCTestCase {
             to: request,
             command: LocalAPICommand(rawValue: request.command) ?? .ping,
             store: store,
+            prs: { [] },
             now: now
         )
     }
@@ -296,6 +297,7 @@ final class ProfilesServiceTests: XCTestCase {
                 to: LocalAPIRequest(command: command),
                 command: command,
                 store: store,
+                prs: { [] },
                 now: now
             )
             XCTAssertFalse(response.ok)
@@ -309,6 +311,7 @@ final class ProfilesServiceTests: XCTestCase {
             to: LocalAPIRequest(command: .snapshot),
             command: .snapshot,
             store: store(),
+            prs: { [] },
             now: now
         )
         XCTAssertFalse(response.ok)

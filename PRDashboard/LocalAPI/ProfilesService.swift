@@ -15,7 +15,7 @@ enum ProfilesService {
         to request: LocalAPIRequest,
         command: LocalAPICommand,
         store: ProfileStore,
-        prs: () -> [PRSnapshot] = { [] },
+        prs: () -> [PRSnapshot],
         calendar: Calendar = .current,
         now: Date = Date()
     ) -> LocalAPIResponse {
