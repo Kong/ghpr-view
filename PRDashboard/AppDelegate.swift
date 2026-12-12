@@ -145,8 +145,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Digest channels are installed below and rebuilt whenever configuration
         // (proxy, Slack binding) changes.
         configureActivityChannels()
-        notificationManager?.openActivity = { [weak self] batchID in
-            self?.openActivityWindow(digestBatchID: batchID)
+        notificationManager?.openActivity = { [weak self] _ in
+            self?.openWorkspaceForActivity()
         }
 
         // 4.1 Load cached PR data for immediate display
@@ -176,7 +176,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         viewModel.openActivity = { [weak self] in
-            self?.openActivityWindow()
+            self?.openWorkspaceForActivity()
         }
 
         #if DEBUG
@@ -595,6 +595,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             reusing: &savedViewsWorkspaceWindow,
             delegate: self
         )
+    }
+
+    private func openWorkspaceForActivity() {
+        // Menubar "Activity" and the digest notification now open the Workspace instead of a
+        // standalone activity timeline window. Picks the first offered view; the exact
+        // last-selected / profile `All` resolution lands with the Profile types (#45).
+        guard let viewID = savedViewsContext.workspace.switcherItems().first?.viewID else { return }
+        openSavedViewsWorkspace(viewID: viewID)
     }
 
     private func openActivityWindow(digestBatchID: String? = nil) {
