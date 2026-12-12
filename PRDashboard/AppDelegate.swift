@@ -436,6 +436,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                         self?.profileSwitchObserver?(profileID)
                     }
                 )
+            },
+            // One lock-guarded read answers "does this id exist": the check and the payload both
+            // describe the same snapshot, so a profile deleted in between cannot slip a refusal
+            // past a stale answer.
+            profileExists: { [weak self] profileID in
+                guard let self else { return false }
+                return self.profileStore.snapshot().document.profile(id: profileID) != nil
             }
         )
         localSocketServer?.start()

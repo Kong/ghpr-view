@@ -391,7 +391,11 @@ enum LocalAPIHandler {
         snapshotProvider: () -> LocalSnapshot,
         reviewImporter: ((String, Int, LocalReviewImportPayload) throws -> LocalReviewImportResult)? = nil,
         savedViewsProvider: SavedViewsProvider? = nil,
-        profilesProvider: ProfilesProvider? = nil
+        profilesProvider: ProfilesProvider? = nil,
+        // §5.2: a read that names a profile must answer about *that* profile, so an id this file
+        // does not have is refused rather than silently answered from the active one. The app
+        // passes one lock-guarded lookup; a build without profiles keeps the global answer.
+        profileExists: ((String) -> Bool)? = nil
     ) -> LocalAPIResponse {
         guard let command = LocalAPICommand(rawValue: request.command) else {
             return .failure(
@@ -404,6 +408,9 @@ enum LocalAPIHandler {
         case .ping:
             return .success()
         case .snapshot:
+            if let refusal = profileScopeRefusal(for: request, profileExists: profileExists) {
+                return refusal
+            }
             return .success(snapshot: snapshotProvider())
         case .pr:
             guard let repository = request.repository?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -413,6 +420,9 @@ enum LocalAPIHandler {
                     code: .invalidRequest,
                     message: "pr command requires 'repository' and 'number'."
                 )
+            }
+            if let refusal = profileScopeRefusal(for: request, profileExists: profileExists) {
+                return refusal
             }
             let snapshot = snapshotProvider()
             guard let match = findPullRequest(in: snapshot, repository: repository, number: number) else {
@@ -472,6 +482,25 @@ enum LocalAPIHandler {
                 )
             }
         }
+    }
+
+    /// The profile check a §5.2 read owes before it answers: no id means the active profile, an
+    /// empty id is a malformed request, and an id the file does not hold is not found. The lookup
+    /// is one call so the check and the answer describe the same read.
+    private static func profileScopeRefusal(
+        for request: LocalAPIRequest,
+        profileExists: ((String) -> Bool)?
+    ) -> LocalAPIResponse? {
+        guard let raw = request.profileID else { return nil }
+        let profileID = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !profileID.isEmpty else {
+            return .failure(code: .invalidRequest, message: "profileID must not be empty.")
+        }
+        guard let profileExists else { return nil }
+        guard profileExists(profileID) else {
+            return .failure(code: .profileNotFound, message: "No profile with id '\(profileID)'.")
+        }
+        return nil
     }
 
     static func findPullRequest(

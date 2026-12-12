@@ -79,7 +79,7 @@ final class ProfileSocketEndToEndTests: XCTestCase {
         let store = store!
         return LocalSocketServer(
             socketPath: socketURL.path,
-            snapshotProvider: { preconditionFailure("this test never asks for a snapshot") },
+            snapshotProvider: { LocalSnapshotFactory.makeSnapshot(input: Self.emptyInput, now: self.now) },
             reviewImporter: { _, _, _ in throw CocoaError(.featureUnsupported) },
             savedViewsProvider: { request, command in
                 switch ProfilesService.scopedViews(request, store: store) {
@@ -110,9 +110,26 @@ final class ProfileSocketEndToEndTests: XCTestCase {
                     prs: { [] },
                     now: self.now
                 )
+            },
+            profileExists: { profileID in
+                store.snapshot().document.profile(id: profileID) != nil
             }
         )
     }
+
+    /// The snapshot side's input with no PRs: enough for the payload-shape assertions below.
+    private static let emptyInput = LocalSnapshotInput(
+        appVersion: "1.0",
+        buildVersion: "1",
+        bundleIdentifier: "com.example.prdashboard",
+        authState: .empty,
+        prList: .empty,
+        rateLimitInfo: .empty,
+        pinnedPRIdentifiers: [],
+        minimumApprovalsForReadyToMerge: 1,
+        refreshStatus: "idle",
+        refreshError: nil
+    )
 
     private func client() -> LocalSocketClient {
         LocalSocketClient(socketPath: socketURL.path)
@@ -182,6 +199,35 @@ final class ProfileSocketEndToEndTests: XCTestCase {
         let response = try send(LocalAPIRequest(command: .viewsList, profileID: "nope"))
         XCTAssertFalse(response.ok)
         XCTAssertEqual(response.error?.code, LocalAPIErrorCode.profileNotFound.rawValue)
+    }
+
+    /// The same rule for the two reads §5.2 names but the Saved Views path does not cover, over the
+    /// real socket: an unknown id is refused, and a known id answers without moving the active
+    /// profile or the file's revision.
+    func testSnapshotAndPRCheckTheNamedProfileWithoutSwitchingOrWriting() throws {
+        let before = try revision()
+
+        for request in [
+            LocalAPIRequest(command: .snapshot, profileID: "nope"),
+            LocalAPIRequest(command: .pr, repository: "owner/repo", number: 1, profileID: "nope")
+        ] {
+            let refused = try send(request)
+            XCTAssertFalse(refused.ok, "\(request.command)")
+            XCTAssertEqual(refused.error?.code, LocalAPIErrorCode.profileNotFound.rawValue,
+                           "\(request.command)")
+        }
+
+        let snapshot = try send(LocalAPIRequest(command: .snapshot, profileID: "team-kong"))
+        XCTAssertTrue(snapshot.ok, snapshot.error?.message ?? "")
+        let pr = try send(LocalAPIRequest(command: .pr, repository: "owner/repo", number: 1,
+                                          profileID: "team-kong"))
+        // No such PR in the empty pass: notFound is the answer, and it came from the payload, not
+        // from the profile check.
+        XCTAssertEqual(pr.error?.code, LocalAPIErrorCode.notFound.rawValue)
+
+        // Reading under a name is a read: nothing moved, nothing was written.
+        XCTAssertEqual(try revision(), before)
+        XCTAssertEqual(try activeProfile(), "personal-default")
     }
 
     /// The CLI's own loop against the real server: a stale pin is refused once, retried once with
