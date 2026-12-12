@@ -1,0 +1,214 @@
+import XCTest
+@testable import PRDashboard
+
+/// §5.4's visibility rule, over a real socket: a switch is visible to the very next read.
+///
+/// The transport is one request per connection by design — `LocalSocketClient.send` shuts the
+/// write side down and reads one answer — so "the same connection" cannot be tested literally.
+/// What is tested is the property that matters and that a cache would break: **the next request,
+/// with no refresh and no `profile_id`, describes the profile that was just switched to**.
+final class ProfileSocketEndToEndTests: XCTestCase {
+
+    private var directory: URL!
+    private var socketDirectory: URL!
+    private var socketURL: URL!
+    private var store: ProfileStore!
+    private var server: LocalSocketServer!
+
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("profiles-socket-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // A unix socket path is capped at ~104 bytes and `NSTemporaryDirectory()` alone is longer
+        // than that here, so the socket gets its own short directory under /tmp.
+        socketDirectory = URL(fileURLWithPath: "/tmp")
+            .appendingPathComponent("ghprsock-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: socketDirectory, withIntermediateDirectories: true)
+        socketURL = socketDirectory.appendingPathComponent("cli.sock")
+
+        store = ProfileStore(directory: directory, clock: { self.now })
+        try seed()
+        server = makeServer()
+        server.start()
+        XCTAssertTrue(server.isListeningForTesting(), "the server must be listening before a client asks")
+    }
+
+    override func tearDownWithError() throws {
+        server?.stop()
+        server = nil
+        try? FileManager.default.removeItem(at: directory)
+        try? FileManager.default.removeItem(at: socketDirectory)
+        directory = nil
+        socketDirectory = nil
+        try super.tearDownWithError()
+    }
+
+    private func seed() throws {
+        var document = ProfilesDocument(
+            activeProfileID: "personal-default",
+            profiles: [
+                Profile(
+                    id: "personal-default",
+                    name: "Personal",
+                    kind: .personal,
+                    views: [SavedViewDefinition(id: "personal-view", name: "Personal", kind: .search)]
+                ),
+                Profile(
+                    id: "team-kong",
+                    name: "Kong",
+                    kind: .team,
+                    views: [SavedViewDefinition(id: "team-view", name: "Team", kind: .search)],
+                    teamContext: TeamContext(
+                        memberSource: .manual,
+                        members: [TeamMemberEntry(login: "alice")]
+                    )
+                )
+            ]
+        )
+        document.activeProfileID = "personal-default"
+        let base = store.snapshot()
+        _ = try store.applyProfiles(document, expectedRevision: base.revision)
+    }
+
+    /// The two providers the app installs, wired the same way: the profile that answers a read is
+    /// resolved first, then the Saved Views service answers from that profile's own view list.
+    private func makeServer() -> LocalSocketServer {
+        let store = store!
+        return LocalSocketServer(
+            socketPath: socketURL.path,
+            snapshotProvider: { preconditionFailure("this test never asks for a snapshot") },
+            reviewImporter: { _, _, _ in throw CocoaError(.featureUnsupported) },
+            savedViewsProvider: { request, command in
+                switch ProfilesService.scopedViews(request, store: store) {
+                case .refused(let refusal):
+                    return refusal
+                case .views(let views):
+                    let service = SavedViewsService(
+                        evaluate: {
+                            SavedViewsBridge.evaluation(
+                                views: views,
+                                snapshot: nil,
+                                incompleteSources: Set(SourceKind.allCases)
+                            )
+                        },
+                        search: { _ in
+                            .failure(.dataUnavailable(details: LocalAPIErrorDetails(
+                                viewID: nil, repository: nil, milestone: nil, cachedAt: nil, stale: nil
+                            )))
+                        },
+                        detail: { _ in nil }
+                    )
+                    return service.respond(to: request, command: command)
+                }
+            },
+            profilesProvider: { request, command in
+                ProfilesService.respond(
+                    to: request, command: command, store: store, now: self.now
+                )
+            }
+        )
+    }
+
+    private func client() -> LocalSocketClient {
+        LocalSocketClient(socketPath: socketURL.path)
+    }
+
+    /// `LocalSocketServer` answers on the main actor through a semaphore, so a request made *from*
+    /// the main thread would wait for a turn that the wait itself prevents. The client therefore
+    /// runs on another queue while this thread keeps the run loop turning — the same shape the app
+    /// uses, where the main run loop is already alive.
+    private func send(_ request: LocalAPIRequest) throws -> LocalAPIResponse {
+        var outcome: Result<LocalAPIResponse, Error>?
+        DispatchQueue.global().async {
+            outcome = Result { try self.client().send(request) }
+        }
+        let deadline = Date().addingTimeInterval(10)
+        while outcome == nil && Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        }
+        guard let outcome else {
+            throw LocalSocketClientError.unavailable("the server did not answer within 10s")
+        }
+        return try outcome.get()
+    }
+
+    private func viewIDs(_ response: LocalAPIResponse) throws -> [String] {
+        let views = try XCTUnwrap(response.views, response.error?.message ?? "no views payload")
+        return views.views.map(\.id)
+    }
+
+    private func revision() throws -> UInt64 {
+        try XCTUnwrap(send(LocalAPIRequest(command: .profilesList)).profiles?.revision)
+    }
+
+    func testASwitchIsVisibleToTheNextReadWithoutNamingAProfile() throws {
+        // Before: the active profile answers an unnamed read.
+        XCTAssertEqual(try viewIDs(send(LocalAPIRequest(command: .viewsList))), ["personal-view"])
+
+        // Switch A -> B with the revision the file actually holds, as the CLI does.
+        let switched = try send(
+            LocalAPIRequest(command: .profileUse, profileID: "team-kong", expectedRevision: try revision())
+        )
+        XCTAssertTrue(switched.ok, switched.error?.message ?? "")
+        XCTAssertEqual(try XCTUnwrap(switched.profiles).activeProfileID, "team-kong")
+
+        // Immediately after, with no profile_id and no refresh: B answers.
+        XCTAssertEqual(try viewIDs(send(LocalAPIRequest(command: .viewsList))), ["team-view"])
+
+        // And back again, so the rule is not "whichever profile was written last wins forever".
+        let back = try send(
+            LocalAPIRequest(command: .profileUse, profileID: "personal-default", expectedRevision: try revision())
+        )
+        XCTAssertTrue(back.ok, back.error?.message ?? "")
+        XCTAssertEqual(try viewIDs(send(LocalAPIRequest(command: .viewsList))), ["personal-view"])
+    }
+
+    func testANamedReadAnswersFromThatProfileWithoutSwitching() throws {
+        let response = try send(LocalAPIRequest(command: .viewsList, profileID: "team-kong"))
+        XCTAssertEqual(try viewIDs(response), ["team-view"])
+
+        // The active profile did not move: naming a profile is a read, not a switch.
+        let listed = try send(LocalAPIRequest(command: .profilesList))
+        XCTAssertEqual(try XCTUnwrap(listed.profiles).activeProfileID, "personal-default")
+        XCTAssertEqual(try viewIDs(send(LocalAPIRequest(command: .viewsList))), ["personal-view"])
+    }
+
+    func testANamedReadOfAMissingProfileIsRefusedOverTheSocket() throws {
+        let response = try send(LocalAPIRequest(command: .viewsList, profileID: "nope"))
+        XCTAssertFalse(response.ok)
+        XCTAssertEqual(response.error?.code, LocalAPIErrorCode.profileNotFound.rawValue)
+    }
+
+    /// The CLI's own loop against the real server: a stale pin is refused once, retried once with
+    /// the revision the refusal reported, and then succeeds.
+    func testTheCLIRetryPathLandsOnTheSecondAttempt() throws {
+        let current = try revision()
+        let stale = current &+ 1
+        let refused = try send(
+            LocalAPIRequest(command: .profileUse, profileID: "team-kong", expectedRevision: stale)
+        )
+        XCTAssertFalse(refused.ok)
+        XCTAssertEqual(refused.error?.code, LocalAPIErrorCode.profileRevisionConflict.rawValue)
+
+        let retry = try XCTUnwrap(ProfileCLI.retryRevision(for: refused))
+        XCTAssertEqual(retry, current)
+        let second = try send(
+            LocalAPIRequest(command: .profileUse, profileID: "team-kong", expectedRevision: retry)
+        )
+        XCTAssertTrue(second.ok, second.error?.message ?? "")
+        XCTAssertEqual(try XCTUnwrap(second.profiles).activeProfileID, "team-kong")
+    }
+
+    /// And the refusal the CLI must not retry: a write with no revision at all.
+    func testAWriteWithoutARevisionIsRefusedOverTheSocket() throws {
+        let response = try send(
+            LocalAPIRequest(command: .profileUse, profileID: "team-kong")
+        )
+        XCTAssertFalse(response.ok)
+        XCTAssertEqual(response.error?.code, LocalAPIErrorCode.invalidRequest.rawValue)
+        XCTAssertNil(ProfileCLI.retryRevision(for: response))
+    }
+}

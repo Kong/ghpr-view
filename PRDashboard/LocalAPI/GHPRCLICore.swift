@@ -460,7 +460,26 @@ enum GHPRCLI {
         var response: LocalAPIResponse
         do {
             response = try client.send(ProfileCLI.request(for: command))
-            if case .use(let profileID, let pin, _) = command, pin == nil,
+            // A switch is read-then-write, and both halves are the caller's (§5.4). The server
+            // refuses a write with no revision, so an unpinned `use` asks the file what it holds
+            // and sends that; one retry with the revision a conflict reported covers the window
+            // between the two requests, and a second conflict is reported rather than looped.
+            if case .use(let profileID, let pin, _) = command, pin == nil {
+                let listed = try client.send(LocalAPIRequest(command: .profilesList))
+                guard listed.ok, let revision = listed.profiles?.revision else {
+                    let refusal = listed.error
+                    stderr(refusal?.message ?? "Could not read the profiles file.")
+                    return GHPRCLIExitCode.protocolError.rawValue
+                }
+                response = try client.send(
+                    LocalAPIRequest(
+                        command: .profileUse,
+                        profileID: profileID,
+                        expectedRevision: revision
+                    )
+                )
+            }
+            if case .use(let profileID, _, _) = command,
                let revision = ProfileCLI.retryRevision(for: response) {
                 response = try client.send(
                     LocalAPIRequest(

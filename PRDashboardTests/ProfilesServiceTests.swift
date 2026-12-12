@@ -151,16 +151,108 @@ final class ProfilesServiceTests: XCTestCase {
         XCTAssertEqual(ProfileCLI.retryRevision(for: response), revision)
     }
 
-    func testAnUnpinnedSwitchUsesTheRevisionTheFileHoldsNow() throws {
+    /// The server must not fill in the revision for a caller that did not read one: doing so looks
+    /// like a compare-and-swap while removing the question of whether anything changed since the
+    /// caller looked (§5.4). The CLI reads `profiles_list` first instead.
+    func testAnUnpinnedSwitchIsRefusedSoTheCallerReadsFirst() throws {
         let store = store()
-        _ = try seed(document(), store: store)
+        let revision = try seed(document(), store: store)
 
         let response = respond(
             LocalAPIRequest(command: .profileUse, profileID: "team-kong"),
             store: store
         )
+        XCTAssertFalse(response.ok)
+        XCTAssertEqual(response.error?.code, LocalAPIErrorCode.invalidRequest.rawValue)
+        XCTAssertEqual(try store.snapshot().document.activeProfileID, "personal-default")
+        XCTAssertEqual(try store.snapshot().revision, revision, "a refused write must not touch the file")
+    }
+
+    func testASwitchWithoutAProfileIDIsRefused() throws {
+        let store = store()
+        let revision = try seed(document(), store: store)
+
+        let response = respond(
+            LocalAPIRequest(command: .profileUse, expectedRevision: revision),
+            store: store
+        )
+        XCTAssertFalse(response.ok)
+        XCTAssertEqual(response.error?.code, LocalAPIErrorCode.invalidRequest.rawValue)
+    }
+
+    // MARK: - Profile scope for reads (§5.2, §5.4)
+
+    func testScopedViewsFollowTheActiveProfileUntilOneIsNamed() throws {
+        let store = store()
+        var document = document()
+        document.profiles[0].views = [SavedViewDefinition(id: "personal-view", name: "Personal", kind: .search)]
+        document.profiles[1].views = [SavedViewDefinition(id: "team-view", name: "Team", kind: .search)]
+        _ = try seed(document, store: store)
+
+        // No profile named: the active one answers.
+        guard case .views(let active) = ProfilesService.scopedViews(
+            LocalAPIRequest(command: .viewsList), store: store
+        ) else {
+            return XCTFail("the active profile should answer an unnamed read")
+        }
+        XCTAssertEqual(active.map(\.id), ["personal-view"])
+
+        // Named: that profile answers, and the active profile does not move.
+        guard case .views(let named) = ProfilesService.scopedViews(
+            LocalAPIRequest(command: .viewsList, profileID: "team-kong"), store: store
+        ) else {
+            return XCTFail("a named profile should answer")
+        }
+        XCTAssertEqual(named.map(\.id), ["team-view"])
+        XCTAssertEqual(store.snapshot().document.activeProfileID, "personal-default")
+    }
+
+    func testANamedReadOfAMissingProfileIsRefusedRatherThanFallingBack() {
+        guard case .refused(let refusal) = ProfilesService.scopedViews(
+            LocalAPIRequest(command: .viewsList, profileID: "nope"), store: store()
+        ) else {
+            return XCTFail("a missing profile must not borrow the active one's views")
+        }
+        XCTAssertEqual(refusal.error?.code, LocalAPIErrorCode.profileNotFound.rawValue)
+    }
+
+    // MARK: - Team Ops payload
+
+    func testTeamOpsReportsAProfileWithoutARosterInsteadOfAnEmptyTeam() throws {
+        let store = store()
+        _ = try seed(document(), store: store)
+
+        let response = ProfilesService.respond(
+            to: LocalAPIRequest(command: .teamLoad, profileID: "personal-default"),
+            command: .teamLoad,
+            store: store,
+            prs: { [] },
+            now: now
+        )
+        XCTAssertFalse(response.ok)
+        XCTAssertEqual(response.error?.code, LocalAPIErrorCode.dataUnavailable.rawValue)
+        XCTAssertNil(response.team)
+    }
+
+    func testTeamOpsAnswersForATeamProfileFromTheAggregator() throws {
+        let store = store()
+        let revision = try seed(document(), store: store)
+        let response = ProfilesService.respond(
+            to: LocalAPIRequest(command: .teamBottlenecks, profileID: "team-kong"),
+            command: .teamBottlenecks,
+            store: store,
+            prs: { [] },
+            now: now
+        )
         XCTAssertTrue(response.ok, response.error?.message ?? "")
-        XCTAssertEqual(try XCTUnwrap(response.profiles).activeProfileID, "team-kong")
+        let team = try XCTUnwrap(response.team)
+        XCTAssertEqual(team.profileID, "team-kong")
+        XCTAssertEqual(team.revision, revision)
+        // No PRs in this pass: the cards say zero, and the median review wait says it has no
+        // samples rather than inventing 0h.
+        XCTAssertTrue(team.markdown.contains("## Cards"), team.markdown)
+        XCTAssertTrue(team.markdown.contains("- active: 0"), team.markdown)
+        XCTAssertTrue(team.markdown.contains("median review wait: —"), team.markdown)
     }
 
     func testAnUnknownProfileIsReportedAsNotFound() throws {

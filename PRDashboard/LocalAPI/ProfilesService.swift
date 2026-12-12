@@ -15,6 +15,8 @@ enum ProfilesService {
         to request: LocalAPIRequest,
         command: LocalAPICommand,
         store: ProfileStore,
+        prs: () -> [PRSnapshot] = { [] },
+        calendar: Calendar = .current,
         now: Date = Date()
     ) -> LocalAPIResponse {
         switch command {
@@ -25,12 +27,7 @@ enum ProfilesService {
             return use(request, store: store, now: now)
 
         case .teamLoad, .teamBottlenecks:
-            // The aggregator is P2-1's next commit. Answering with an empty summary would claim
-            // that no PR is blocked, which is the one claim this contract forbids everywhere.
-            return .failure(
-                code: .dataUnavailable,
-                message: "Team Ops needs the aggregation pass, which this build does not have yet."
-            )
+            return team(request, store: store, prs: prs(), calendar: calendar, now: now)
 
         case .ping, .snapshot, .pr, .importReview, .viewsList, .viewQuery, .milestoneSummary,
              .prsSearch, .viewDigest:
@@ -55,13 +52,116 @@ enum ProfilesService {
         store: ProfileStore,
         now: Date
     ) -> LocalAPIResponse {
-        let revision = request.expectedRevision ?? store.snapshot().revision
+        // A write must be prepared against a revision the caller actually read (§5.4). Filling it
+        // in here would look like a compare-and-swap while removing the "did anything change
+        // since I looked?" question entirely — the caller would always write over whatever the
+        // file holds at request time.
+        guard let revision = request.expectedRevision else {
+            return .failure(
+                code: .invalidRequest,
+                message: "profile_use requires expectedRevision: read profiles_list first, then switch."
+            )
+        }
+        guard let profileID = request.profileID else {
+            return .failure(code: .invalidRequest, message: "profile_use requires profileID.")
+        }
         do {
-            let snapshot = try store.use(profileID: request.profileID ?? "", expectedRevision: revision)
+            let snapshot = try store.use(profileID: profileID, expectedRevision: revision)
             return .success(profiles: payload(from: snapshot, now: now))
         } catch {
             return failure(for: error)
         }
+    }
+
+    // MARK: - Team Ops
+
+    /// `team_load` and `team_bottlenecks` answer with the same report: one is the cards and the
+    /// review load, the other the bottleneck matrix, and both live in one aggregation pass. Two
+    /// passes could describe two different moments.
+    private static func team(
+        _ request: LocalAPIRequest,
+        store: ProfileStore,
+        prs: [PRSnapshot],
+        calendar: Calendar,
+        now: Date
+    ) -> LocalAPIResponse {
+        let snapshot = store.snapshot()
+        guard let profile = resolveProfile(request.profileID, in: snapshot) else {
+            return .failure(
+                code: .profileNotFound,
+                message: "No profile with id '\(request.profileID ?? "")'."
+            )
+        }
+        // A personal profile has no roster at all. Answering with an empty team would read as
+        // "nobody is working on this", so it is reported as what it is: nothing to report on.
+        guard let teamContext = profile.teamContext else {
+            return .failure(
+                code: .dataUnavailable,
+                message: "Profile '\(profile.id)' has no team roster, so Team Ops has nothing to report."
+            )
+        }
+        let input = TeamOpsInput(
+            profileID: profile.id,
+            teamContext: teamContext,
+            allPRs: prs,
+            // A socket read carries no filter: every PR in the pass is in scope, and saying
+            // "all of them" is the only honest reading of an absent filter.
+            visiblePRIDs: Set(prs.map(PRKey.init)),
+            rules: profile.defaultBlockerRules,
+            // No fetch runs on this path: a list must not spend the person's network budget.
+            syncOutcome: .notAttempted,
+            now: now,
+            calendar: calendar
+        )
+        let summary = TeamOpsAggregator.summary(input)
+        return .success(
+            team: LocalAPITeamPayload(
+                profileID: profile.id,
+                revision: snapshot.revision,
+                markdown: TeamOpsRenderer.markdown(summary)
+            )
+        )
+    }
+
+    // MARK: - Profile scope for the read commands
+
+    /// Which profile a read was about: the named one, else the active one. `nil` when a caller
+    /// named a profile this file does not have — the read must then fail rather than fall back,
+    /// because falling back would answer about a different person's setup.
+    static func scope(for request: LocalAPIRequest, in snapshot: ProfilesSnapshot) -> Profile? {
+        resolveProfile(request.profileID, in: snapshot)
+    }
+
+    /// The view list a read should be answered from. One implementation for the window and the
+    /// socket: two would let `views_list` describe a different set than the panel next to it.
+    /// A refusal travels as a value, not an `Error`: `LocalAPIResponse` is already the answer a
+    /// caller has to render, and wrapping it in an error type would add a conversion nobody needs.
+    enum ScopedViews {
+        case views([SavedViewDefinition])
+        case refused(LocalAPIResponse)
+    }
+
+    static func scopedViews(_ request: LocalAPIRequest, store: ProfileStore) -> ScopedViews {
+        let snapshot = store.snapshot()
+        guard let profile = scope(for: request, in: snapshot) else {
+            return .refused(
+                .failure(
+                    code: .profileNotFound,
+                    message: "No profile with id '\(request.profileID ?? "")'."
+                )
+            )
+        }
+        return .views(profile.views)
+    }
+
+    private static func resolveProfile(
+        _ profileID: String?,
+        in snapshot: ProfilesSnapshot
+    ) -> Profile? {
+        if let profileID {
+            return snapshot.document.profile(id: profileID)
+        }
+        return snapshot.document.resolvedActiveProfile
     }
 
     // MARK: - Mapping

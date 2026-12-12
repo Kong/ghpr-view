@@ -324,6 +324,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 )
             },
             savedViewsProvider: { [weak self] request, command in
+                // Which profile this read is about: the one it names, else the active one. A
+                // named profile that does not exist must fail here — answering from the active
+                // profile would describe a different person's setup and look like a success.
+                let scoped: ProfilesService.ScopedViews = self.map {
+                    ProfilesService.scopedViews(request, store: $0.profileStore)
+                } ?? .refused(
+                    .failure(code: .dataUnavailable, message: "No app to read profiles from.")
+                )
+                let views: [SavedViewDefinition]
+                switch scoped {
+                case .views(let value): views = value
+                case .refused(let refusal): return refusal
+                }
                 // One evaluation per request: the list and its digest must describe the same
                 // moment, so the closure below is called once by the service, not once per view.
                 let snapshot = {
@@ -338,7 +351,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                             // No app to ask: say nothing was read, rather than answer from a
                             // snapshot this closure does not have.
                             return SavedViewsBridge.evaluation(
-                                views: SavedViewsStore().load().document.views,
+                                views: views,
                                 snapshot: nil,
                                 incompleteSources: Set(SourceKind.allCases)
                             )
@@ -347,7 +360,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                         // Joining and judging happen per view: the pass's facts are shared, but
                         // each view's members, rules and gaps are its own.
                         return self.savedViewsRuntime.evaluation(
-                            views: SavedViewsStore().load().document.views,
+                            views: views,
                             snapshot: local,
                             viewer: local.auth.username.map { ViewerContext(login: $0) },
                             openSetComplete: self.hasCompleteSavedViewsOpenSet(snapshot: local),
@@ -387,7 +400,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 ProfilesService.respond(
                     to: request,
                     command: command,
-                    store: self?.profileStore ?? ProfileStore()
+                    store: self?.profileStore ?? ProfileStore(),
+                    // The PR facts a team report describes are the ones the Saved Views pass
+                    // collected, mapped the same way the views are: a team report built from a
+                    // second mapping could disagree with the list next to it. Sorted by
+                    // identifier because a dictionary's order is not a fact.
+                    prs: { [weak self] in
+                        guard let self else { return [] }
+                        let local = AppDelegate.makeLocalSnapshot(
+                            oauthManager: self.oauthManager,
+                            prManager: self.prManager
+                        )
+                        let mapping = self.savedViewsRuntime.snapshots(
+                            headers: SavedViewsRuntime.allRows(in: local)
+                        )
+                        return mapping.snapshots.keys.sorted().compactMap { mapping.snapshots[$0] }
+                    }
                 )
             }
         )
