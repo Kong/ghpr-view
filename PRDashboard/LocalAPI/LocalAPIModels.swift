@@ -17,6 +17,12 @@ enum LocalAPICommand: String, CaseIterable, Codable {
     case milestoneSummary = "milestone_summary"
     case prsSearch = "prs_search"
     case viewDigest = "view_digest"
+    // Phase 2 (contract v2.10 §5.1). Flat snake_case, like the Saved Views commands: the wire
+    // convention is `views_list`, not `views.list`, so the profile family follows it.
+    case profilesList = "profiles_list"
+    case profileUse = "profile_use"
+    case teamLoad = "team_load"
+    case teamBottlenecks = "team_bottlenecks"
 }
 
 /// The commands that belong to the Saved Views surface, so callers can ask "is this one of
@@ -25,7 +31,37 @@ extension LocalAPICommand {
     var isSavedViewsCommand: Bool {
         switch self {
         case .viewsList, .viewQuery, .milestoneSummary, .prsSearch, .viewDigest: return true
-        case .ping, .snapshot, .pr, .importReview: return false
+        case .ping, .snapshot, .pr, .importReview, .profilesList, .profileUse, .teamLoad,
+             .teamBottlenecks: return false
+        }
+    }
+}
+
+/// Phase 2. Same reason as `isSavedViewsCommand`: one place answers "is this mine", so a new
+/// command cannot be added to the enum and forgotten by a second list.
+extension LocalAPICommand {
+    var isProfileCommand: Bool {
+        switch self {
+        case .profilesList, .profileUse: return true
+        default: return false
+        }
+    }
+
+    var isTeamOpsCommand: Bool {
+        switch self {
+        case .teamLoad, .teamBottlenecks: return true
+        default: return false
+        }
+    }
+
+    /// Commands that read a profile-scoped snapshot. Contract v2.10 §5.2 names seven; `ping` has
+    /// no profile semantics and `import_review` writes the existing import path.
+    var readsProfileScope: Bool {
+        switch self {
+        case .snapshot, .pr, .viewsList, .viewQuery, .milestoneSummary, .prsSearch, .viewDigest:
+            return true
+        case .ping, .importReview, .profilesList, .profileUse, .teamLoad, .teamBottlenecks:
+            return false
         }
     }
 }
@@ -51,6 +87,13 @@ struct LocalAPIRequest: Codable, Equatable {
     let template: String?
     /// A real protocol field, not a local shortcut: the app throttles the refresh it triggers.
     let refresh: Bool?
+    /// Phase 2. `nil` = the active profile, which is what every older client means by saying
+    /// nothing, so an old request keeps encoding byte-for-byte as it did (contract v2.10 §5.2).
+    let profileID: String?
+    /// Phase 2. The revision the caller prepared this write against. Absent means "do not guard"
+    /// for a first write and "retry with what the conflict reported" for `profile_use` (§5.4);
+    /// the store's compare-and-swap is what makes the value worth carrying.
+    let expectedRevision: UInt64?
 
     init(
         command: LocalAPICommand,
@@ -68,7 +111,9 @@ struct LocalAPIRequest: Codable, Equatable {
         includeMerged: Bool? = nil,
         includeLocalNote: Bool? = nil,
         template: String? = nil,
-        refresh: Bool? = nil
+        refresh: Bool? = nil,
+        profileID: String? = nil,
+        expectedRevision: UInt64? = nil
     ) {
         self.init(
             command: command.rawValue,
@@ -86,7 +131,9 @@ struct LocalAPIRequest: Codable, Equatable {
             includeMerged: includeMerged,
             includeLocalNote: includeLocalNote,
             template: template,
-            refresh: refresh
+            refresh: refresh,
+            profileID: profileID,
+            expectedRevision: expectedRevision
         )
     }
 
@@ -106,7 +153,9 @@ struct LocalAPIRequest: Codable, Equatable {
         includeMerged: Bool? = nil,
         includeLocalNote: Bool? = nil,
         template: String? = nil,
-        refresh: Bool? = nil
+        refresh: Bool? = nil,
+        profileID: String? = nil,
+        expectedRevision: UInt64? = nil
     ) {
         self.command = command
         self.repository = repository
@@ -124,6 +173,8 @@ struct LocalAPIRequest: Codable, Equatable {
         self.includeLocalNote = includeLocalNote
         self.template = template
         self.refresh = refresh
+        self.profileID = profileID
+        self.expectedRevision = expectedRevision
     }
 }
 
@@ -135,6 +186,13 @@ enum LocalAPIErrorCode: String, Codable {
     case notFound = "not_found"
     case invalidFilter = "invalid_filter"
     case dataUnavailable = "data_unavailable"
+    // Phase 2 (contract v2.10 §5.3). New cases are additive on the wire: the payload carries
+    // `code` as a String (see `LocalAPIErrorPayload`), not this enum, so an older decoder does
+    // not fail on a code it has never seen.
+    case profileNotFound = "profile_not_found"
+    case profileReadOnly = "profile_read_only"
+    case profileInvalid = "profile_invalid"
+    case profileRevisionConflict = "profile_revision_conflict"
 }
 
 struct LocalAPIErrorPayload: Codable, Equatable {
@@ -196,6 +254,46 @@ struct LocalReviewImportResult: Codable, Equatable {
     let alreadyImported: Bool
 }
 
+/// Phase 2 (contract v2.10 §5.1/§5.5). One profile as the socket exposes it: flat, because the
+/// CLI and MCP render it and never need the document's nesting.
+struct LocalAPIProfileSummary: Codable, Equatable {
+    let id: String
+    let name: String
+    /// `personal` or `team`. A string rather than an enum so an older client can still read a
+    /// kind it has never heard of.
+    let kind: String
+    let pinnedViewIDs: [String]
+    /// `nil` when this profile has no roster this build could produce. Never `0` for that case:
+    /// an unavailable roster and an empty one are different facts (§4.2's "0 is the lie").
+    let memberCount: Int?
+    /// `nil` when the file carries no timestamp (migrated from a `views.json` that had no mtime).
+    /// Never a sentinel: §5.5 forbids re-inventing 1970 in the output layer, and an epoch here
+    /// would be indistinguishable from a profile genuinely created in 1970.
+    let createdAt: Date?
+    let updatedAt: Date?
+}
+
+/// Phase 2. Answered by `profiles_list`; also the value `profile_use` returns.
+struct LocalAPIProfilesPayload: Codable, Equatable {
+    /// The file's `FNV1a` hash, taken from the same locked read as everything else in this
+    /// payload. A caller that had to compute it separately could pair a document with a
+    /// revision that does not describe it.
+    let revision: UInt64
+    /// A newer build wrote the file: every write entry refuses until the user resolves it.
+    let isReadOnly: Bool
+    let activeProfileID: String
+    let profiles: [LocalAPIProfileSummary]
+}
+
+/// Phase 2. `team_load` and `team_bottlenecks` share one envelope while the aggregator's fields
+/// settle; the rendered text is the app's own, like `digest`, so numbers and thresholds cannot
+/// drift between the app and a rebuild elsewhere.
+struct LocalAPITeamPayload: Codable, Equatable {
+    let profileID: String
+    let revision: UInt64
+    let markdown: String
+}
+
 struct LocalAPIResponse: Codable, Equatable {
     let schemaVersion: Int
     let ok: Bool
@@ -211,6 +309,9 @@ struct LocalAPIResponse: Codable, Equatable {
     /// Markdown rendered by the app from untruncated, filtered view data. The CLI and MCP print
     /// it as-is: rebuilding the input elsewhere loses merge times, progress and true totals.
     let digest: SavedViewAPIDigest?
+    /// Phase 2. Same additive rule as the Saved Views payloads above.
+    let profiles: LocalAPIProfilesPayload?
+    let team: LocalAPITeamPayload?
     let error: LocalAPIErrorPayload?
 
     static func success(
@@ -221,7 +322,9 @@ struct LocalAPIResponse: Codable, Equatable {
         viewQuery: SavedViewAPIViewQuery? = nil,
         milestone: SavedViewAPIMilestone? = nil,
         search: SavedViewAPISearch? = nil,
-        digest: SavedViewAPIDigest? = nil
+        digest: SavedViewAPIDigest? = nil,
+        profiles: LocalAPIProfilesPayload? = nil,
+        team: LocalAPITeamPayload? = nil
     ) -> LocalAPIResponse {
         LocalAPIResponse(
             schemaVersion: LocalAPIProtocol.schemaVersion,
@@ -234,6 +337,8 @@ struct LocalAPIResponse: Codable, Equatable {
             milestone: milestone,
             search: search,
             digest: digest,
+            profiles: profiles,
+            team: team,
             error: nil
         )
     }
@@ -254,6 +359,8 @@ struct LocalAPIResponse: Codable, Equatable {
             milestone: nil,
             search: nil,
             digest: nil,
+            profiles: nil,
+            team: nil,
             error: LocalAPIErrorPayload(code: code.rawValue, message: message, details: details)
         )
     }
@@ -274,12 +381,21 @@ struct SavedViewListPayload: Codable, Equatable {
 /// the data, so a test can drive a command and read a real answer.
 typealias SavedViewsProvider = (LocalAPIRequest, LocalAPICommand) -> LocalAPIResponse
 
+/// Phase 2. One entry point for all four profile/team commands: the app owns the store and the
+/// aggregator, so routing them through a single closure keeps this file free of both.
+typealias ProfilesProvider = (LocalAPIRequest, LocalAPICommand) -> LocalAPIResponse
+
 enum LocalAPIHandler {
     static func response(
         for request: LocalAPIRequest,
         snapshotProvider: () -> LocalSnapshot,
         reviewImporter: ((String, Int, LocalReviewImportPayload) throws -> LocalReviewImportResult)? = nil,
-        savedViewsProvider: SavedViewsProvider? = nil
+        savedViewsProvider: SavedViewsProvider? = nil,
+        profilesProvider: ProfilesProvider? = nil,
+        // §5.2: a read that names a profile must answer about *that* profile, so an id this file
+        // does not have is refused rather than silently answered from the active one. The app
+        // passes one lock-guarded lookup; a build without profiles keeps the global answer.
+        profileExists: ((String) -> Bool)? = nil
     ) -> LocalAPIResponse {
         guard let command = LocalAPICommand(rawValue: request.command) else {
             return .failure(
@@ -292,6 +408,9 @@ enum LocalAPIHandler {
         case .ping:
             return .success()
         case .snapshot:
+            if let refusal = profileScopeRefusal(for: request, profileExists: profileExists) {
+                return refusal
+            }
             return .success(snapshot: snapshotProvider())
         case .pr:
             guard let repository = request.repository?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -301,6 +420,9 @@ enum LocalAPIHandler {
                     code: .invalidRequest,
                     message: "pr command requires 'repository' and 'number'."
                 )
+            }
+            if let refusal = profileScopeRefusal(for: request, profileExists: profileExists) {
+                return refusal
             }
             let snapshot = snapshotProvider()
             guard let match = findPullRequest(in: snapshot, repository: repository, number: number) else {
@@ -321,6 +443,16 @@ enum LocalAPIHandler {
                 )
             }
             return savedViewsProvider(request, command)
+        case .profilesList, .profileUse, .teamLoad, .teamBottlenecks:
+            // Phase 2. Same stance as Saved Views: when this build cannot answer, say so
+            // structurally instead of returning a shape that looks successful and empty.
+            guard let profilesProvider else {
+                return .failure(
+                    code: .dataUnavailable,
+                    message: "Profiles are not available in this build."
+                )
+            }
+            return profilesProvider(request, command)
         case .importReview:
             guard let repository = request.repository?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !repository.isEmpty,
@@ -350,6 +482,25 @@ enum LocalAPIHandler {
                 )
             }
         }
+    }
+
+    /// The profile check a §5.2 read owes before it answers: no id means the active profile, an
+    /// empty id is a malformed request, and an id the file does not hold is not found. The lookup
+    /// is one call so the check and the answer describe the same read.
+    private static func profileScopeRefusal(
+        for request: LocalAPIRequest,
+        profileExists: ((String) -> Bool)?
+    ) -> LocalAPIResponse? {
+        guard let raw = request.profileID else { return nil }
+        let profileID = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !profileID.isEmpty else {
+            return .failure(code: .invalidRequest, message: "profileID must not be empty.")
+        }
+        guard let profileExists else { return nil }
+        guard profileExists(profileID) else {
+            return .failure(code: .profileNotFound, message: "No profile with id '\(profileID)'.")
+        }
+        return nil
     }
 
     static func findPullRequest(

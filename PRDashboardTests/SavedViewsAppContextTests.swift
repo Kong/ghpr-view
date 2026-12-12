@@ -30,6 +30,29 @@ final class SavedViewsAppContextTests: XCTestCase {
         context.workspace.columns(for: "alpha")?.rows.map(\.ref.number)
     }
 
+    /// §2.6's production entry, not a hand-set scope: activating B must move which profile's
+    /// filter is read, and activating A again must bring A's back. KongPilot's gap on `b2b914f`.
+    func testActivatingAnotherProfileMovesTheUIStateScopeAndBackAgain() {
+        let controller = SavedViewUIStateController(store: SavedViewUIStateStore(directory: directory))
+        let context = SavedViewsAppContext(
+            store: SavedViewsStore(directory: directory),
+            controller: controller
+        )
+
+        context.activateProfile("profile-a", profileCount: 2, behaviors: [:])
+        XCTAssertEqual(controller.profileID, "profile-a")
+        controller.setFilter(SavedViewQuickFilter(text: "keep"), for: "alpha")
+
+        context.activateProfile("profile-b", profileCount: 2, behaviors: [:])
+        XCTAssertEqual(controller.profileID, "profile-b")
+        XCTAssertEqual(controller.filter(for: "alpha"), SavedViewQuickFilter(),
+                       "B must not inherit A's filter")
+
+        context.activateProfile("profile-a", profileCount: 2, behaviors: [:])
+        XCTAssertEqual(controller.profileID, "profile-a")
+        XCTAssertEqual(controller.filter(for: "alpha").text, "keep", "switching back restores A")
+    }
+
     /// A → B → A with the first A's round arriving last: the shape Jonathan asked for by name,
     /// driven through the same `refresh(...)` the app calls. The late round names the profile that
     /// is on screen and belongs to an activation that is over, so anything comparing ids accepts it.
@@ -129,6 +152,57 @@ final class SavedViewsAppContextTests: XCTestCase {
         XCTAssertEqual(context.profileActivation.generation, generation + 1)
     }
 
+    /// Jonathan's gap on the merge tree: Team Ops used to be pushed *after* `refresh` returned, so a
+    /// round the gate discarded still overwrote the window with the previous activation's numbers.
+    /// It now travels with the round: a discarded round publishes nothing, a presented one brings its
+    /// own numbers, and a real switch clears the previous profile's until its round arrives.
+    func testTeamOpsTravelsWithThePresentedRoundAndNeverWithADiscardedOne() {
+        let context = freshnessContext()
+        context.activateProfile("a", profileCount: 2, behaviors: [:])
+        let whileOnA = context.currentRefreshTicket()
+
+        // The accepted round publishes its Team Ops, stamped with that round's clock.
+        let firstA = Date(timeIntervalSince1970: 1_700_000_001)
+        context.refresh(evaluation: round([evaluation("alpha", prs: [1])]),
+                        teamOps: teamOpsRound("a", asOf: firstA))
+        XCTAssertTrue(context.workspace.hasTeamOps)
+        XCTAssertEqual(context.workspace.teamOps(for: "alpha")?.asOf, firstA)
+
+        // A → B is a real switch: A's numbers must not stay under B's name.
+        context.activateProfile("b", profileCount: 2, behaviors: [:])
+        XCTAssertFalse(context.workspace.hasTeamOps, "a real switch clears the previous profile's Team Ops")
+
+        // The first A's round arrives late, carrying Team Ops of its own. It is discarded whole, so
+        // its Team Ops must not reach the window either.
+        let lateA = Date(timeIntervalSince1970: 1_700_000_009)
+        context.refresh(evaluation: round([evaluation("alpha", prs: [9])]),
+                        ticket: whileOnA, teamOps: teamOpsRound("a", asOf: lateA))
+        XCTAssertEqual(context.discardedRounds, 1)
+        XCTAssertFalse(context.workspace.hasTeamOps, "a discarded round cannot publish its Team Ops")
+
+        // B's own round is accepted and brings B's numbers.
+        let onB = Date(timeIntervalSince1970: 1_700_000_002)
+        context.refresh(evaluation: round([evaluation("alpha", prs: [2])]),
+                        teamOps: teamOpsRound("b", asOf: onB))
+        XCTAssertTrue(context.workspace.hasTeamOps)
+        XCTAssertEqual(context.workspace.teamOps(for: "alpha")?.asOf, onB,
+                       "the presented round's Team Ops is the one on screen")
+    }
+
+    /// A no-op switch (same id) is not a switch: it must not blank numbers that are still valid.
+    func testSwitchingToTheProfileAlreadyActiveKeepsTheRoundsTeamOps() {
+        let context = freshnessContext()
+        context.activateProfile("a", profileCount: 2, behaviors: [:])
+        let published = Date(timeIntervalSince1970: 1_700_000_003)
+        context.refresh(evaluation: round([evaluation("alpha", prs: [1])]),
+                        teamOps: teamOpsRound("a", asOf: published))
+        XCTAssertTrue(context.workspace.hasTeamOps)
+
+        context.activateProfile("a", profileCount: 2, behaviors: [:])
+        XCTAssertTrue(context.workspace.hasTeamOps, "a no-op switch keeps the round's Team Ops")
+        XCTAssertEqual(context.workspace.teamOps(for: "alpha")?.asOf, published)
+    }
+
     func testARoundNobodyStampedIsAcceptedSoOneProfileBehavesAsBefore() {
         let context = freshnessContext()
         context.refresh(evaluation: round([evaluation("alpha", prs: [5])]))
@@ -182,6 +256,22 @@ final class SavedViewsAppContextTests: XCTestCase {
 
     private func round(_ evaluations: [SavedViewEvaluation]) -> SavedViewsEvaluation {
         SavedViewsEvaluation(generatedAt: Date(timeIntervalSince1970: 1_700_001_000), views: evaluations)
+    }
+
+    /// A Team Ops round whose only identifier is its clock: `TeamOpsSummary.asOf` mirrors `now`, so
+    /// asserting on `asOf` says exactly which round's numbers are on screen.
+    private func teamOpsRound(
+        _ profileID: String, asOf: Date, prs: [Int] = []
+    ) -> SavedViewWorkspaceModel.TeamOpsRound {
+        SavedViewWorkspaceModel.TeamOpsRound(
+            profileID: profileID,
+            teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")]),
+            allPRs: prs.map { PRSnapshot(repo: "kong/kong", number: $0) },
+            rules: BlockerRules(),
+            syncOutcome: .notAttempted,
+            now: asOf,
+            calendar: Calendar(identifier: .gregorian)
+        )
     }
 
     // MARK: - One round reaches both surfaces

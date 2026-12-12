@@ -36,6 +36,47 @@ final class SavedViewWorkspaceModel: ObservableObject {
     /// rather than a copied value: the columns must be derived from the coordinator, never cached.
     @Published private(set) var revision = 0
 
+    /// Everything Team Ops needs from one round, captured once. The view set differs per tab, so the
+    /// summary is derived from this plus a view's own rows rather than stored per view.
+    struct TeamOpsRound {
+        var profileID: String
+        var teamContext: TeamContext
+        var allPRs: [PRSnapshot]
+        var rules: BlockerRules
+        /// What the round says about the roster. Passed in, never read from the environment here.
+        var syncOutcome: TeamSyncOutcome
+        var now: Date
+        var calendar: Calendar
+    }
+
+    private var teamOpsRound: TeamOpsRound?
+
+    /// Nil means the active profile is not a team profile (or no round has been handed over): the
+    /// workspace then offers no Team Ops tab at all, rather than an empty team.
+    var hasTeamOps: Bool { teamOpsRound != nil }
+
+    func setTeamOpsRound(_ round: TeamOpsRound?) {
+        teamOpsRound = round
+        revision &+= 1
+    }
+
+    /// One view's Team Ops: the cards and standup buckets follow that view's rows — its filter hit
+    /// set — while the tables stay team-wide, which is what `visiblePRIDs` means in the input.
+    func teamOps(for viewID: String) -> TeamOpsSummary? {
+        guard let round = teamOpsRound, let columns = columns(for: viewID) else { return nil }
+        let visible = Set(columns.rows.map { PRKey(repo: $0.ref.repository, number: $0.ref.number) })
+        return TeamOpsAggregator.summary(TeamOpsInput(
+            profileID: round.profileID,
+            teamContext: round.teamContext,
+            allPRs: round.allPRs,
+            visiblePRIDs: visible,
+            rules: round.rules,
+            syncOutcome: round.syncOutcome,
+            now: round.now,
+            calendar: round.calendar
+        ))
+    }
+
     init(coordinator: SavedViewsUICoordinator) {
         self.coordinator = coordinator
         rowStateSubscription = coordinator.rowStateChanges.sink { [weak self] in

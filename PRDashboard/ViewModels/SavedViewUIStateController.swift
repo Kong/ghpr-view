@@ -32,11 +32,31 @@ final class SavedViewUIStateController: ObservableObject {
 
     private let store: SavedViewUIStateStore
     private let clock: () -> Date
+    /// The profile whose selection, filters, pins and anchors this controller reads and writes.
+    ///
+    /// Held rather than asked per access: the accessors run on every render, and a disk read for the
+    /// active id would put a file read behind a keystroke. The one activation entry
+    /// (`SavedViewsAppContext.activateProfile`) moves it, so the scope and the refresh generation
+    /// change together.
+    private(set) var profileID: String
 
-    init(store: SavedViewUIStateStore, clock: @escaping () -> Date = Date.init) {
+    init(
+        store: SavedViewUIStateStore,
+        profileID: String = SavedViewUIState.defaultProfileID,
+        clock: @escaping () -> Date = Date.init
+    ) {
         self.store = store
+        self.profileID = profileID
         self.clock = clock
         self.state = SavedViewUIState()
+    }
+
+    /// Moves the scope without writing: switching profiles changes which state is read, not the
+    /// state itself. A no-op switch must not rewrite the file or re-render the surfaces.
+    func setProfileScope(_ profileID: String) {
+        guard profileID != self.profileID else { return }
+        self.profileID = profileID
+        objectWillChange.send()
     }
 
     // MARK: - Loading
@@ -68,14 +88,14 @@ final class SavedViewUIStateController: ObservableObject {
         catalog = items
         viewCatalogRevision += 1
         guard catalogIsAuthoritative else { return }
-        state.pruneViewsDeletedFromCatalog(keeping: Set(items.map(\.id)))
+        state.pruneViewsDeletedFromCatalog(keeping: Set(items.map(\.id)), in: profileID)
         persist()
     }
 
     // MARK: - Selection
 
     func selection(on surface: SavedViewSurface) -> SavedViewSelection {
-        state.selection(on: surface, available: catalog)
+        state.selection(for: profileID, on: surface, available: catalog)
     }
 
     /// A fallback in the menu bar means the fixed All list, not the workspace's first view.
@@ -85,7 +105,7 @@ final class SavedViewUIStateController: ObservableObject {
     }
 
     func select(_ viewID: String?, on surface: SavedViewSurface) {
-        state.select(viewID, on: surface)
+        state.select(viewID, on: surface, for: profileID)
         persist()
     }
 
@@ -101,11 +121,11 @@ final class SavedViewUIStateController: ObservableObject {
     // MARK: - Filter
 
     func filter(for viewID: String) -> SavedViewQuickFilter {
-        state.filter(for: viewID)
+        state.filter(for: viewID, in: profileID)
     }
 
     func setFilter(_ filter: SavedViewQuickFilter, for viewID: String) {
-        state.setFilter(filter, for: viewID)
+        state.setFilter(filter, for: viewID, in: profileID)
         persist()
     }
 
@@ -116,24 +136,24 @@ final class SavedViewUIStateController: ObservableObject {
     // MARK: - Pins
 
     func pinOrder(for viewID: String) -> SavedViewPinOrder {
-        state.pinOrder(for: viewID)
+        state.pinOrder(for: viewID, in: profileID)
     }
 
     func togglePin(_ ref: SavedViewRowRef, in viewID: String) {
-        var order = state.pinOrder(for: viewID)
+        var order = state.pinOrder(for: viewID, in: profileID)
         if order.contains(ref) {
             order.unpin(ref)
         } else {
             order.pin(ref)
         }
-        state.setPinOrder(order, for: viewID)
+        state.setPinOrder(order, for: viewID, in: profileID)
         persist()
     }
 
     func movePin(_ ref: SavedViewRowRef, to position: Int, in viewID: String) {
-        var order = state.pinOrder(for: viewID)
+        var order = state.pinOrder(for: viewID, in: profileID)
         order.move(ref, to: position)
-        state.setPinOrder(order, for: viewID)
+        state.setPinOrder(order, for: viewID, in: profileID)
         persist()
     }
 
@@ -142,11 +162,11 @@ final class SavedViewUIStateController: ObservableObject {
     /// Memory only. Called while scrolling; `commitScrollAnchors()` writes it when the surface is
     /// left or closed, so a scroll gesture cannot turn into a stream of disk writes.
     func setScrollAnchor(_ ref: SavedViewRowRef?, for viewID: String) {
-        state.setScrollAnchor(ref, for: viewID)
+        state.setScrollAnchor(ref, for: viewID, in: profileID)
     }
 
     func scrollAnchor(for viewID: String) -> SavedViewRowRef? {
-        state.scrollAnchor(for: viewID)
+        state.scrollAnchor(for: viewID, in: profileID)
     }
 
     func commitScrollAnchors() {
@@ -163,8 +183,8 @@ final class SavedViewUIStateController: ObservableObject {
         SavedViewRowsAdapter.rendered(
             evaluation,
             load: load,
-            filter: state.filter(for: evaluation.id),
-            pinOrder: state.pinOrder(for: evaluation.id)
+            filter: state.filter(for: evaluation.id, in: profileID),
+            pinOrder: state.pinOrder(for: evaluation.id, in: profileID)
         )
     }
 

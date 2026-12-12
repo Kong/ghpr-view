@@ -31,6 +31,39 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
         SavedViewDefinition(id: id, name: id.uppercased(), kind: .builtin)
     }
 
+    /// Team Ops appears only for a team profile, and its cards follow the view's filter hit set
+    /// (`visiblePRIDs`) rather than every PR in the pass — the contract's split between cards and
+    /// team-wide tables.
+    func testTeamOpsFollowsTheOpenViewsHitSetAndIsAbsentWithoutATeamRound() {
+        let (model, coordinator, _) = makeModel()
+        coordinator.update(
+            views: [definition("alpha")],
+            evaluation: SavedViewsEvaluation(
+                generatedAt: Date(timeIntervalSince1970: 1_700_000_000),
+                views: [evaluation("alpha", prs: [1])]
+            ),
+            load: .received
+        )
+        XCTAssertFalse(model.hasTeamOps)
+        XCTAssertNil(model.teamOps(for: "alpha"), "no round, no Team Ops — not an empty team")
+
+        model.setTeamOpsRound(SavedViewWorkspaceModel.TeamOpsRound(
+            profileID: "team",
+            teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")]),
+            allPRs: [PRSnapshot(repo: "kong/kong", number: 1), PRSnapshot(repo: "kong/kong", number: 2)],
+            rules: BlockerRules(),
+            syncOutcome: .notAttempted,
+            now: Date(timeIntervalSince1970: 1_700_000_000),
+            calendar: Calendar(identifier: .gregorian)
+        ))
+
+        XCTAssertTrue(model.hasTeamOps)
+        let summary = model.teamOps(for: "alpha")
+        XCTAssertNotNil(summary)
+        XCTAssertEqual(summary.map { TeamOpsCardFormat.text($0.cards.active) }, "1",
+                       "only the view's row counts as active; #2 is outside this view's hit set")
+    }
+
     private func evaluation(_ id: String, prs: [Int], blockersAt: Set<Int> = [],
                             membershipKnown: Bool = true, incompleteSources: [String] = []) -> SavedViewEvaluation {
         SavedViewEvaluation(

@@ -89,6 +89,19 @@ struct MemberOverride: Equatable, Codable, Sendable {
     }
 }
 
+/// What went wrong the last time a roster was fetched. Kept beside the roster it failed to
+/// replace, so a failed sync is a fact in the file rather than a memory of a process: the roster
+/// and its timestamp stay as they were, the failure is recorded, and the next success clears it.
+struct TeamSyncFailure: Equatable, Codable, Sendable {
+    var reason: String
+    var at: Date
+
+    init(reason: String, at: Date) {
+        self.reason = reason
+        self.at = at
+    }
+}
+
 /// The remote roster as last fetched. A successful sync **replaces** `logins` wholesale:
 /// someone who left the team stops being counted. `lastSyncedAt` is what decides whether a
 /// fetch is due — not a timer.
@@ -97,12 +110,22 @@ struct GitHubTeamCache: Equatable, Codable, Sendable {
     var slug: String
     var lastSyncedAt: Date?
     var logins: [String]
+    /// Set when the last fetch failed; cleared by the next success. Nil means "no failure since
+    /// the last successful sync".
+    var lastFailure: TeamSyncFailure?
 
-    init(org: String, slug: String, lastSyncedAt: Date? = nil, logins: [String] = []) {
+    init(
+        org: String,
+        slug: String,
+        lastSyncedAt: Date? = nil,
+        logins: [String] = [],
+        lastFailure: TeamSyncFailure? = nil
+    ) {
         self.org = org
         self.slug = slug
         self.lastSyncedAt = lastSyncedAt
         self.logins = logins
+        self.lastFailure = lastFailure
     }
 }
 
@@ -268,6 +291,27 @@ enum TeamSyncOutcome: Equatable, Sendable {
     /// An explicit failure or missing permission — the case where the hand-written roster wins
     /// over a stale cache.
     case failed(reason: String)
+
+    /// What a reader should pass to `resolveTeamMembers` for a roster that was last handled by a
+    /// *write*, not by this pass. A socket read never fetches, so it reports the cache's own state.
+    ///
+    /// **Only a recorded failure is forwarded; a recorded success becomes `.notAttempted`.** This
+    /// is not an oversight: `resolveTeamMembers`'s `.succeeded` branch answers `stale: false`
+    /// without consulting `lastSyncedAt`, so a `.succeeded(at:)` here would present *any* old sync
+    /// as freshly synced. Freshness is the timestamp's job, and that check lives in the
+    /// `.notAttempted` branch (`cacheFresh`). So a reader says "no fetch ran this pass" and lets
+    /// the cache decide; a failure still degrades the roster immediately.
+    ///
+    /// `lastFailure` and `lastSyncedAt` are both non-nil after an ordinary failure — that is the
+    /// design, not a broken record: the failure is recorded beside the roster it did not replace.
+    /// Failure therefore wins here, and the "a success must clear the failure" guarantee is
+    /// enforced where the write happens (`TeamMemberSync.record`), not by guessing from this pair.
+    static func derive(lastFailure: TeamSyncFailure?, lastSyncedAt: Date?) -> TeamSyncOutcome {
+        if let lastFailure {
+            return .failed(reason: lastFailure.reason)
+        }
+        return .notAttempted
+    }
 }
 
 /// A member as the UI needs it: canonical casing, display name and SLA already resolved.
@@ -623,6 +667,12 @@ struct TeamOpsInput: Equatable, Sendable {
     var rules: BlockerRules
     /// What happened to the team-roster sync in this pass. Passed in rather than observed, so the
     /// roster precedence stays a pure function of the input.
+    ///
+    /// Deliberately has no default. `.notAttempted` is a *statement* ("no sync ran for this
+    /// profile"), not the absence of one: with it as the default, a caller that forgot to pass the
+    /// outcome still compiled, and every report then claimed the roster had never synced while it
+    /// had. A missing value has to be a compile error, because nothing downstream can tell it from
+    /// a real "never attempted".
     var syncOutcome: TeamSyncOutcome
     /// Injected: the aggregator never reads a clock.
     var now: Date
@@ -635,7 +685,7 @@ struct TeamOpsInput: Equatable, Sendable {
         allPRs: [PRSnapshot],
         visiblePRIDs: Set<PRKey>,
         rules: BlockerRules = BlockerRules(),
-        syncOutcome: TeamSyncOutcome = .notAttempted,
+        syncOutcome: TeamSyncOutcome,
         now: Date,
         calendar: Calendar
     ) {

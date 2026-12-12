@@ -114,6 +114,158 @@ final class ProfileViewsStoreTests: XCTestCase {
         XCTAssertFalse(views(store, "profile-b").contains { $0.id == "view-b2" })
     }
 
+    /// The pin only holds if a write answers the named profile exactly. If that profile has been
+    /// deleted since the draft was opened, the write is refused — never redirected into whichever
+    /// profile is active now, which would silently overwrite another profile's views.
+    func testWritingToADeletedProfileIsRefusedAndNothingChanges() throws {
+        try seedTwoProfiles()
+        let store = profileStore()
+        let a = ProfileViewsStore(store: store, profileID: { "profile-a" })
+
+        var document = store.snapshot().document
+        document.profiles.removeAll { $0.id == "profile-a" }
+        document.activeProfileID = "profile-b"
+        _ = try store.applyProfiles(document, expectedRevision: store.snapshot().revision)
+
+        let activeBefore = store.snapshot().document.activeProfileID
+        let bBefore = views(store, "profile-b").map(\.id)
+        let revision = store.snapshot().revision
+
+        XCTAssertThrowsError(try a.applyViews([search(id: "view-a2")], expectedRevision: revision)) {
+            XCTAssertEqual($0 as? SavedViewsStoreError, .unknownView("profile-a"))
+        }
+        XCTAssertEqual(store.snapshot().document.activeProfileID, activeBefore, "active profile must not move")
+        XCTAssertEqual(views(store, "profile-b").map(\.id), bBefore, "another profile's views must not be overwritten")
+        XCTAssertFalse(views(store, "profile-b").contains { $0.id == "view-a2" })
+    }
+
+    // MARK: - Profile pill visibility (S1 / S2)
+
+    @MainActor
+    func testSwitcherIsHiddenWithASingleProfile() {
+        let model = ProfilePillModel()
+        model.refresh(from: profileStore()) // first launch derives one profile
+        XCTAssertEqual(model.profiles.count, 1)
+        XCTAssertFalse(model.showsSwitcher, "S1: one profile keeps the panel unchanged")
+    }
+
+    @MainActor
+    func testSwitcherShowsBothProfilesAndMarksTheActiveOne() throws {
+        try seedTwoProfiles()
+        let model = ProfilePillModel()
+        model.refresh(from: profileStore())
+        XCTAssertTrue(model.showsSwitcher)
+        XCTAssertEqual(model.profiles.map(\.id), ["profile-a", "profile-b"])
+        XCTAssertEqual(model.activeProfileID, "profile-a")
+    }
+
+    @MainActor
+    func testPillReflectsAProfileChangedOutsideTheButton() throws {
+        try seedTwoProfiles()
+        let store = profileStore()
+        let model = ProfilePillModel()
+        model.refresh(from: store)
+        let first = model.activeProfileID
+        XCTAssertEqual(first, "profile-a")
+        // A socket switch changes the file's active profile without going through the pill.
+        _ = try store.use(profileID: "profile-b", expectedRevision: store.snapshot().revision)
+        model.refresh(from: store)
+        let after = model.activeProfileID
+        XCTAssertEqual(after, "profile-b", "the pill follows the store, not its own button")
+    }
+
+    @MainActor
+    func testPillFollowsTheAdoptedDocumentNotASecondRead() throws {
+        try seedTwoProfiles()
+        let store = profileStore()
+        // Disk says B, but the document a caller already holds names A.
+        _ = try store.use(profileID: "profile-b", expectedRevision: store.snapshot().revision)
+        var document = store.snapshot().document
+        document.activeProfileID = "profile-a"
+        let model = ProfilePillModel()
+        model.refresh(from: document)
+        let shown = model.activeProfileID
+        XCTAssertEqual(shown, "profile-a",
+                       "the pill follows the adopted document, not a second read of the store")
+    }
+
+    // MARK: - (b) the editor says which profile it edits, and keeps saying it
+
+    @MainActor
+    func testEditingProfileLabelIsPinnedAndSurvivesASwitch() throws {
+        try seedTwoProfiles()
+        let store = profileStore()
+        // The editor for profile A, pinned at open time, as defaultStore() does.
+        let pinned = "profile-a"
+        let model = SettingsViewsModel(
+            store: ProfileViewsStore(store: store, profileID: { pinned })
+        )
+        XCTAssertEqual(model.editingProfileTitle, "A")
+
+        // Switch the active profile underneath the open editor.
+        _ = try store.use(profileID: "profile-b", expectedRevision: store.snapshot().revision)
+
+        // (b): the label still says A. That a save reaches A is proven separately, by
+        // testEditWritesOnlyTheTargetProfile; this case is about the label only.
+        XCTAssertEqual(model.editingProfileTitle, "A", "the label must not follow the active profile")
+        XCTAssertEqual(views(store, "profile-a").map(\.id), ["view-a"])
+        XCTAssertEqual(views(store, "profile-b").map(\.id), ["view-b"])
+    }
+
+    /// A profile deleted under an open editor is the one moment the label has to warn: Save will
+    /// refuse with `unknownView`, and a plain name would read like an ordinary profile.
+    func testEditingProfileLabelMarksADeletedProfileAsMissing() throws {
+        try seedTwoProfiles()
+        let store = profileStore()
+        let model = SettingsViewsModel(
+            store: ProfileViewsStore(store: store, profileID: { "profile-gone" })
+        )
+        XCTAssertEqual(model.editingProfileTitle, "profile-gone (missing)")
+
+        // Delete A while an editor for A is open: the label says missing rather than "A".
+        let pinnedA = SettingsViewsModel(
+            store: ProfileViewsStore(store: store, profileID: { "profile-a" })
+        )
+        XCTAssertEqual(pinnedA.editingProfileTitle, "A")
+        var document = store.snapshot().document
+        document.profiles.removeAll { $0.id == "profile-a" }
+        document.activeProfileID = "profile-b"
+        _ = try store.applyProfiles(document, expectedRevision: store.snapshot().revision)
+        XCTAssertEqual(pinnedA.editingProfileTitle, "profile-a (missing)")
+    }
+
+    // MARK: - The switch action (ProfileSwitch)
+
+    func testSwitchCommitsTheChoiceAndActivates() throws {
+        try seedTwoProfiles()
+        let store = profileStore()
+        var activated = 0
+        try ProfileSwitch.commit("profile-b", in: store) { activated += 1 }
+        XCTAssertEqual(store.snapshot().document.activeProfileID, "profile-b")
+        XCTAssertEqual(activated, 1)
+    }
+
+    func testSwitchingToTheActiveProfileActivatesButWritesNothing() throws {
+        try seedTwoProfiles()
+        let store = profileStore()
+        let revision = store.snapshot().revision
+        var activated = 0
+        try ProfileSwitch.commit("profile-a", in: store) { activated += 1 } // already active
+        XCTAssertEqual(store.snapshot().revision, revision, "same-id switch writes nothing")
+        XCTAssertEqual(store.snapshot().document.activeProfileID, "profile-a")
+        XCTAssertEqual(activated, 1, "but the activation entry still runs, for retry")
+    }
+
+    func testSwitchToAMissingProfileThrowsWithoutActivating() throws {
+        try seedTwoProfiles()
+        let store = profileStore()
+        let before = store.snapshot().document.activeProfileID
+        var activated = 0
+        XCTAssertThrowsError(try ProfileSwitch.commit("missing", in: store) { activated += 1 })
+        XCTAssertEqual(activated, 0, "a refused switch must not arm")
+        XCTAssertEqual(store.snapshot().document.activeProfileID, before)
+    }
+
     // MARK: - §2.6: after migration views.json is read-only history
 
     func testWritingAProfileDoesNotTouchViewsJSONBytes() throws {

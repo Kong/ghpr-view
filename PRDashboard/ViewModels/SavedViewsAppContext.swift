@@ -118,7 +118,11 @@ final class SavedViewsAppContext {
         load: SavedViewLoadState = .received,
         rows: SavedViewRowSnapshotLookup.Index? = nil,
         slotReadings: [String: SlotReading] = [:],
-        ticket: RefreshTicket? = nil
+        ticket: RefreshTicket? = nil,
+        // Team Ops is published with the round it describes and nowhere else. Publishing it after
+        // `refresh` returned would let a round that was just discarded still overwrite the window
+        // with the previous activation's numbers (Jonathan).
+        teamOps: SavedViewWorkspaceModel.TeamOpsRound? = nil
     ) {
         // A round is judged by the activation it was started under, not by the profile it names
         // (§3.3). A round nobody stamped belongs to the activation running now, which is what
@@ -147,6 +151,9 @@ final class SavedViewsAppContext {
         lastRowIndex = rows
         // The workspace queries the same table as the panel: one index, two surfaces.
         workspace.setRowIndex(rows)
+        // Nil is a real answer here: a personal profile has no Team Ops, so a presented round
+        // clears the previous profile's summary rather than leaving it under the new name.
+        workspace.setTeamOpsRound(teamOps)
         loadState = load
         push(evaluation: evaluation, load: load)
     }
@@ -159,6 +166,16 @@ final class SavedViewsAppContext {
     func activateProfile(_ profileID: String, profileCount: Int, behaviors: [String: InactiveBehavior]) -> Bool {
         let before = profileActivation.generation
         profileActivation.activate(profileID)
+        // The numbers on the Team Ops page belong to the profile that was active when they were
+        // published. A real switch clears them here, so the window shows "not read yet" until the
+        // new profile's round arrives instead of the old profile's totals under the new name.
+        if profileActivation.generation != before {
+            workspace.setTeamOpsRound(nil)
+        }
+        // The shared UI state is per profile (§3.1). Moving the scope here keeps the two facts —
+        // which profile is active, and which profile's selection is drawn — changing together: the
+        // scope has no other writer.
+        controller.setProfileScope(profileID)
         profileActivation = ProfileActivation(
             activeProfileID: profileActivation.activeProfileID,
             profileCount: profileCount,

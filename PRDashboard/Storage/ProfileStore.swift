@@ -91,6 +91,13 @@ final class ProfileStore {
     static let fileName = ProfilesDocument.fileName
     /// Exposed for the schema migration and for tests that must place a file next to it.
     static let legacyViewsFileName = SavedViewsStore.fileName
+    /// Posted after **any** instance performs the first `profiles.json` write — the moment §2.6 picks
+    /// for moving the shared UI state into its per-profile shape.
+    ///
+    /// A notification rather than a closure on one store: the first write can come from any of the
+    /// app's instances (the profile editor builds its own), and a callback held by one of them would
+    /// silently miss it.
+    static let didMaterialiseNotification = Notification.Name("PRDashboard.ProfileStore.didMaterialiseProfilesFile")
 
     let directory: URL
     private let fileManager: FileManager
@@ -428,7 +435,9 @@ final class ProfileStore {
         if !fileExists {
             try backupLegacyIfNeeded(readLegacyUnlocked())
         }
-        return try write(next, replacing: read, extras: current.extras)
+        let written = try write(next, replacing: read, extras: current.extras)
+        if !fileExists { NotificationCenter.default.post(name: Self.didMaterialiseNotification, object: nil) }
+        return written
     }
 
     private func write(

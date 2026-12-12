@@ -25,6 +25,9 @@ final class TeamOpsAggregatorTests: XCTestCase {
             allPRs: prs,
             visiblePRIDs: visible ?? Set(prs.map(PRKey.init)),
             rules: rules,
+            // Explicit, not a default: a caller must state what the sync did, so "forgot to pass
+            // it" cannot masquerade as "no sync was attempted".
+            syncOutcome: .notAttempted,
             now: now,
             calendar: calendar
         )

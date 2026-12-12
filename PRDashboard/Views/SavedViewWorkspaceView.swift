@@ -12,6 +12,14 @@ import SwiftUI
 struct SavedViewWorkspaceView: View {
     @ObservedObject var model: SavedViewWorkspaceModel
     @State private var viewID: String?
+    @State private var mode: Mode = .views
+
+    /// The two things this window can show. Team Ops is offered only when the active profile has a
+    /// team roster, so a personal profile never gets a tab that can only say "no team".
+    private enum Mode: Hashable {
+        case views
+        case teamOps
+    }
 
     /// Open the window on one view; `nil` starts with nothing selected.
     init(model: SavedViewWorkspaceModel, initialViewID: String? = nil) {
@@ -20,20 +28,47 @@ struct SavedViewWorkspaceView: View {
     }
 
     var body: some View {
-        HSplitView {
-            sidebar
-                .frame(minWidth: 180, idealWidth: 220, maxWidth: 320)
-            rowsColumn
-                .frame(minWidth: 320, idealWidth: 520)
-            detailColumn
-                .frame(minWidth: 260, idealWidth: 360, maxWidth: 560)
+        VStack(spacing: 0) {
+            if model.hasTeamOps {
+                Picker("Workspace", selection: $mode) {
+                    Text("Views").tag(Mode.views)
+                    Text("Team Ops").tag(Mode.teamOps)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .padding(.vertical, 6)
+                .accessibilityIdentifier("workspace-mode")
+                Divider()
+            }
+            if mode == .teamOps, model.hasTeamOps {
+                TeamOpsView(summary: model.teamOps(for: currentViewID))
+                    .accessibilityIdentifier("workspace-team-ops")
+            } else {
+                HSplitView {
+                    sidebar
+                        .frame(minWidth: 180, idealWidth: 220, maxWidth: 320)
+                    rowsColumn
+                        .frame(minWidth: 320, idealWidth: 520)
+                    detailColumn
+                        .frame(minWidth: 260, idealWidth: 360, maxWidth: 560)
+                }
+            }
         }
         .frame(minWidth: 820, minHeight: 460)
         // No identifiers of my own here. Two were added for a UI case and both turned out to be absent
         // from the accessibility tree — an identifier on `HSplitView` and one on a zero-size,
         // transparent `Text` — so a case asserting them could never pass for the right reason. The
         // window carries its own identifier and the sidebar already exposes which row is selected.
-        .onAppear { if viewID == nil { viewID = model.switcherItems().first?.viewID } }
+        .onAppear {
+            if viewID == nil { viewID = model.switcherItems().first?.viewID }
+            // A personal profile has no Team Ops: leaving the mode on it would show an empty pane
+            // after a switch.
+            if !model.hasTeamOps { mode = .views }
+        }
+        .onChange(of: model.hasTeamOps) { hasTeamOps in
+            if !hasTeamOps { mode = .views }
+        }
     }
 
     // MARK: - Left

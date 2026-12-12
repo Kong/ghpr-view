@@ -57,46 +57,59 @@ extension SavedViewRowRef: Comparable {
 
 /// The whole shared state. One document, so a partial write cannot leave a selection pointing at a
 /// filter that was never stored.
+///
+/// Version 2 adds the profile dimension the contract requires (§2.6 / §3.1): every one of the four
+/// keys is nested under the profile it belongs to, because a filter, a pin order or a scroll anchor
+/// describes a view **of one profile** and carrying one profile's state into another would point at
+/// rows that are not in its catalog. A profile that never had state reads as empty; nothing is
+/// copied from the global v1 keys except during the migration below.
 struct SavedViewUIState: Equatable, Sendable {
-    static let currentVersion = 1
+    static let currentVersion = 2
+    /// The profile the pre-v2 global keys were folded into at migration time (§2.6).
+    static let defaultProfileID = ProfilesDocument.defaultProfileID
 
     var version: Int
-    /// Per surface, so a glance in the popover does not move the workspace.
-    private(set) var selectedBySurface: [SavedViewSurface: String]
-    /// Per view: the same view carries its filter into either surface.
-    private(set) var filterByView: [String: SavedViewQuickFilter]
-    /// Per view: pinned rows in the user's order. Empty means "no pins stored for this view".
-    private(set) var pinOrderByView: [String: SavedViewPinOrder]
-    /// Per view: the row a surface should bring back into sight.
-    private(set) var scrollAnchorByView: [String: SavedViewRowRef]
+    /// Per profile, per surface, so a glance in the popover does not move the workspace — in any
+    /// profile.
+    private(set) var selectionByProfile: [String: [SavedViewSurface: String]]
+    /// Per profile, per view: the same view carries its filter into either surface.
+    private(set) var filterByProfile: [String: [String: SavedViewQuickFilter]]
+    /// Per profile, per view: pinned rows in the user's order. Empty means "no pins stored here".
+    private(set) var pinOrderByProfile: [String: [String: SavedViewPinOrder]]
+    /// Per profile, per view: the row a surface should bring back into sight.
+    private(set) var scrollAnchorByProfile: [String: [String: SavedViewRowRef]]
 
     init(
         version: Int = SavedViewUIState.currentVersion,
-        selectedBySurface: [SavedViewSurface: String] = [:],
-        filterByView: [String: SavedViewQuickFilter] = [:],
-        pinOrderByView: [String: SavedViewPinOrder] = [:],
-        scrollAnchorByView: [String: SavedViewRowRef] = [:]
+        selectionByProfile: [String: [SavedViewSurface: String]] = [:],
+        filterByProfile: [String: [String: SavedViewQuickFilter]] = [:],
+        pinOrderByProfile: [String: [String: SavedViewPinOrder]] = [:],
+        scrollAnchorByProfile: [String: [String: SavedViewRowRef]] = [:]
     ) {
         self.version = version
-        self.selectedBySurface = selectedBySurface
-        self.filterByView = filterByView
-        self.pinOrderByView = pinOrderByView
-        self.scrollAnchorByView = scrollAnchorByView
+        self.selectionByProfile = selectionByProfile
+        self.filterByProfile = filterByProfile
+        self.pinOrderByProfile = pinOrderByProfile
+        self.scrollAnchorByProfile = scrollAnchorByProfile
     }
 
     // MARK: - Selection
 
-    func selectedViewID(on surface: SavedViewSurface) -> String? {
-        selectedBySurface[surface]
+    func selectedViewID(for profileID: String, on surface: SavedViewSurface) -> String? {
+        selectionByProfile[profileID]?[surface]
     }
 
     /// What this surface should show given the views that exist right now.
     ///
     /// The stored id is returned alongside the resolved one: a surface that is briefly loading its
     /// catalog must not report a fallback, and it can only tell the difference by seeing both.
-    func selection(on surface: SavedViewSurface, available: [SavedViewListItem]) -> SavedViewSelection {
+    func selection(
+        for profileID: String,
+        on surface: SavedViewSurface,
+        available: [SavedViewListItem]
+    ) -> SavedViewSelection {
         let visible = available.filter { !$0.isHidden }
-        let stored = selectedBySurface[surface]
+        let stored = selectionByProfile[profileID]?[surface]
         guard let stored, !stored.isEmpty else {
             return SavedViewSelection(
                 storedViewID: nil,
@@ -120,55 +133,67 @@ struct SavedViewUIState: Equatable, Sendable {
         visible.first { $0.isPinned } ?? visible.first
     }
 
-    mutating func select(_ viewID: String?, on surface: SavedViewSurface) {
+    mutating func select(_ viewID: String?, on surface: SavedViewSurface, for profileID: String) {
         if let viewID, !viewID.isEmpty {
-            selectedBySurface[surface] = viewID
+            selectionByProfile[profileID, default: [:]][surface] = viewID
         } else {
-            selectedBySurface.removeValue(forKey: surface)
+            selectionByProfile[profileID]?.removeValue(forKey: surface)
+            if selectionByProfile[profileID]?.isEmpty == true {
+                selectionByProfile.removeValue(forKey: profileID)
+            }
         }
     }
 
     // MARK: - Filter
 
     /// Missing means "no filter", never "a filter that excludes everything".
-    func filter(for viewID: String) -> SavedViewQuickFilter {
-        filterByView[viewID] ?? SavedViewQuickFilter()
+    func filter(for viewID: String, in profileID: String) -> SavedViewQuickFilter {
+        filterByProfile[profileID]?[viewID] ?? SavedViewQuickFilter()
     }
 
     /// Storing an empty filter removes the entry, so an unused view does not accumulate keys.
-    mutating func setFilter(_ filter: SavedViewQuickFilter, for viewID: String) {
+    mutating func setFilter(_ filter: SavedViewQuickFilter, for viewID: String, in profileID: String) {
         if filter.isEmpty {
-            filterByView.removeValue(forKey: viewID)
+            filterByProfile[profileID]?.removeValue(forKey: viewID)
+            if filterByProfile[profileID]?.isEmpty == true {
+                filterByProfile.removeValue(forKey: profileID)
+            }
         } else {
-            filterByView[viewID] = filter
+            filterByProfile[profileID, default: [:]][viewID] = filter
         }
     }
 
     // MARK: - Pin order
 
-    func pinOrder(for viewID: String) -> SavedViewPinOrder {
-        pinOrderByView[viewID] ?? SavedViewPinOrder()
+    func pinOrder(for viewID: String, in profileID: String) -> SavedViewPinOrder {
+        pinOrderByProfile[profileID]?[viewID] ?? SavedViewPinOrder()
     }
 
-    mutating func setPinOrder(_ order: SavedViewPinOrder, for viewID: String) {
+    mutating func setPinOrder(_ order: SavedViewPinOrder, for viewID: String, in profileID: String) {
         if order.isEmpty {
-            pinOrderByView.removeValue(forKey: viewID)
+            pinOrderByProfile[profileID]?.removeValue(forKey: viewID)
+            if pinOrderByProfile[profileID]?.isEmpty == true {
+                pinOrderByProfile.removeValue(forKey: profileID)
+            }
         } else {
-            pinOrderByView[viewID] = order
+            pinOrderByProfile[profileID, default: [:]][viewID] = order
         }
     }
 
     // MARK: - Scroll anchor
 
-    func scrollAnchor(for viewID: String) -> SavedViewRowRef? {
-        scrollAnchorByView[viewID]
+    func scrollAnchor(for viewID: String, in profileID: String) -> SavedViewRowRef? {
+        scrollAnchorByProfile[profileID]?[viewID]
     }
 
-    mutating func setScrollAnchor(_ ref: SavedViewRowRef?, for viewID: String) {
+    mutating func setScrollAnchor(_ ref: SavedViewRowRef?, for viewID: String, in profileID: String) {
         if let ref {
-            scrollAnchorByView[viewID] = ref
+            scrollAnchorByProfile[profileID, default: [:]][viewID] = ref
         } else {
-            scrollAnchorByView.removeValue(forKey: viewID)
+            scrollAnchorByProfile[profileID]?.removeValue(forKey: viewID)
+            if scrollAnchorByProfile[profileID]?.isEmpty == true {
+                scrollAnchorByProfile.removeValue(forKey: profileID)
+            }
         }
     }
 
@@ -181,10 +206,16 @@ struct SavedViewUIState: Equatable, Sendable {
     /// failed to load or has not finished loading says nothing about deletions. Absence from one
     /// refresh pass is likewise not a deletion. Pruning on any of those would silently discard a
     /// filter, a pin order or a scroll anchor the user still expects to find.
-    mutating func pruneViewsDeletedFromCatalog(keeping viewIDs: Set<String>) {
-        filterByView = filterByView.filter { viewIDs.contains($0.key) }
-        pinOrderByView = pinOrderByView.filter { viewIDs.contains($0.key) }
-        scrollAnchorByView = scrollAnchorByView.filter { viewIDs.contains($0.key) }
+    mutating func pruneViewsDeletedFromCatalog(keeping viewIDs: Set<String>, in profileID: String) {
+        if let kept = filterByProfile[profileID]?.filter({ viewIDs.contains($0.key) }) {
+            if kept.isEmpty { filterByProfile.removeValue(forKey: profileID) } else { filterByProfile[profileID] = kept }
+        }
+        if let kept = pinOrderByProfile[profileID]?.filter({ viewIDs.contains($0.key) }) {
+            if kept.isEmpty { pinOrderByProfile.removeValue(forKey: profileID) } else { pinOrderByProfile[profileID] = kept }
+        }
+        if let kept = scrollAnchorByProfile[profileID]?.filter({ viewIDs.contains($0.key) }) {
+            if kept.isEmpty { scrollAnchorByProfile.removeValue(forKey: profileID) } else { scrollAnchorByProfile[profileID] = kept }
+        }
         // The stored selection is deliberately kept: a hidden or temporarily missing view must come
         // back when it reappears, rather than being erased by one transient catalog.
     }
@@ -198,6 +229,11 @@ struct SavedViewUIState: Equatable, Sendable {
 extension SavedViewUIState: Codable {
     private enum CodingKeys: String, CodingKey {
         case version
+        case selectionByProfile
+        case filterByProfile
+        case pinOrderByProfile
+        case scrollAnchorByProfile
+        // Version 1 keys. Decoded for the migration and never written again.
         case selectedBySurface
         case filterByView
         case pinOrderByView
@@ -206,29 +242,57 @@ extension SavedViewUIState: Codable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        version = try container.decodeIfPresent(Int.self, forKey: .version) ?? Self.currentVersion
+        let decodedVersion = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
 
+        guard decodedVersion < Self.currentVersion else {
+            version = decodedVersion
+            let rawSelection = try container
+                .decodeIfPresent([String: [String: String]].self, forKey: .selectionByProfile) ?? [:]
+            selectionByProfile = rawSelection.mapValues { raw in
+                Dictionary(uniqueKeysWithValues: raw.compactMap { key, value in
+                    guard let surface = SavedViewSurface(rawValue: key) else { return nil }
+                    return (surface, value)
+                })
+            }
+            filterByProfile = try container
+                .decodeIfPresent([String: [String: SavedViewQuickFilter]].self, forKey: .filterByProfile) ?? [:]
+            pinOrderByProfile = try container
+                .decodeIfPresent([String: [String: SavedViewPinOrder]].self, forKey: .pinOrderByProfile) ?? [:]
+            scrollAnchorByProfile = try container
+                .decodeIfPresent([String: [String: SavedViewRowRef]].self, forKey: .scrollAnchorByProfile) ?? [:]
+            return
+        }
+
+        // Version 1: four global keys, written when there was one profile. §2.6 folds them into
+        // `personal-default`; every other profile starts empty rather than inheriting them.
+        version = Self.currentVersion
         let rawSelection = try container.decodeIfPresent([String: String].self, forKey: .selectedBySurface) ?? [:]
-        selectedBySurface = Dictionary(
+        let surfaces: [SavedViewSurface: String] = Dictionary(
             uniqueKeysWithValues: rawSelection.compactMap { key, value in
                 guard let surface = SavedViewSurface(rawValue: key) else { return nil }
                 return (surface, value)
             }
         )
-        filterByView = try container.decodeIfPresent([String: SavedViewQuickFilter].self, forKey: .filterByView) ?? [:]
-        pinOrderByView = try container.decodeIfPresent([String: SavedViewPinOrder].self, forKey: .pinOrderByView) ?? [:]
-        scrollAnchorByView = try container.decodeIfPresent([String: SavedViewRowRef].self, forKey: .scrollAnchorByView) ?? [:]
+        let legacyFilters = try container.decodeIfPresent([String: SavedViewQuickFilter].self, forKey: .filterByView) ?? [:]
+        let legacyPins = try container.decodeIfPresent([String: SavedViewPinOrder].self, forKey: .pinOrderByView) ?? [:]
+        let legacyAnchors = try container.decodeIfPresent([String: SavedViewRowRef].self, forKey: .scrollAnchorByView) ?? [:]
+        selectionByProfile = surfaces.isEmpty ? [:] : [Self.defaultProfileID: surfaces]
+        filterByProfile = legacyFilters.isEmpty ? [:] : [Self.defaultProfileID: legacyFilters]
+        pinOrderByProfile = legacyPins.isEmpty ? [:] : [Self.defaultProfileID: legacyPins]
+        scrollAnchorByProfile = legacyAnchors.isEmpty ? [:] : [Self.defaultProfileID: legacyAnchors]
     }
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(version, forKey: .version)
         try container.encode(
-            Dictionary(uniqueKeysWithValues: selectedBySurface.map { ($0.key.rawValue, $0.value) }),
-            forKey: .selectedBySurface
+            selectionByProfile.mapValues { bySurface in
+                Dictionary(uniqueKeysWithValues: bySurface.map { ($0.key.rawValue, $0.value) })
+            },
+            forKey: .selectionByProfile
         )
-        try container.encode(filterByView, forKey: .filterByView)
-        try container.encode(pinOrderByView, forKey: .pinOrderByView)
-        try container.encode(scrollAnchorByView, forKey: .scrollAnchorByView)
+        try container.encode(filterByProfile, forKey: .filterByProfile)
+        try container.encode(pinOrderByProfile, forKey: .pinOrderByProfile)
+        try container.encode(scrollAnchorByProfile, forKey: .scrollAnchorByProfile)
     }
 }

@@ -2764,6 +2764,38 @@ final class GitHubAPIClient: ObservableObject {
         }
     }
 
+    /// Every login in a GitHub team, paged.
+    ///
+    /// Used by the roster sync, which decides *whether* to ask (see `TeamMemberSync`) and records
+    /// the answer; this only does the asking. An empty array is returned as-is rather than thrown:
+    /// what an empty answer means is the sync's decision, not the client's.
+    func fetchTeamMemberLogins(org: String, slug: String) async throws -> [String] {
+        var logins: [String] = []
+        var page = 1
+        // GitHub caps team members at 100 per page; a short page is the last one.
+        while page <= 10 {
+            var components = URLComponents()
+            components.scheme = "https"
+            components.host = "api.github.com"
+            components.path = "/orgs/\(org)/teams/\(slug)/members"
+            components.queryItems = [
+                URLQueryItem(name: "per_page", value: "100"),
+                URLQueryItem(name: "page", value: String(page))
+            ]
+            guard let url = components.url else { throw APIError.unknown("unusable team members URL") }
+
+            let (data, response) = try await fetchREST(url)
+            guard response.statusCode == 200 else {
+                throw APIError.http(statusCode: response.statusCode)
+            }
+            let pageLogins = try TeamRosterResponse.logins(from: data)
+            logins.append(contentsOf: pageLogins)
+            if pageLogins.count < 100 { break }
+            page += 1
+        }
+        return logins
+    }
+
     private func fetchREST(_ url: URL) async throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: url)
         let requestToken = currentToken()

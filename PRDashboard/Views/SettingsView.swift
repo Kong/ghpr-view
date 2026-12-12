@@ -12,6 +12,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case general
     case pullRequests
     case views
+    case team
     case alerts
     case integrations
     case advanced
@@ -23,6 +24,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .general: return "General"
         case .pullRequests: return "Pull Requests"
         case .views: return "Views"
+        case .team: return "Team"
         case .alerts: return "Alerts"
         case .integrations: return "Integrations"
         case .advanced: return "Advanced"
@@ -34,6 +36,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .general: return "gearshape"
         case .pullRequests: return "list.bullet.rectangle"
         case .views: return "bookmark"
+        case .team: return "person.3"
         case .alerts: return "bell"
         case .integrations: return "puzzlepiece.extension"
         case .advanced: return "wrench.and.screwdriver"
@@ -547,6 +550,9 @@ struct SettingsContent: View {
     @StateObject private var viewsLeave = SettingsViewsLeaveGuard()
     @State private var showLeaveConfirmation = false
     @State private var viewsModel: SettingsViewsModel?
+    /// The active profile's roster. Read on open and again whenever its page is selected, since the
+    /// roster can change underneath the window.
+    @StateObject private var teamMembers = SettingsTeamMembersModel()
     @State private var showClearCacheConfirmation = false
     @State private var showAllEventCategories = false
 
@@ -569,6 +575,7 @@ struct SettingsContent: View {
                     showLeaveConfirmation = true
                 } else {
                     navigation.tab = tab
+                    if tab == .team { teamMembers.reload() }
                 }
             }
         )
@@ -685,6 +692,8 @@ struct SettingsContent: View {
                 if let viewsModel {
                     SettingsViewsSection(model: viewsModel)
                 }
+            case .team:
+                TeamMembersSettingsPage(model: teamMembers)
             case .alerts:
                 alertSettings
             case .integrations:
@@ -1509,6 +1518,13 @@ final class SettingsViewsModel: ObservableObject {
 
     private let previewProvider: PreviewProvider?
 
+    /// The profile this editor writes to, named for the page header (errata (b)).
+    ///
+    /// Read from `store.editingProfileID` — the same pinned id the write path uses — so the label
+    /// cannot disagree with the write target, and switching the active profile leaves it unchanged.
+    /// Nil when the store does not edit a named profile (the legacy single-file store).
+    var editingProfileTitle: String? { store.editingProfileName }
+
     init(store: (any ViewsCatalogStore)? = nil, previewProvider: PreviewProvider? = nil, onSaved: (() -> Void)? = nil) {
         self.store = store ?? Self.defaultStore()
         // An explicitly requested Debug fixture takes precedence over the wired app provider.
@@ -1910,6 +1926,14 @@ struct SettingsViewsSection: View {
 
     var body: some View {
         Section("Saved Views") {
+            if let title = model.editingProfileTitle {
+                // Says which profile a Save will reach. The editor is pinned to the profile it was
+                // opened under, so this must not follow the active profile.
+                Label("Editing profile: \(title)", systemImage: "person.crop.circle")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("settings-views-editing-profile")
+            }
             if model.isReadOnly {
                 Text("This file was written by a newer version of the app, so the views cannot be edited here.")
                     .foregroundStyle(.secondary)

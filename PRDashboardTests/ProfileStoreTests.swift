@@ -45,6 +45,29 @@ final class ProfileStoreTests: XCTestCase {
 
     // MARK: - First launch and migration (§2.6, #31, #32)
 
+    /// §2.6's trigger: the UI-state migration happens in the same action as the **first** write of
+    /// `profiles.json`, not on later ones — and not on a store instance that happens to be the one
+    /// the app keeps, since the profile editor writes through its own store.
+    func testTheFirstProfilesWritePostsTheMaterialiseNotificationExactlyOnce() throws {
+        let store = store()
+        var posts = 0
+        let token = NotificationCenter.default.addObserver(
+            forName: ProfileStore.didMaterialiseNotification,
+            object: nil,
+            queue: nil
+        ) { _ in posts += 1 }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        var document = store.snapshot().document
+        document.profiles[0].name = "First"
+        _ = try store.applyProfiles(document, expectedRevision: store.snapshot().revision)
+        XCTAssertEqual(posts, 1, "the file's creation is the migration moment")
+
+        document.profiles[0].name = "Second"
+        _ = try store.applyProfiles(document, expectedRevision: store.snapshot().revision)
+        XCTAssertEqual(posts, 1, "a later save must not run the migration again")
+    }
+
     func testFirstLaunchDerivesOnePersonalProfileAndWritesNothing() {
         let snapshot = store().snapshot()
 
