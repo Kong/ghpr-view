@@ -58,6 +58,14 @@ final class SavedViewsAppContext {
         )
     }
     private var loadState: SavedViewLoadState = .notYetRequested
+    /// The activation rounds are judged against. The app moves this when a profile is activated; a
+    /// round that carries an older generation is dropped here rather than reaching either surface.
+    ///
+    /// An empty id until something activates a profile, so a build with one profile keeps the
+    /// v1.9.0 behaviour without anybody setting it.
+    private(set) var profileActivation = ProfileActivation(activeProfileID: "")
+    /// How many rounds were dropped as stale. Visibility for tests and for a diagnostic line.
+    private(set) var discardedRounds = 0
 
     init(store: SavedViewsStore, controller: SavedViewUIStateController) {
         self.store = store
@@ -94,8 +102,19 @@ final class SavedViewsAppContext {
         evaluation: SavedViewsEvaluation,
         load: SavedViewLoadState = .received,
         rows: SavedViewRowSnapshotLookup.Index? = nil,
-        slotReadings: [String: SlotReading] = [:]
+        slotReadings: [String: SlotReading] = [:],
+        ticket: RefreshTicket? = nil
     ) {
+        // A round is judged by the activation it was started under, not by the profile it names
+        // (§3.3). A round nobody stamped belongs to the activation running now, which is what
+        // keeps every existing caller and every fixture behaving exactly as before.
+        let ticket = ticket ?? profileActivation.currentTicket()
+        guard profileActivation.disposition(for: ticket) != .discard else {
+            // Drop it whole: no evaluation, no rows, no badge, no notification. Recording it in
+            // `noteLoad` would half-apply a round that belongs to an activation that is over.
+            discardedRounds += 1
+            return
+        }
         lastEvaluation = evaluation
         lastSlotReadings = slotReadings
         lastRowIndex = rows
@@ -103,6 +122,23 @@ final class SavedViewsAppContext {
         workspace.setRowIndex(rows)
         loadState = load
         push(evaluation: evaluation, load: load)
+    }
+
+    /// Move to a profile, which is what makes every round in flight belong to an activation that
+    /// is over. Switching to the profile already active is not a switch and changes nothing.
+    func activateProfile(_ profileID: String, profileCount: Int, behaviors: [String: InactiveBehavior]) {
+        profileActivation.activate(profileID)
+        profileActivation = ProfileActivation(
+            activeProfileID: profileActivation.activeProfileID,
+            profileCount: profileCount,
+            behaviors: behaviors,
+            generation: profileActivation.generation
+        )
+    }
+
+    /// The ticket a round started right now must carry, for whoever starts one.
+    func currentRefreshTicket(for profileID: String? = nil) -> RefreshTicket {
+        profileActivation.currentTicket(for: profileID)
     }
 
     /// Record that a read is in flight or failed, without changing the views.

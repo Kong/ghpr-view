@@ -17,6 +17,66 @@ final class SavedViewsAppContextTests: XCTestCase {
         if let directory { try? FileManager.default.removeItem(at: directory) }
     }
 
+    // MARK: - §3.3 the refresh chain
+
+    private func freshnessContext() -> SavedViewsAppContext {
+        SavedViewsAppContext.applyingFixture(
+            SavedViewsFixtureSeed(views: [definition("alpha")], evaluations: [:], load: .notYetRequested),
+            directory: directory
+        )
+    }
+
+    private func shown(_ context: SavedViewsAppContext) -> [Int]? {
+        context.workspace.columns(for: "alpha")?.rows.map(\.ref.number)
+    }
+
+    /// A → B → A with the first A's round arriving last: the shape Jonathan asked for by name,
+    /// driven through the same `refresh(...)` the app calls. The late round names the profile that
+    /// is on screen and belongs to an activation that is over, so anything comparing ids accepts it.
+    func testARoundFromThePreviousActivationOfTheSameProfileDoesNotReachTheSurfaces() {
+        let context = freshnessContext()
+        context.activateProfile("a", profileCount: 2, behaviors: [:])
+        let whileOnFirstA = context.currentRefreshTicket()
+
+        context.refresh(evaluation: round([evaluation("alpha", prs: [1])]))
+        XCTAssertEqual(shown(context), [1])
+        XCTAssertEqual(context.coordinator.rendered(viewID: "alpha", on: .menuBar)?.allRows.map(\.ref.number), [1])
+
+        context.activateProfile("b", profileCount: 2, behaviors: [:])
+        context.refresh(evaluation: round([evaluation("alpha", prs: [2])]))
+        XCTAssertEqual(shown(context), [2])
+
+        context.activateProfile("a", profileCount: 2, behaviors: [:])
+        context.refresh(evaluation: round([evaluation("alpha", prs: [9])]), ticket: whileOnFirstA)
+
+        XCTAssertEqual(context.discardedRounds, 1)
+        XCTAssertEqual(shown(context), [2], "the surfaces still show the round of the current activation")
+        XCTAssertEqual(context.coordinator.rendered(viewID: "alpha", on: .menuBar)?.allRows.map(\.ref.number), [2])
+
+        context.refresh(evaluation: round([evaluation("alpha", prs: [3])]))
+        XCTAssertEqual(shown(context), [3], "and a round of the current activation is still accepted")
+        XCTAssertEqual(context.discardedRounds, 1)
+    }
+
+    func testActivatingTheProfileAlreadyActiveDoesNotInvalidateAStartedRound() {
+        let context = freshnessContext()
+        context.activateProfile("a", profileCount: 2, behaviors: [:])
+        let started = context.currentRefreshTicket()
+        context.activateProfile("a", profileCount: 2, behaviors: [:])
+
+        context.refresh(evaluation: round([evaluation("alpha", prs: [4])]), ticket: started)
+
+        XCTAssertEqual(context.discardedRounds, 0, "a no-op switch is not a switch")
+        XCTAssertEqual(shown(context), [4])
+    }
+
+    func testARoundNobodyStampedIsAcceptedSoOneProfileBehavesAsBefore() {
+        let context = freshnessContext()
+        context.refresh(evaluation: round([evaluation("alpha", prs: [5])]))
+        XCTAssertEqual(context.discardedRounds, 0)
+        XCTAssertEqual(shown(context), [5])
+    }
+
     // MARK: - Fixtures
 
     private func makeContext() -> SavedViewsAppContext {
