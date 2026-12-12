@@ -17,14 +17,19 @@ enum ProfilesService {
         store: ProfileStore,
         prs: () -> [PRSnapshot],
         calendar: Calendar = .current,
-        now: Date = Date()
+        now: Date = Date(),
+        // Called with the new active profile after a `profile_use` that actually changed it.
+        // The app connects this to the shared activation entry, so a switch made over the socket
+        // re-arms the refresh gate exactly like a switch made in the UI (Jonathan 4e062668,
+        // KongPilot 23521d75). A same-ID no-op does not fire: it must keep the generation.
+        onProfileSwitched: (String) -> Void = { _ in }
     ) -> LocalAPIResponse {
         switch command {
         case .profilesList:
             return .success(profiles: payload(from: store.snapshot(), now: now))
 
         case .profileUse:
-            return use(request, store: store, now: now)
+            return use(request, store: store, now: now, onProfileSwitched: onProfileSwitched)
 
         case .teamLoad, .teamBottlenecks:
             return team(request, store: store, prs: prs(), calendar: calendar, now: now)
@@ -50,7 +55,8 @@ enum ProfilesService {
     private static func use(
         _ request: LocalAPIRequest,
         store: ProfileStore,
-        now: Date
+        now: Date,
+        onProfileSwitched: (String) -> Void
     ) -> LocalAPIResponse {
         // A write must be prepared against a revision the caller actually read (§5.4). Filling it
         // in here would look like a compare-and-swap while removing the "did anything change
@@ -65,8 +71,12 @@ enum ProfilesService {
         guard let profileID = request.profileID else {
             return .failure(code: .invalidRequest, message: "profile_use requires profileID.")
         }
+        let wasActive = store.snapshot().activeProfileID
         do {
             let snapshot = try store.use(profileID: profileID, expectedRevision: revision)
+            if wasActive != snapshot.activeProfileID {
+                onProfileSwitched(snapshot.activeProfileID)
+            }
             return .success(profiles: payload(from: snapshot, now: now))
         } catch {
             return failure(for: error)

@@ -155,6 +155,81 @@ final class ProfilesServiceTests: XCTestCase {
     /// The server must not fill in the revision for a caller that did not read one: doing so looks
     /// like a compare-and-swap while removing the question of whether anything changed since the
     /// caller looked (§5.4). The CLI reads `profiles_list` first instead.
+    // MARK: - The switch observer
+
+    private func respondReportingSwitches(
+        _ request: LocalAPIRequest,
+        store: ProfileStore,
+        into reported: @escaping (String) -> Void
+    ) -> LocalAPIResponse {
+        ProfilesService.respond(
+            to: request,
+            command: LocalAPICommand(rawValue: request.command) ?? .ping,
+            store: store,
+            prs: { [] },
+            now: now,
+            onProfileSwitched: reported
+        )
+    }
+
+    /// A switch made over the socket has to reach the refresh gate, or the gate keeps handing the
+    /// old profile's rounds to a window that already shows the new one.
+    func testASwitchOverTheSocketReportsTheProfileItSwitchedTo() throws {
+        let store = store()
+        let revision = try seed(document(), store: store)
+        var reported: [String] = []
+
+        let response = respondReportingSwitches(
+            LocalAPIRequest(command: .profileUse, profileID: "team-kong", expectedRevision: revision),
+            store: store,
+            into: { reported.append($0) }
+        )
+
+        XCTAssertTrue(response.ok)
+        XCTAssertEqual(reported, ["team-kong"])
+    }
+
+    /// Jonathan's rule: a same-ID no-op keeps the generation, so it must not look like a switch.
+    func testSwitchingToTheProfileThatIsAlreadyActiveReportsNothing() throws {
+        let store = store()
+        let revision = try seed(document(), store: store)
+        var reported: [String] = []
+
+        let response = respondReportingSwitches(
+            LocalAPIRequest(
+                command: .profileUse,
+                profileID: "personal-default",
+                expectedRevision: revision
+            ),
+            store: store,
+            into: { reported.append($0) }
+        )
+
+        XCTAssertTrue(response.ok)
+        XCTAssertEqual(reported, [], "a no-op must not re-arm the gate")
+    }
+
+    /// A refused switch changed nothing, so there is nothing to re-arm.
+    func testARefusedSwitchReportsNothing() throws {
+        let store = store()
+        let revision = try seed(document(), store: store)
+        var reported: [String] = []
+
+        let response = respondReportingSwitches(
+            LocalAPIRequest(
+                command: .profileUse,
+                profileID: "team-kong",
+                expectedRevision: revision &+ 1
+            ),
+            store: store,
+            into: { reported.append($0) }
+        )
+
+        XCTAssertFalse(response.ok)
+        XCTAssertEqual(response.error?.code, LocalAPIErrorCode.profileRevisionConflict.rawValue)
+        XCTAssertEqual(reported, [])
+    }
+
     func testAnUnpinnedSwitchIsRefusedSoTheCallerReadsFirst() throws {
         let store = store()
         let revision = try seed(document(), store: store)

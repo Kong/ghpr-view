@@ -14,6 +14,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// instance would still be correct — the store serialises on the file — but it would migrate
     /// and re-read for no reason.
     let profileStore = ProfileStore()
+
+    /// Called with the new active profile whenever a `profile_use` over the socket actually
+    /// switches it. The owner of the refresh gate sets this so a socket switch re-arms the gate;
+    /// nil means nothing on this side consumes switches yet, and the write stands alone.
+    var profileSwitchObserver: ((String) -> Void)?
     /// The one owner of the Saved Views feature for the app's surfaces. It reads `views.json` and is
     /// handed a round of evaluation; it never fetches. Created lazily so the panel can open without
     /// touching disk until it is actually wired.
@@ -394,6 +399,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 return service.respond(to: request, command: command)
             },
             profilesProvider: { [weak self] request, command in
+                // A switch made over the socket has to re-arm the refresh gate exactly like one
+                // made in the UI, or the gate keeps serving the old profile's rounds to a window
+                // that is already showing the new one. The observer is set by whoever owns that
+                // gate; until then a socket switch only changes the file.
                 // The socket reads and writes the same store the window does, so a switch made
                 // with `ghpr profile use` is the switch the person sees, and the read that
                 // follows on the same connection sees it (§5.4's write-then-read rule).
@@ -415,6 +424,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                             headers: SavedViewsRuntime.allRows(in: local)
                         )
                         return mapping.snapshots.keys.sorted().compactMap { mapping.snapshots[$0] }
+                    },
+                    onProfileSwitched: { [weak self] profileID in
+                        self?.profileSwitchObserver?(profileID)
                     }
                 )
             }
