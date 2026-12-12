@@ -79,6 +79,7 @@
 		C10000D8 /* SavedViewDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000D7 /* SavedViewDraft.swift */; };
 		C10000D9 /* SavedViewsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000D8 /* SavedViewsStore.swift */; };
 		C10000EA /* ProfileStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000EA /* ProfileStore.swift */; };
+		C10000EB /* TeamOpsAggregator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000EB /* TeamOpsAggregator.swift */; };
 		C1000101 /* BadgeCounter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000101 /* BadgeCounter.swift */; };
 		C1000102 /* SavedViewDigestScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000102 /* SavedViewDigestScheduler.swift */; };
 		C1000105 /* SavedViewAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000105 /* SavedViewAPI.swift */; };
@@ -215,6 +216,7 @@
 		F1200017 /* SavedViewRowSnapshotLookupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100017 /* SavedViewRowSnapshotLookupTests.swift */; };
 		F1200099 /* ProfilesMemberResolutionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100099 /* ProfilesMemberResolutionTests.swift */; };
 		F12000A1 /* ProfileStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11000A1 /* ProfileStoreTests.swift */; };
+		F12000A2 /* TeamOpsAggregatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11000A2 /* TeamOpsAggregatorTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -304,6 +306,7 @@
 		A20000D7 /* SavedViewDraft.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewDraft.swift; sourceTree = "<group>"; };
 		A20000D8 /* SavedViewsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsStore.swift; sourceTree = "<group>"; };
 		A20000EA /* ProfileStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileStore.swift; sourceTree = "<group>"; };
+		A20000EB /* TeamOpsAggregator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboard/Logic/TeamOpsAggregator.swift; sourceTree = SOURCE_ROOT; };
 		A2000101 /* BadgeCounter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BadgeCounter.swift; sourceTree = "<group>"; };
 		A2000102 /* SavedViewDigestScheduler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewDigestScheduler.swift; sourceTree = "<group>"; };
 		A2000105 /* SavedViewAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewAPI.swift; sourceTree = "<group>"; };
@@ -431,6 +434,7 @@
 		F1100017 /* SavedViewRowSnapshotLookupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/SavedViewRowSnapshotLookupTests.swift; sourceTree = SOURCE_ROOT; };
 		F1100099 /* ProfilesMemberResolutionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/ProfilesMemberResolutionTests.swift; sourceTree = SOURCE_ROOT; };
 		F11000A1 /* ProfileStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/ProfileStoreTests.swift; sourceTree = SOURCE_ROOT; };
+		F11000A2 /* TeamOpsAggregatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/TeamOpsAggregatorTests.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1051,6 +1055,7 @@
 				C10000D8 /* SavedViewDraft.swift in Sources */,
 				C10000D9 /* SavedViewsStore.swift in Sources */,
 				C10000EA /* ProfileStore.swift in Sources */,
+				C10000EB /* TeamOpsAggregator.swift in Sources */,
 				C1000101 /* BadgeCounter.swift in Sources */,
 				C1000102 /* SavedViewDigestScheduler.swift in Sources */,
 				C1000103 /* SavedViewSummary.swift in Sources */,
@@ -1129,6 +1134,7 @@
 				F1200017 /* SavedViewRowSnapshotLookupTests.swift in Sources */,
 				F1200099 /* ProfilesMemberResolutionTests.swift in Sources */,
 				F12000A1 /* ProfileStoreTests.swift in Sources */,
+				F12000A2 /* TeamOpsAggregatorTests.swift in Sources */,
 				AA110006 /* PRPanelPresentationTests.swift in Sources */,
 				F1200008 /* SavedViewUIStateTests.swift in Sources */,
 				F1200009 /* SavedViewQuickFilterTests.swift in Sources */,
