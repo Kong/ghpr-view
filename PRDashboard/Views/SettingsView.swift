@@ -1486,7 +1486,7 @@ final class SettingsViewsModel: ObservableObject {
     @Published private(set) var loadProblem: String?
     @Published var errorMessage: String?
 
-    private let store: SavedViewsStore
+    private let store: any ViewsCatalogStore
     /// Called after a save has actually been written, so the app can re-read the views it draws.
     /// Set by whoever owns the surfaces; the settings page does not reach into them.
     private let onSaved: (() -> Void)?
@@ -1509,7 +1509,7 @@ final class SettingsViewsModel: ObservableObject {
 
     private let previewProvider: PreviewProvider?
 
-    init(store: SavedViewsStore? = nil, previewProvider: PreviewProvider? = nil, onSaved: (() -> Void)? = nil) {
+    init(store: (any ViewsCatalogStore)? = nil, previewProvider: PreviewProvider? = nil, onSaved: (() -> Void)? = nil) {
         self.store = store ?? Self.defaultStore()
         // An explicitly requested Debug fixture takes precedence over the wired app provider.
         self.previewProvider = Self.fixturePreviewProvider() ?? previewProvider
@@ -1530,13 +1530,19 @@ final class SettingsViewsModel: ObservableObject {
 
     /// A UI test points `GHPR_VIEWS_DIR` at a temporary directory so a save never
     /// touches the real `views.json`; the shipped build always uses the default.
-    private static func defaultStore() -> SavedViewsStore {
+    ///
+    /// The shipped editor writes the profile's `views[]` in `profiles.json`. The profile the
+    /// editor was opened for is pinned here, at open time, so a Save after switching to another
+    /// profile still writes the profile the draft was edited under, not the one active at Save.
+    private static func defaultStore() -> any ViewsCatalogStore {
         #if DEBUG
         if let path = ProcessInfo.processInfo.environment["GHPR_VIEWS_DIR"], !path.isEmpty {
             return SavedViewsStore(directory: URL(fileURLWithPath: path, isDirectory: true))
         }
         #endif
-        return SavedViewsStore()
+        let profileStore = ProfileStore()
+        let pinned = profileStore.snapshot().document.activeProfileID
+        return ProfileViewsStore(store: profileStore, profileID: { pinned })
     }
 
     var hasChanges: Bool { draft != saved }

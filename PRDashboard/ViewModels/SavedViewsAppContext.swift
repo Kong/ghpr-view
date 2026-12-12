@@ -35,7 +35,7 @@ final class SavedViewsAppContext {
     /// Handed to the workspace window.
     let workspace: SavedViewWorkspaceModel
 
-    private let store: SavedViewsStore?
+    private let store: (any ViewsCatalogStore)?
     private let controller: SavedViewUIStateController
     private(set) var views: [SavedViewDefinition] = []
     private(set) var lastLoad: SavedViewsLoad?
@@ -82,7 +82,7 @@ final class SavedViewsAppContext {
         _ slotReadings: [String: SlotReading]
     ) -> Void)?
 
-    init(store: SavedViewsStore, controller: SavedViewUIStateController) {
+    init(store: any ViewsCatalogStore, controller: SavedViewUIStateController) {
         self.store = store
         self.controller = controller
         let coordinator = SavedViewsUICoordinator(controller: controller)

@@ -16,7 +16,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) lazy var savedViewsContext: SavedViewsAppContext = {
         let controller = SavedViewUIStateController(store: SavedViewUIStateStore())
         controller.load()
-        return SavedViewsAppContext(store: SavedViewsStore(), controller: controller)
+        // The live catalog is each profile's `views[]` in `profiles.json` (§2.6). The context
+        // follows the active profile; activation re-reads on the next round.
+        let views = ProfileViewsStore(store: savedViewsProfileStore, profileID: { [weak self] in
+            self?.savedViewsProfileStore.snapshot().document.activeProfileID
+        })
+        return SavedViewsAppContext(store: views, controller: controller)
     }()
     private var savedViewsWorkspaceWindow: NSWindow?
     var notificationManager: NotificationManager?
@@ -119,7 +124,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 // guard therefore wraps only the milestone read, not the push.
                 if let client = self.prManager?.apiClient {
                     await self.savedViewsRuntime.refreshMilestones(
-                        SavedViewsStore().load().document.views
+                        self.savedViewsContext.views
                     ) { repo, number in
                         let parts = repo.split(separator: "/")
                         guard parts.count == 2 else {
