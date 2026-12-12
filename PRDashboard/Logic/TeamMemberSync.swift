@@ -53,9 +53,16 @@ enum TeamMemberSync {
         case superseded
     }
 
-    /// Records a fetched roster. An empty answer is refused: "the team has nobody" would erase the
-    /// people the previous cache knows about and make the roster look empty, which §2.3 treats as
-    /// unavailable rather than as zero. A fetch that returns nothing is a failed fetch.
+    /// Records a fetched roster, including an empty one.
+    ///
+    /// An empty answer is an answer: the team has nobody. Recording it is what lets §2.3's
+    /// "unavailable, not zero people" state be reached at all, and what makes the pass converge —
+    /// refusing it would leave the last non-empty roster on screen looking merely old while every
+    /// refresh fetches and is refused again, forever.
+    ///
+    /// A fetch that *fails* is the different case, and it never reaches here: the caller catches it
+    /// and leaves the cache alone, so a network hiccup cannot erase the people the cache knows
+    /// about. The 24h window then decides when to try again.
     @discardableResult
     static func record(
         logins: [String],
@@ -68,9 +75,6 @@ enum TeamMemberSync {
         let cleaned = logins
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        guard !cleaned.isEmpty else {
-            throw RecordError.emptyRoster
-        }
 
         for _ in 0..<2 {
             let snapshot = store.snapshot()
@@ -99,9 +103,5 @@ enum TeamMemberSync {
             }
         }
         return .superseded
-    }
-
-    enum RecordError: Error, Equatable {
-        case emptyRoster
     }
 }

@@ -173,23 +173,55 @@ final class TeamMemberSyncTests: XCTestCase {
         XCTAssertEqual(written.lastSyncedAt, now)
     }
 
-    /// An empty answer would erase the people the previous cache knew about, and §2.3 reads an empty
-    /// roster as unavailable rather than as zero. It is a failed fetch, so nothing is written.
-    func testAnEmptyAnswerIsRefusedAndErasesNothing() throws {
+    /// An empty answer is the team having nobody, and it is recorded as such: refusing it would
+    /// leave the previous roster on screen looking merely old, and every refresh would fetch and be
+    /// refused again without ever settling.
+    func testAnEmptyAnswerIsRecordedAsTheTeamHavingNobody() throws {
         let store = store()
         try seed(document(cache: GitHubTeamCache(org: "kong", slug: "gateway", logins: ["alice"])), into: store)
 
-        XCTAssertThrowsError(try TeamMemberSync.record(
+        let result = try TeamMemberSync.record(
             logins: ["   "],
             org: "kong",
             slug: "gateway",
             at: now,
             store: store,
             profileID: "team-kong"
-        )) { error in
-            XCTAssertEqual(error as? TeamMemberSync.RecordError, .emptyRoster)
-        }
-        XCTAssertEqual(cache(store)?.logins, ["alice"])
+        )
+
+        XCTAssertEqual(result, .written)
+        XCTAssertEqual(cache(store)?.logins, [])
+        XCTAssertEqual(cache(store)?.lastSyncedAt, now, "the attempt is recorded, so the next one waits")
+    }
+
+    /// §2.3's third state exists to be reached: nobody in the remote team reads as "unavailable",
+    /// not as "zero people", and not as the people who used to be there.
+    func testAnEmptyRosterGivesTheUnavailableStateInsteadOfTheOldPeople() throws {
+        let store = store()
+        try seed(document(cache: GitHubTeamCache(org: "kong", slug: "gateway", logins: ["alice"])), into: store)
+        _ = try TeamMemberSync.record(
+            logins: [], org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
+        )
+
+        let context = try XCTUnwrap(
+            store.snapshot().document.profiles.first { $0.id == "team-kong" }?.teamContext
+        )
+        let resolved = resolveTeamMembers(context, sync: .succeeded(at: now), now: now)
+
+        XCTAssertTrue(resolved.isUnavailable)
+        XCTAssertTrue(resolved.members.isEmpty)
+        XCTAssertFalse(resolved.logins.contains("alice"), "the old people must not linger as if current")
+    }
+
+    /// A recorded empty answer converges: the next pass does not fetch again for 24h.
+    func testARecordedEmptyRosterIsNotDueAgainWithinTheWindow() throws {
+        let store = store()
+        try seed(document(cache: GitHubTeamCache(org: "kong", slug: "gateway", logins: ["alice"])), into: store)
+        _ = try TeamMemberSync.record(
+            logins: [], org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
+        )
+
+        XCTAssertEqual(TeamMemberSync.plan(store: store, profileID: "team-kong", now: now), .upToDate)
     }
 
     func testRecordingTheSameAnswerTwiceWritesOnce() throws {
