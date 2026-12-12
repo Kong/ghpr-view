@@ -223,3 +223,22 @@ final class ProfilesMemberResolutionTests: XCTestCase {
         XCTAssertEqual(document.resolvedActiveProfile?.id, "kept")
     }
 }
+
+/// The views must never turn "we could not compute this" into "0" (§4.2). The types make that
+/// unreachable; this pins the only display mapping so a future view cannot reintroduce it.
+final class TeamOpsCardFormatTests: XCTestCase {
+    func testValuesPrintAsNumbers() {
+        XCTAssertEqual(TeamOpsCardFormat.text(CardCount.value(0)), "0")
+        XCTAssertEqual(TeamOpsCardFormat.text(CardCount.value(3)), "3")
+        XCTAssertEqual(TeamOpsCardFormat.text(MedianHours.hours(0)), "0h")
+        XCTAssertEqual(TeamOpsCardFormat.text(MedianHours.hours(12)), "12h")
+    }
+
+    func testNumberlessStatesPrintAsDashNeverZero() {
+        XCTAssertEqual(TeamOpsCardFormat.text(CardCount.incomplete), TeamOpsCardFormat.placeholder)
+        XCTAssertEqual(TeamOpsCardFormat.text(CardCount.unavailable), TeamOpsCardFormat.placeholder)
+        XCTAssertEqual(TeamOpsCardFormat.text(MedianHours.noSamples), TeamOpsCardFormat.placeholder)
+        XCTAssertEqual(TeamOpsCardFormat.text(MedianHours.incomplete), TeamOpsCardFormat.placeholder)
+        XCTAssertNotEqual(TeamOpsCardFormat.text(CardCount.incomplete), "0")
+    }
+}

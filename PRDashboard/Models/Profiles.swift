@@ -681,3 +681,30 @@ struct TeamOpsSummary: Equatable, Sendable {
         self.scope = scope
     }
 }
+
+// MARK: - Presentation of numbers that may not have one
+
+/// Display strings for Team Ops numbers.
+///
+/// `CardCount`/`MedianHours` exist so "the source was incomplete" is a state *without* a number.
+/// The views therefore have exactly one way to print them, and it is this: `—` for every state
+/// that carries no number. There is deliberately no initializer that turns `.incomplete` into "0",
+/// so a card that could not be computed cannot be shown as a confident zero.
+enum TeamOpsCardFormat {
+    /// Shown for any state that has no number (incomplete source, unavailable, no samples).
+    static let placeholder = "—"
+
+    static func text(_ count: CardCount) -> String {
+        switch count {
+        case .value(let value): return String(value)
+        case .incomplete, .unavailable: return placeholder
+        }
+    }
+
+    static func text(_ median: MedianHours) -> String {
+        switch median {
+        case .hours(let hours): return "\(hours)h"
+        case .noSamples, .incomplete: return placeholder
+        }
+    }
+}
