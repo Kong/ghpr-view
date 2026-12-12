@@ -82,6 +82,14 @@ final class ProfileCLITests: XCTestCase {
         XCTAssertEqual(pr.command, .pr)
     }
 
+    func testAnEmptyProfileValueIsRefusedOnBothForms() {
+        for arguments in [["status", "--profile="], ["status", "--profile"]] {
+            XCTAssertThrowsError(try GHPRCLI.parse(arguments: arguments, environment: [:]), "\(arguments)") { error in
+                XCTAssertEqual(error as? GHPRCLIParseError, .usage("--profile requires a profile id."))
+            }
+        }
+    }
+
     func testWithoutTheFlagNoProfileIsClaimed() throws {
         let options = try GHPRCLI.parse(arguments: ["status"], environment: [:])
         XCTAssertNil(options.profileID, "the active profile is the app's to decide, not the CLI's")
