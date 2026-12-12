@@ -83,16 +83,24 @@ final class SavedViewsAppContextTests: XCTestCase {
         let badgeBefore = context.statusItemBadgeCount
 
         var handedOver: [(String, [Int])] = []
-        context.inactiveRoundSink = { profileID, evaluation in
+        var handedOverReadings: [[String: SlotReading]] = []
+        context.inactiveRoundSink = { profileID, evaluation, _, slotReadings in
             handedOver.append((profileID, evaluation.views.flatMap { $0.prs.map(\.number) }))
+            handedOverReadings.append(slotReadings)
         }
 
         let inactiveTicket = context.currentRefreshTicket(for: "other")
-        context.refresh(evaluation: round([evaluation("alpha", prs: [7, 8])]), ticket: inactiveTicket)
+        let inactiveRound = round([evaluation("alpha", prs: [7, 8])])
+        let reading = SlotReading.total(of: inactiveRound.views[0].prs)
+        context.refresh(evaluation: inactiveRound, slotReadings: ["alpha": reading], ticket: inactiveTicket)
 
         XCTAssertEqual(handedOver.count, 1)
         XCTAssertEqual(handedOver.first?.0, "other")
         XCTAssertEqual(handedOver.first?.1, [7, 8], "the round is offered whole, for that profile only")
+        XCTAssertEqual(
+            handedOverReadings.first?["alpha"]?.count, 2,
+            "the slot numbers travel with the round; a profile's own cache needs them too"
+        )
         XCTAssertEqual(shown(context), [1], "the workspace still shows the active profile's round")
         XCTAssertEqual(context.coordinator.rendered(viewID: "alpha", on: .menuBar)?.allRows.map(\.ref.number), [1])
         XCTAssertEqual(context.statusItemBadgeCount, badgeBefore, "and the badge counts the active profile only")

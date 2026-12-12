@@ -70,7 +70,17 @@ final class SavedViewsAppContext {
     private(set) var cachedInactiveRounds = 0
     /// Where a round for an inactive profile goes when its own cache wants it. `nil` means nobody
     /// keeps it yet, which loses the round rather than showing it in the wrong place.
-    var inactiveRoundSink: ((_ profileID: String, _ evaluation: SavedViewsEvaluation) -> Void)?
+    ///
+    /// The whole round is handed over — the evaluation, the row index and the slot readings — not
+    /// just the evaluation: the row table and the slot numbers are that profile's own cache once
+    /// the cache is partitioned per profile (§3.1), and a sink that only received the evaluation
+    /// would have to be widened the day it is first used.
+    var inactiveRoundSink: ((
+        _ profileID: String,
+        _ evaluation: SavedViewsEvaluation,
+        _ rows: SavedViewRowSnapshotLookup.Index?,
+        _ slotReadings: [String: SlotReading]
+    ) -> Void)?
 
     init(store: SavedViewsStore, controller: SavedViewUIStateController) {
         self.store = store
@@ -126,7 +136,7 @@ final class SavedViewsAppContext {
             // which is the failure the generation exists to prevent. Until the cache is
             // partitioned per profile (§3.1) there is often nobody to hand it to, so the round is
             // counted and dropped from the window — lossy, and correct.
-            inactiveRoundSink?(profileID, evaluation)
+            inactiveRoundSink?(profileID, evaluation, rows, slotReadings)
             cachedInactiveRounds += 1
             return
         case .cacheAndPresent:
