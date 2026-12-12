@@ -1,0 +1,683 @@
+import Foundation
+
+// MARK: - Profile
+//
+// A profile is a whole personal context: its own view list, its own badge policy, its own
+// blocker rules and — for team profiles — its own member roster. Phase 2 keeps every one of
+// them in one file, so switching a profile never rewrites the views a person curated.
+//
+// The shape here is the on-disk shape (§2.3 of the Phase 2 contract), not a view model: the
+// store owns `createdAt` / `updatedAt` (see `ProfilesCodec`), and nothing in this file reads a
+// clock, an environment or a file.
+
+enum ProfileKind: String, Codable, Sendable, CaseIterable {
+    case personal
+    case team
+}
+
+enum NotificationMode: String, Codable, Sendable, CaseIterable {
+    case normal
+    case focusMute = "focus_mute"
+}
+
+// MARK: Inactive behaviour
+
+/// What a non-active profile is allowed to do. Every default is the quiet option: a profile
+/// somebody is not looking at must not spend battery, ring or count badges unless the person
+/// asked for it explicitly.
+enum InactivePolling: String, Codable, Sendable, CaseIterable {
+    case suspend
+    case `continue`
+}
+
+enum InactiveBadge: String, Codable, Sendable, CaseIterable {
+    case exclude
+    case include
+}
+
+enum InactiveNotifications: String, Codable, Sendable, CaseIterable {
+    case mute
+    case allow
+}
+
+struct InactiveBehavior: Equatable, Codable, Sendable {
+    var polling: InactivePolling = .suspend
+    var badge: InactiveBadge = .exclude
+    var notifications: InactiveNotifications = .mute
+
+    init(
+        polling: InactivePolling = .suspend,
+        badge: InactiveBadge = .exclude,
+        notifications: InactiveNotifications = .mute
+    ) {
+        self.polling = polling
+        self.badge = badge
+        self.notifications = notifications
+    }
+
+    static let quiet = InactiveBehavior()
+}
+
+// MARK: Team context
+
+enum MemberSource: String, Codable, Sendable, CaseIterable {
+    case manual
+    case githubTeam = "github_team"
+    case hybrid
+}
+
+/// One hand-written roster entry. Only the person editing Settings changes these.
+struct TeamMemberEntry: Equatable, Codable, Sendable {
+    var login: String
+
+    init(login: String) {
+        self.login = login
+    }
+}
+
+/// Local preferences about a person. **Not membership**: a sync never deletes an override, so
+/// someone who leaves the team and comes back keeps their SLA. The contract keeps membership
+/// and preference apart on purpose — merging them is what made v2.9 count departed people
+/// forever.
+struct MemberOverride: Equatable, Codable, Sendable {
+    var displayName: String?
+    var slaHours: Int?
+
+    init(displayName: String? = nil, slaHours: Int? = nil) {
+        self.displayName = displayName
+        self.slaHours = slaHours
+    }
+}
+
+/// The remote roster as last fetched. A successful sync **replaces** `logins` wholesale:
+/// someone who left the team stops being counted. `lastSyncedAt` is what decides whether a
+/// fetch is due — not a timer.
+struct GitHubTeamCache: Equatable, Codable, Sendable {
+    var org: String
+    var slug: String
+    var lastSyncedAt: Date?
+    var logins: [String]
+
+    init(org: String, slug: String, lastSyncedAt: Date? = nil, logins: [String] = []) {
+        self.org = org
+        self.slug = slug
+        self.lastSyncedAt = lastSyncedAt
+        self.logins = logins
+    }
+}
+
+struct LoadThresholds: Equatable, Codable, Sendable {
+    var overdueReviewHours: Int = 24
+    var busyOpenReviews: Int = 5
+
+    init(overdueReviewHours: Int = 24, busyOpenReviews: Int = 5) {
+        self.overdueReviewHours = overdueReviewHours
+        self.busyOpenReviews = busyOpenReviews
+    }
+}
+
+struct TeamContext: Equatable, Codable, Sendable {
+    var memberSource: MemberSource
+    /// Hand-written roster. May be **empty** for a team-role profile whose members come from
+    /// the sync — that is a valid configuration, not an error (§2.3 / errata E9).
+    var members: [TeamMemberEntry]
+    var memberOverrides: [String: MemberOverride]
+    var githubTeam: GitHubTeamCache?
+    var loadThresholds: LoadThresholds
+    var ciCommonCauseThreshold: Int
+    var nudgeTemplate: String
+
+    init(
+        memberSource: MemberSource,
+        members: [TeamMemberEntry] = [],
+        memberOverrides: [String: MemberOverride] = [:],
+        githubTeam: GitHubTeamCache? = nil,
+        loadThresholds: LoadThresholds = LoadThresholds(),
+        ciCommonCauseThreshold: Int = 3,
+        nudgeTemplate: String = "hi @{login}, could you take a look at {repo}#{number}?"
+    ) {
+        self.memberSource = memberSource
+        self.members = members
+        self.memberOverrides = memberOverrides
+        self.githubTeam = githubTeam
+        self.loadThresholds = loadThresholds
+        self.ciCommonCauseThreshold = ciCommonCauseThreshold
+        self.nudgeTemplate = nudgeTemplate
+    }
+}
+
+// MARK: Profile
+
+struct Profile: Equatable, Codable, Sendable {
+    /// Same shape as a view id: lower-case, no spaces, stable across imports.
+    static let idPattern = "^[a-z0-9][a-z0-9-_]{1,63}$"
+    static let nameLengthRange = 1...48
+    static let maxPinnedViews = 3
+
+    var id: String
+    var name: String
+    var kind: ProfileKind
+    var icon: String?
+    var accent: String?
+    var views: [SavedViewDefinition]
+    var badgePolicy: BadgePolicy?
+    var defaultBlockerRules: BlockerRules
+    var notificationMode: NotificationMode
+    var inactiveBehavior: InactiveBehavior
+    var teamContext: TeamContext?
+    /// Store-owned. `nil` means "the moment is unknown", never "the epoch": see §2.6.
+    var createdAt: Date?
+    var updatedAt: Date?
+
+    init(
+        id: String,
+        name: String,
+        kind: ProfileKind,
+        icon: String? = nil,
+        accent: String? = nil,
+        views: [SavedViewDefinition] = [],
+        badgePolicy: BadgePolicy? = nil,
+        defaultBlockerRules: BlockerRules = BlockerRules(),
+        notificationMode: NotificationMode = .normal,
+        inactiveBehavior: InactiveBehavior = .quiet,
+        teamContext: TeamContext? = nil,
+        createdAt: Date? = nil,
+        updatedAt: Date? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.icon = icon
+        self.accent = accent
+        self.views = views
+        self.badgePolicy = badgePolicy
+        self.defaultBlockerRules = defaultBlockerRules
+        self.notificationMode = notificationMode
+        self.inactiveBehavior = inactiveBehavior
+        self.teamContext = teamContext
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    var isValidIdentifier: Bool {
+        id.range(of: Self.idPattern, options: .regularExpression) != nil
+    }
+
+    var isValidName: Bool {
+        name.count >= Self.nameLengthRange.lowerBound
+            && name.count <= Self.nameLengthRange.upperBound
+            && name.trimmingCharacters(in: .whitespacesAndNewlines) == name
+    }
+
+    /// One profile owns at most three pinned views; the Row 2 slots and ⌘1–⌘3 read the same
+    /// source (`display.pinned`), so an over-pinned profile is rejected rather than trimmed
+    /// silently.
+    var pinnedViewCount: Int { views.filter(\.display.pinned).count }
+}
+
+// MARK: Document
+
+struct ProfilesDocument: Equatable, Codable, Sendable {
+    static let currentVersion = 2
+    static let defaultProfileID = "personal-default"
+    static let fileName = "profiles.json"
+
+    var schemaVersion: Int
+    var activeProfileID: String
+    /// Array order **is** the UI order. Timestamps never reorder anything (they may be `nil`),
+    /// so drag-to-reorder is just an array edit.
+    var profiles: [Profile]
+
+    init(
+        schemaVersion: Int = ProfilesDocument.currentVersion,
+        activeProfileID: String = ProfilesDocument.defaultProfileID,
+        profiles: [Profile] = []
+    ) {
+        self.schemaVersion = schemaVersion
+        self.activeProfileID = activeProfileID
+        self.profiles = profiles
+    }
+
+    func profile(id: String) -> Profile? {
+        profiles.first { $0.id == id }
+    }
+
+    /// The active profile, or the first one when `activeProfileID` points at something that no
+    /// longer exists. Never `nil` for a non-empty document: a stale id must not blank the app.
+    var resolvedActiveProfile: Profile? {
+        profile(id: activeProfileID) ?? profiles.first
+    }
+}
+
+enum ProfilesProblem: Equatable, Sendable {
+    case unreadable(backupURL: URL?)
+    case unsupportedVersion(found: Int)
+}
+
+// MARK: - Member resolution
+//
+// The roster a view actually uses is the single most ambiguous thing in the contract, because
+// three sources overlap: a hand-written list, a remote team cache and local overrides. If each
+// surface resolves them itself, Settings and Team Ops will eventually disagree about who is on
+// the team. So the precedence lives here, in one pure function (§2.3 four-state table).
+
+enum TeamSyncOutcome: Equatable, Sendable {
+    /// No fetch ran in this pass: the 24h window has not elapsed, or nobody asked yet.
+    case notAttempted
+    case succeeded(at: Date)
+    /// An explicit failure or missing permission — the case where the hand-written roster wins
+    /// over a stale cache.
+    case failed(reason: String)
+}
+
+/// A member as the UI needs it: canonical casing, display name and SLA already resolved.
+struct TeamMember: Equatable, Sendable {
+    var login: String
+    var displayName: String?
+    var slaHours: Int?
+
+    init(login: String, displayName: String? = nil, slaHours: Int? = nil) {
+        self.login = login
+        self.displayName = displayName
+        self.slaHours = slaHours
+    }
+}
+
+struct ResolvedMembers: Equatable, Sendable {
+    static let cacheWindow: TimeInterval = 24 * 60 * 60
+
+    var members: [TeamMember]
+    /// True only when the answer came from an expired cache (state 2).
+    var isStale: Bool
+    /// True when no roster can be produced at all. **Never reinterpret this as "0 people
+    /// working"**: an empty roster and an unavailable roster are different facts, and only the
+    /// unavailable one gets the empty state.
+    var isUnavailable: Bool
+    var diagnostics: [SavedViewsDiagnostic]
+
+    static let unavailable = ResolvedMembers(
+        members: [],
+        isStale: false,
+        isUnavailable: true,
+        diagnostics: [SavedViewsDiagnostic("Team roster is unavailable")]
+    )
+
+    init(
+        members: [TeamMember],
+        isStale: Bool = false,
+        isUnavailable: Bool = false,
+        diagnostics: [SavedViewsDiagnostic] = []
+    ) {
+        self.members = members
+        self.isStale = isStale
+        self.isUnavailable = isUnavailable
+        self.diagnostics = diagnostics
+    }
+
+    var logins: [String] { members.map(\.login) }
+}
+
+/// GitHubs logins are case-insensitive, so `Octocat` and `octocat` are one person. Merging by
+/// raw string would show them twice and split their load.
+private func loginKey(_ login: String) -> String {
+    login.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+}
+
+private func applyOverrides(_ logins: [String], context: TeamContext) -> [TeamMember] {
+    let byKey = Dictionary(
+        context.memberOverrides.map { (loginKey($0.key), $0.value) },
+        uniquingKeysWith: { first, _ in first }
+    )
+    return logins.map { login in
+        let override = byKey[loginKey(login)]
+        return TeamMember(login: login, displayName: override?.displayName, slaHours: override?.slaHours)
+    }
+}
+
+/// Union of the hand-written roster and the remote cache, deduped case-insensitively. The
+/// remote spelling wins because it is the authority on how the login is written; the hand-written
+/// entry is what guarantees the person is not lost when a sync fails.
+private func mergedLogins(_ context: TeamContext, remote: [String]) -> [String] {
+    var seen = Set<String>()
+    var result: [String] = []
+    for login in remote + context.members.map(\.login) {
+        let key = loginKey(login)
+        guard !key.isEmpty, seen.insert(key).inserted else { continue }
+        result.append(login)
+    }
+    return result
+}
+
+/// The four-state precedence from §2.3 + errata E8/E9. `sync` is an input rather than something
+/// read from the environment so this stays testable and deterministic.
+func resolveTeamMembers(
+    _ context: TeamContext,
+    sync: TeamSyncOutcome,
+    now: Date
+) -> ResolvedMembers {
+    let handWritten = context.members.map(\.login).filter { !loginKey($0).isEmpty }
+    let cache = context.githubTeam
+    let cacheFresh: Bool
+    if let cache, let lastSyncedAt = cache.lastSyncedAt {
+        cacheFresh = now.timeIntervalSince(lastSyncedAt) < ResolvedMembers.cacheWindow
+    } else {
+        cacheFresh = false
+    }
+
+    func usingRemote(_ logins: [String], stale: Bool, diagnostics: [SavedViewsDiagnostic]) -> ResolvedMembers {
+        guard !logins.isEmpty else {
+            // An empty remote roster is not "0 people working": there is nothing to judge load
+            // against, so it degrades to the empty state with a diagnostic.
+            return ResolvedMembers(
+                members: [],
+                isUnavailable: true,
+                diagnostics: diagnostics + [SavedViewsDiagnostic("Team roster is empty")]
+            )
+        }
+        return ResolvedMembers(
+            members: applyOverrides(logins, context: context),
+            isStale: stale,
+            diagnostics: diagnostics
+        )
+    }
+
+    func usingHandWritten(_ diagnostics: [SavedViewsDiagnostic]) -> ResolvedMembers {
+        guard !handWritten.isEmpty else {
+            return ResolvedMembers(
+                members: [],
+                isUnavailable: true,
+                diagnostics: diagnostics + [SavedViewsDiagnostic("Team roster is unavailable")]
+            )
+        }
+        return ResolvedMembers(members: applyOverrides(handWritten, context: context), diagnostics: diagnostics)
+    }
+
+    switch context.memberSource {
+    case .manual:
+        return usingHandWritten([])
+
+    case .githubTeam:
+        switch sync {
+        case .succeeded:
+            // The sync just replaced the cache; use it whether or not it is non-empty.
+            return usingRemote(cache?.logins ?? [], stale: false, diagnostics: [])
+        case .notAttempted:
+            if let cache, !cache.logins.isEmpty {
+                if cacheFresh {
+                    return usingRemote(cache.logins, stale: false, diagnostics: [])
+                }
+                return usingRemote(
+                    cache.logins,
+                    stale: true,
+                    diagnostics: [SavedViewsDiagnostic("Team roster is from an expired sync")]
+                )
+            }
+            // No cache at all: the hand-written roster is the only roster.
+            return usingHandWritten([SavedViewsDiagnostic("Team roster has never synced")])
+        case .failed(let reason):
+            // Explicit failure or missing permission: the hand-written roster wins over a stale
+            // cache. The cache stays in the file for diagnostics only, never as the roster.
+            let kept = cache?.logins.isEmpty == false
+                ? [SavedViewsDiagnostic("Team sync failed: \(reason); cached roster kept for diagnostics")]
+                : [SavedViewsDiagnostic("Team sync failed: \(reason)")]
+            return usingHandWritten(kept)
+        }
+
+    case .hybrid:
+        switch sync {
+        case .succeeded:
+            return usingRemote(mergedLogins(context, remote: cache?.logins ?? []), stale: false, diagnostics: [])
+        case .notAttempted:
+            if let cache, !cache.logins.isEmpty {
+                let merged = mergedLogins(context, remote: cache.logins)
+                let diagnostics = cacheFresh ? [] : [SavedViewsDiagnostic("Team roster is from an expired sync")]
+                return usingRemote(merged, stale: !cacheFresh, diagnostics: diagnostics)
+            }
+            return usingHandWritten([SavedViewsDiagnostic("Team roster has never synced")])
+        case .failed:
+            // A hybrid must never lose the hand-written half, so it degrades to that half.
+            return usingHandWritten([SavedViewsDiagnostic("Team sync failed; using the hand-written roster")])
+        }
+    }
+}
+
+// MARK: - Team Ops types
+//
+// The planner window consumes one value and renders four cards, three tables and four buckets.
+// The shapes below keep two distinctions the contract calls out, in the type system rather than
+// in review notes:
+//
+// * a count whose sources are incomplete is **not** a number (`CardCount.incomplete`), so the
+//   "阻塞 0" lie cannot be constructed;
+// * "no samples" is not "0h" (`MedianHours.noSamples`), so a median with nothing behind it
+//   renders `—`.
+
+/// A PR's identity. `repo` + `number` is the only stable pair: repository A's #42 and
+/// repository B's #42 are different PRs.
+struct PRKey: Hashable, Comparable, Sendable {
+    var repo: String
+    var number: Int
+
+    init(repo: String, number: Int) {
+        self.repo = repo
+        self.number = number
+    }
+
+    init(_ snapshot: PRSnapshot) {
+        self.repo = snapshot.repo
+        self.number = snapshot.number
+    }
+
+    var display: String { "\(repo)#\(number)" }
+
+    static func < (lhs: PRKey, rhs: PRKey) -> Bool {
+        lhs.repo == rhs.repo ? lhs.number < rhs.number : lhs.repo < rhs.repo
+    }
+}
+
+enum CardCount: Equatable, Sendable {
+    case value(Int)
+    /// A source this card depends on was not collected: show `—`, never `0`.
+    case incomplete
+    /// The roster or scope itself is unavailable.
+    case unavailable
+
+    var number: Int? {
+        if case .value(let value) = self { return value }
+        return nil
+    }
+}
+
+enum MedianHours: Equatable, Sendable {
+    case hours(Int)
+    /// No sample to average: show `—`, never `0h`.
+    case noSamples
+    case incomplete
+
+    var number: Int? {
+        if case .hours(let value) = self { return value }
+        return nil
+    }
+}
+
+struct Cards: Equatable, Sendable {
+    var active: CardCount
+    var blocked: CardCount
+    var readyToMerge: CardCount
+    var medianReviewWait: MedianHours
+
+    init(
+        active: CardCount = .value(0),
+        blocked: CardCount = .value(0),
+        readyToMerge: CardCount = .value(0),
+        medianReviewWait: MedianHours = .noSamples
+    ) {
+        self.active = active
+        self.blocked = blocked
+        self.readyToMerge = readyToMerge
+        self.medianReviewWait = medianReviewWait
+    }
+}
+
+/// One cell of the blocker matrix: a blocker kind against the person it is waiting on.
+struct BottleneckRow: Equatable, Sendable {
+    var kind: BlockerKind
+    var actor: NextActor
+    var login: String?
+    var prKeys: [PRKey]
+    var severityScore: Int
+
+    init(kind: BlockerKind, actor: NextActor, login: String? = nil, prKeys: [PRKey] = [], severityScore: Int = 0) {
+        self.kind = kind
+        self.actor = actor
+        self.login = login
+        self.prKeys = prKeys
+        self.severityScore = severityScore
+    }
+}
+
+/// Review load for one member. Counts are always computed over the full set, never the filtered
+/// one: recommending "the least busy person" after a filter would recommend someone who is
+/// actually swamped.
+struct MemberLoad: Equatable, Sendable {
+    var login: String
+    var displayName: String?
+    var openReviews: Int
+    var overdueReviews: Int
+    var isBusy: Bool
+    var isRecommended: Bool
+
+    init(
+        login: String,
+        displayName: String? = nil,
+        openReviews: Int = 0,
+        overdueReviews: Int = 0,
+        isBusy: Bool = false,
+        isRecommended: Bool = false
+    ) {
+        self.login = login
+        self.displayName = displayName
+        self.openReviews = openReviews
+        self.overdueReviews = overdueReviews
+        self.isBusy = isBusy
+        self.isRecommended = isRecommended
+    }
+}
+
+struct CICommonCauseRow: Equatable, Sendable {
+    var checkName: String
+    var prKeys: [PRKey]
+
+    init(checkName: String, prKeys: [PRKey] = []) {
+        self.checkName = checkName
+        self.prKeys = prKeys
+    }
+
+    var prCount: Int { prKeys.count }
+}
+
+/// Fixed order, one PR in exactly one bucket (§4.6).
+struct StandupBuckets: Equatable, Sendable {
+    var mergedLast24h: [PRKey]
+    var readyToMerge: [PRKey]
+    var blocked: [PRKey]
+    var inReview: [PRKey]
+
+    init(
+        mergedLast24h: [PRKey] = [],
+        readyToMerge: [PRKey] = [],
+        blocked: [PRKey] = [],
+        inReview: [PRKey] = []
+    ) {
+        self.mergedLast24h = mergedLast24h
+        self.readyToMerge = readyToMerge
+        self.blocked = blocked
+        self.inReview = inReview
+    }
+}
+
+/// Which numbers follow the current filter and which are team-wide facts.
+struct Scope: Equatable, Sendable {
+    var cardsFollowFilter: Bool
+    var standupFollowsFilter: Bool
+    var reviewLoadIsFullSet: Bool
+    var bottlenecksAreFullSet: Bool
+    var ciCommonCauseIsFullSet: Bool
+
+    static let teamOps = Scope(
+        cardsFollowFilter: true,
+        standupFollowsFilter: true,
+        reviewLoadIsFullSet: true,
+        bottlenecksAreFullSet: true,
+        ciCommonCauseIsFullSet: true
+    )
+}
+
+struct TeamOpsInput: Equatable, Sendable {
+    var profileID: String
+    var teamContext: TeamContext
+    /// Every PR this team profile covers, deduped by `PRKey`.
+    var allPRs: [PRSnapshot]
+    /// The filter's hit set. Cards and standup buckets follow it; the tables do not.
+    var visiblePRIDs: Set<PRKey>
+    var rules: BlockerRules
+    /// Injected: the aggregator never reads a clock.
+    var now: Date
+    /// Injected: never `Calendar.current`.
+    var calendar: Calendar
+
+    init(
+        profileID: String,
+        teamContext: TeamContext,
+        allPRs: [PRSnapshot],
+        visiblePRIDs: Set<PRKey>,
+        rules: BlockerRules = BlockerRules(),
+        now: Date,
+        calendar: Calendar
+    ) {
+        self.profileID = profileID
+        self.teamContext = teamContext
+        self.allPRs = allPRs
+        self.visiblePRIDs = visiblePRIDs
+        self.rules = rules
+        self.now = now
+        self.calendar = calendar
+    }
+}
+
+struct TeamOpsSummary: Equatable, Sendable {
+    var cards: Cards
+    var bottlenecks: [BottleneckRow]
+    var reviewLoad: [MemberLoad]
+    var ciCommonCause: [CICommonCauseRow]
+    var standupBuckets: StandupBuckets
+    /// Logins whose per-PR evaluation was skipped because the roster exceeded the cap.
+    var degradedMembers: [String]
+    var asOf: Date
+    /// Sources that were missing across the **full** set; a card depending on one of them must
+    /// show `—` rather than a number.
+    var incompleteSources: Set<SourceKind>
+    var scope: Scope
+
+    init(
+        cards: Cards = Cards(),
+        bottlenecks: [BottleneckRow] = [],
+        reviewLoad: [MemberLoad] = [],
+        ciCommonCause: [CICommonCauseRow] = [],
+        standupBuckets: StandupBuckets = StandupBuckets(),
+        degradedMembers: [String] = [],
+        asOf: Date,
+        incompleteSources: Set<SourceKind> = [],
+        scope: Scope = .teamOps
+    ) {
+        self.cards = cards
+        self.bottlenecks = bottlenecks
+        self.reviewLoad = reviewLoad
+        self.ciCommonCause = ciCommonCause
+        self.standupBuckets = standupBuckets
+        self.degradedMembers = degradedMembers
+        self.asOf = asOf
+        self.incompleteSources = incompleteSources
+        self.scope = scope
+    }
+}

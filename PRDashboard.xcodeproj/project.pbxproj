@@ -74,6 +74,7 @@
 		C10000D4 /* PRSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000D3 /* PRSnapshot.swift */; };
 		C10000D5 /* ViewBlockerRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000D4 /* ViewBlockerRules.swift */; };
 		C10000D6 /* SavedViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000D5 /* SavedViews.swift */; };
+		C10000E8 /* Profiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000E8 /* Profiles.swift */; };
 		C10000D7 /* SavedViewsDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000D6 /* SavedViewsDecoder.swift */; };
 		C10000D8 /* SavedViewDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000D7 /* SavedViewDraft.swift */; };
 		C10000D9 /* SavedViewsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000D8 /* SavedViewsStore.swift */; };
@@ -208,6 +209,7 @@
 		AA1100F2 /* SavedViewsWorkspaceUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2200F2 /* SavedViewsWorkspaceUITests.swift */; };
 		F1200016 /* SavedViewRowSnapshotLookup.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100016 /* SavedViewRowSnapshotLookup.swift */; };
 		F1200017 /* SavedViewRowSnapshotLookupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100017 /* SavedViewRowSnapshotLookupTests.swift */; };
+		F1200099 /* ProfilesMemberResolutionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100099 /* ProfilesMemberResolutionTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -292,6 +294,7 @@
 		A20000D3 /* PRSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRSnapshot.swift; sourceTree = "<group>"; };
 		A20000D4 /* ViewBlockerRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewBlockerRules.swift; sourceTree = "<group>"; };
 		A20000D5 /* SavedViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViews.swift; sourceTree = "<group>"; };
+		A20000E8 /* Profiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Profiles.swift; sourceTree = "<group>"; };
 		A20000D6 /* SavedViewsDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsDecoder.swift; sourceTree = "<group>"; };
 		A20000D7 /* SavedViewDraft.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewDraft.swift; sourceTree = "<group>"; };
 		A20000D8 /* SavedViewsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsStore.swift; sourceTree = "<group>"; };
@@ -418,6 +421,7 @@
 		AA2200F2 /* SavedViewsWorkspaceUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsWorkspaceUITests.swift; sourceTree = "<group>"; };
 		F1100016 /* SavedViewRowSnapshotLookup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboard/Logic/SavedViewRowSnapshotLookup.swift; sourceTree = SOURCE_ROOT; };
 		F1100017 /* SavedViewRowSnapshotLookupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/SavedViewRowSnapshotLookupTests.swift; sourceTree = SOURCE_ROOT; };
+		F1100099 /* ProfilesMemberResolutionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/ProfilesMemberResolutionTests.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -559,6 +563,7 @@
 				F1100004 /* SavedViewPinOrder.swift */,
 				A20000D4 /* ViewBlockerRules.swift */,
 				A20000D5 /* SavedViews.swift */,
+				A20000E8 /* Profiles.swift */,
 				A20000D6 /* SavedViewsDecoder.swift */,
 				A20000D7 /* SavedViewDraft.swift */,
 			);
@@ -1029,6 +1034,7 @@
 				C10000D4 /* PRSnapshot.swift in Sources */,
 				C10000D5 /* ViewBlockerRules.swift in Sources */,
 				C10000D6 /* SavedViews.swift in Sources */,
+				C10000E8 /* Profiles.swift in Sources */,
 				C10000D7 /* SavedViewsDecoder.swift in Sources */,
 				C10000D8 /* SavedViewDraft.swift in Sources */,
 				C10000D9 /* SavedViewsStore.swift in Sources */,
@@ -1107,6 +1113,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				F1200017 /* SavedViewRowSnapshotLookupTests.swift in Sources */,
+				F1200099 /* ProfilesMemberResolutionTests.swift in Sources */,
 				AA110006 /* PRPanelPresentationTests.swift in Sources */,
 				F1200008 /* SavedViewUIStateTests.swift in Sources */,
 				F1200009 /* SavedViewQuickFilterTests.swift in Sources */,
