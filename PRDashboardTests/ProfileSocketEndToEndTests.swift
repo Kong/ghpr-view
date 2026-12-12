@@ -202,6 +202,62 @@ final class ProfileSocketEndToEndTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(second.profiles).activeProfileID, "team-kong")
     }
 
+    // MARK: - The executor, not just the helper
+
+    /// `GHPRCLI.run` also answers through the server's main actor, so it takes the same
+    /// background-queue + run-loop treatment as `send`.
+    private func runCLI(_ arguments: [String]) throws -> (code: Int32, stdout: String, stderr: String) {
+        var outcome: (Int32, String, String)?
+        DispatchQueue.global().async {
+            var out = ""
+            var err = ""
+            let code = GHPRCLI.run(
+                arguments: arguments + ["--socket", self.socketURL.path],
+                environment: [:],
+                stdout: { out += $0 + "\n" },
+                stderr: { err += $0 + "\n" }
+            )
+            outcome = (code, out, err)
+        }
+        let deadline = Date().addingTimeInterval(10)
+        while outcome == nil && Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        }
+        let result = try XCTUnwrap(outcome, "the CLI did not finish within 10s")
+        return (result.0, result.1, result.2)
+    }
+
+    private func activeProfile() throws -> String {
+        try XCTUnwrap(send(LocalAPIRequest(command: .profilesList)).profiles?.activeProfileID)
+    }
+
+    /// The pinned form means "switch only if it is still revision N". A conflict is that answer,
+    /// so the executor must report it — retrying with the revision the conflict reported would
+    /// make the pin decorative. This is the path a helper-only test cannot see.
+    func testAPinnedSwitchThatConflictsIsReportedAndNotRetried() throws {
+        let current = try revision()
+        let run = try runCLI(["profile", "use", "team-kong", "--revision", "\(current &+ 1)"])
+
+        XCTAssertNotEqual(run.code, GHPRCLIExitCode.success.rawValue, run.stdout)
+        XCTAssertEqual(try activeProfile(), "personal-default", "a pinned mismatch must not switch")
+        XCTAssertEqual(try revision(), current, "and must not write either")
+        XCTAssertTrue(
+            run.stderr.contains("revision"),
+            "the refusal has to name the revision it compared against: \(run.stderr)"
+        )
+    }
+
+    /// Without a pin the executor reads first, then writes — and succeeds without the caller
+    /// knowing any revision number.
+    func testAnUnpinnedSwitchReadsThenWrites() throws {
+        let run = try runCLI(["profile", "use", "team-kong"])
+
+        XCTAssertEqual(run.code, GHPRCLIExitCode.success.rawValue, run.stderr)
+        XCTAssertEqual(try activeProfile(), "team-kong")
+        XCTAssertEqual(try viewIDs(send(LocalAPIRequest(command: .viewsList))), ["team-view"])
+        XCTAssertTrue(run.stdout.contains("Now using team-kong"), run.stdout)
+    }
+
     /// And the refusal the CLI must not retry: a write with no revision at all.
     func testAWriteWithoutARevisionIsRefusedOverTheSocket() throws {
         let response = try send(

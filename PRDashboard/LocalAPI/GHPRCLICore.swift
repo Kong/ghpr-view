@@ -478,16 +478,18 @@ enum GHPRCLI {
                         expectedRevision: revision
                     )
                 )
-            }
-            if case .use(let profileID, _, _) = command,
-               let revision = ProfileCLI.retryRevision(for: response) {
-                response = try client.send(
-                    LocalAPIRequest(
-                        command: .profileUse,
-                        profileID: profileID,
-                        expectedRevision: revision
+                // Only the unpinned form retries. With `--revision N` the caller said "switch
+                // only if it is still N", and a conflict is that answer: retrying with the
+                // revision the conflict reported would turn an explicit pin into decoration.
+                if let revision = ProfileCLI.retryRevision(for: response) {
+                    response = try client.send(
+                        LocalAPIRequest(
+                            command: .profileUse,
+                            profileID: profileID,
+                            expectedRevision: revision
+                        )
                     )
-                )
+                }
             }
         } catch let error as LocalSocketClientError {
             stderr("\(error.localizedDescription)\n\(SavedViewCLI.connectionHint(socketPath: socketPath))")
