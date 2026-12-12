@@ -84,6 +84,82 @@ final class ProfileRefreshGateTests: XCTestCase {
         XCTAssertEqual(activation.currentTicket(for: "a"), RefreshTicket(profileID: "a", generation: 7))
     }
 
+    // MARK: - The ordering the app will run
+
+    /// A → B → A with the first A's answer arriving last.
+    ///
+    /// This is written as the two consumers would read the decision: the list only changes on
+    /// `.cacheAndPresent`, and a notification is only considered for a reply that was accepted.
+    /// A reply from the first activation shares its profile id with the current one, so anything
+    /// that compares ids alone accepts it -- that is the defect this pins.
+    func testALateAnswerFromThePreviousActivationOfTheSameProfileReachesNeitherListNorNotification() {
+        var activation = ProfileActivation(
+            activeProfileID: "a",
+            profileCount: 2,
+            behaviors: ["b": InactiveBehavior()]
+        )
+        var list: [String] = ["a:initial"]
+        var notifications: [String] = []
+
+        func receive(_ ticket: RefreshTicket, payload: String) {
+            switch activation.disposition(for: ticket) {
+            case .discard:
+                return
+            case .cacheAndPresent:
+                list = [payload]
+                if activation.mayNotify(ticket.profileID) { notifications.append(payload) }
+            case .cacheInactive(let profileID):
+                if activation.mayNotify(profileID) { notifications.append(payload) }
+            }
+        }
+
+        let firstActivationOfA = activation.currentTicket()
+        activation.activate("b")
+        activation.activate("a")
+
+        receive(firstActivationOfA, payload: "a:stale")
+        XCTAssertEqual(list, ["a:initial"], "the window still shows the current activation's numbers")
+        XCTAssertEqual(notifications, [], "and nobody is told about a superseded answer")
+
+        receive(activation.currentTicket(), payload: "a:fresh")
+        XCTAssertEqual(list, ["a:fresh"])
+        XCTAssertEqual(notifications, ["a:fresh"])
+    }
+
+    /// The same reply, one activation later: it is stale for the window but must not be confused
+    /// with one that was never acceptable, so the inactive path is checked on its own.
+    func testAnInactiveProfileThatKeepsPollingCachesWithoutTellingAnyone() {
+        var activation = ProfileActivation(
+            activeProfileID: "b",
+            profileCount: 2,
+            behaviors: ["a": InactiveBehavior(polling: .continue)]
+        )
+        var list: [String] = ["b:current"]
+        var cached: [String: String] = [:]
+        var notifications: [String] = []
+
+        let ticket = activation.currentTicket(for: "a")
+        switch activation.disposition(for: ticket) {
+        case .cacheInactive(let profileID):
+            cached[profileID] = "a:refreshed"
+            if activation.mayNotify(profileID) { notifications.append("a:refreshed") }
+        case .cacheAndPresent:
+            XCTFail("a reply for an inactive profile must not be presented")
+        case .discard:
+            XCTFail("this profile asked to keep polling, so its cache may be kept fresh")
+        }
+
+        XCTAssertEqual(cached, ["a": "a:refreshed"])
+        XCTAssertEqual(list, ["b:current"])
+        XCTAssertEqual(notifications, [], "a profile nobody is looking at does not ring by default")
+
+        activation.activate("a")
+        XCTAssertEqual(
+            activation.disposition(for: ticket), .discard,
+            "after the switch the generation moved, so that reply is stale again"
+        )
+    }
+
     // MARK: - Non-active decisions
 
     func testAnInactiveProfileRefreshesOnlyWhenItAskedTo() {
