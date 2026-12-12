@@ -353,6 +353,9 @@ enum SavedViewSnapshotMapping {
             // An empty author is "not collected", not an account name.
             snapshot.authorLogin = header.author.isEmpty ? nil : header.author
             snapshot.updatedAt = header.updatedAt
+            // §4.6: a merge time only means something on a merged PR. The gate is here rather
+            // than at the read sites so a state that moved on cannot keep a stale merge time.
+            snapshot.mergedAt = snapshot.state == .merged ? header.mergedAt : nil
         } else if let parsed = parse(identifier) {
             // The PR exists — this pass was asked about it — so it stays in the result even
             // without a header, carrying only its identity.

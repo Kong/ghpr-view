@@ -45,7 +45,10 @@ final class SavedViewsUICoordinator {
     var rowStateChanges: AnyPublisher<Void, Never> {
         controller.$state
             .removeDuplicates { old, new in
-                old.filterByView == new.filterByView && old.pinOrderByView == new.pinOrderByView
+                // Every profile's row state, not just the active one: the scope can move without
+                // the maps changing, and a comparison that dropped the profile key would treat
+                // "A's filter changed" as "nothing changed".
+                old.filterByProfile == new.filterByProfile && old.pinOrderByProfile == new.pinOrderByProfile
             }
             .dropFirst()
             .map { _ in () }

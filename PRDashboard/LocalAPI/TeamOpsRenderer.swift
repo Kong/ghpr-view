@@ -1,0 +1,100 @@
+import Foundation
+
+// MARK: - Team Ops · markdown
+//
+// The socket hands the CLI and MCP a rendered report, exactly as the digest commands do: the app
+// owns the aggregation, so a second renderer elsewhere would be a second arithmetic. This file
+// only turns a `TeamOpsSummary` into text — it never recomputes a number and never decides what a
+// missing number means.
+
+enum TeamOpsRenderer {
+
+    static func markdown(_ summary: TeamOpsSummary) -> String {
+        var lines: [String] = []
+
+        lines.append("## Cards")
+        lines.append("- active: \(count(summary.cards.active))")
+        lines.append("- blocked: \(count(summary.cards.blocked))")
+        lines.append("- ready to merge: \(count(summary.cards.readyToMerge))")
+        lines.append("- median review wait: \(median(summary.cards.medianReviewWait))")
+        lines.append("")
+
+        lines.append("## Bottlenecks")
+        if summary.bottlenecks.isEmpty {
+            lines.append("None in this pass.")
+        } else {
+            // Most severe first: the table is read top-down when someone is deciding what to
+            // unblock, and the aggregator already sorts by severity.
+            for row in summary.bottlenecks {
+                let who = row.login.map { " @\($0)" } ?? ""
+                lines.append(
+                    "- \(row.kind.rawValue) · \(row.actor.rawValue)\(who) · "
+                        + "\(row.prKeys.count) PR(s) · severity \(row.severityScore)"
+                )
+            }
+        }
+        lines.append("")
+
+        lines.append("## Review load")
+        if summary.reviewLoad.isEmpty {
+            lines.append("No roster to load.")
+        } else {
+            for member in summary.reviewLoad {
+                var flags: [String] = []
+                if member.isBusy { flags.append("busy") }
+                if member.isRecommended { flags.append("recommended") }
+                let suffix = flags.isEmpty ? "" : " · \(flags.joined(separator: ", "))"
+                let name = member.displayName.map { "\($0) (@\(member.login))" } ?? "@\(member.login)"
+                lines.append(
+                    "- \(name): \(member.openReviews) open, \(member.overdueReviews) overdue\(suffix)"
+                )
+            }
+        }
+        lines.append("")
+
+        lines.append("## CI common cause")
+        if summary.ciCommonCause.isEmpty {
+            lines.append("No shared failing check.")
+        } else {
+            for row in summary.ciCommonCause {
+                lines.append("- \(row.checkName): \(row.prKeys.count) PR(s)")
+            }
+        }
+        lines.append("")
+
+        lines.append("## Standup")
+        lines.append("- merged (24h): \(summary.standupBuckets.mergedLast24h.count)")
+        lines.append("- ready to merge: \(summary.standupBuckets.readyToMerge.count)")
+        lines.append("- blocked: \(summary.standupBuckets.blocked.count)")
+        lines.append("- in review: \(summary.standupBuckets.inReview.count)")
+
+        if !summary.degradedMembers.isEmpty {
+            lines.append("")
+            // Said out loud rather than silently showing fewer rows: the person may be looking
+            // for someone who is missing from the table.
+            lines.append(
+                "> \(summary.degradedMembers.count) member(s) above the roster cap were not "
+                    + "evaluated per PR: \(summary.degradedMembers.joined(separator: ", "))."
+            )
+        }
+
+        if !summary.incompleteSources.isEmpty {
+            lines.append("")
+            // `—` needs a reason next to it, or it reads as "nothing to report".
+            let sources = summary.incompleteSources.map(\.rawValue).sorted().joined(separator: ", ")
+            lines.append("> `—` means the number could not be computed; missing sources: \(sources).")
+        }
+
+        return lines.joined(separator: "\n")
+    }
+
+    /// A count that could not be computed is `—` in both of its flavours: the reason is reported
+    /// once, under the tables, instead of being repeated per row.
+    private static func count(_ value: CardCount) -> String {
+        value.number.map(String.init) ?? "—"
+    }
+
+    private static func median(_ value: MedianHours) -> String {
+        value.number.map { "\($0)h" } ?? "—"
+    }
+}

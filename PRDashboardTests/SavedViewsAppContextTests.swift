@@ -17,6 +17,199 @@ final class SavedViewsAppContextTests: XCTestCase {
         if let directory { try? FileManager.default.removeItem(at: directory) }
     }
 
+    // MARK: - §3.3 the refresh chain
+
+    private func freshnessContext() -> SavedViewsAppContext {
+        SavedViewsAppContext.applyingFixture(
+            SavedViewsFixtureSeed(views: [definition("alpha")], evaluations: [:], load: .notYetRequested),
+            directory: directory
+        )
+    }
+
+    private func shown(_ context: SavedViewsAppContext) -> [Int]? {
+        context.workspace.columns(for: "alpha")?.rows.map(\.ref.number)
+    }
+
+    /// §2.6's production entry, not a hand-set scope: activating B must move which profile's
+    /// filter is read, and activating A again must bring A's back. KongPilot's gap on `b2b914f`.
+    func testActivatingAnotherProfileMovesTheUIStateScopeAndBackAgain() {
+        let controller = SavedViewUIStateController(store: SavedViewUIStateStore(directory: directory))
+        let context = SavedViewsAppContext(
+            store: SavedViewsStore(directory: directory),
+            controller: controller
+        )
+
+        context.activateProfile("profile-a", profileCount: 2, behaviors: [:])
+        XCTAssertEqual(controller.profileID, "profile-a")
+        controller.setFilter(SavedViewQuickFilter(text: "keep"), for: "alpha")
+
+        context.activateProfile("profile-b", profileCount: 2, behaviors: [:])
+        XCTAssertEqual(controller.profileID, "profile-b")
+        XCTAssertEqual(controller.filter(for: "alpha"), SavedViewQuickFilter(),
+                       "B must not inherit A's filter")
+
+        context.activateProfile("profile-a", profileCount: 2, behaviors: [:])
+        XCTAssertEqual(controller.profileID, "profile-a")
+        XCTAssertEqual(controller.filter(for: "alpha").text, "keep", "switching back restores A")
+    }
+
+    /// A → B → A with the first A's round arriving last: the shape Jonathan asked for by name,
+    /// driven through the same `refresh(...)` the app calls. The late round names the profile that
+    /// is on screen and belongs to an activation that is over, so anything comparing ids accepts it.
+    func testARoundFromThePreviousActivationOfTheSameProfileDoesNotReachTheSurfaces() {
+        let context = freshnessContext()
+        context.activateProfile("a", profileCount: 2, behaviors: [:])
+        let whileOnFirstA = context.currentRefreshTicket()
+
+        context.refresh(evaluation: round([evaluation("alpha", prs: [1])]))
+        XCTAssertEqual(shown(context), [1])
+        XCTAssertEqual(context.coordinator.rendered(viewID: "alpha", on: .menuBar)?.allRows.map(\.ref.number), [1])
+
+        context.activateProfile("b", profileCount: 2, behaviors: [:])
+        context.refresh(evaluation: round([evaluation("alpha", prs: [2])]))
+        XCTAssertEqual(shown(context), [2])
+
+        context.activateProfile("a", profileCount: 2, behaviors: [:])
+        context.refresh(evaluation: round([evaluation("alpha", prs: [9])]), ticket: whileOnFirstA)
+
+        XCTAssertEqual(context.discardedRounds, 1)
+        XCTAssertEqual(shown(context), [2], "the surfaces still show the round of the current activation")
+        XCTAssertEqual(context.coordinator.rendered(viewID: "alpha", on: .menuBar)?.allRows.map(\.ref.number), [2])
+
+        context.refresh(evaluation: round([evaluation("alpha", prs: [3])]))
+        XCTAssertEqual(shown(context), [3], "and a round of the current activation is still accepted")
+        XCTAssertEqual(context.discardedRounds, 1)
+    }
+
+    func testActivatingTheProfileAlreadyActiveDoesNotInvalidateAStartedRound() {
+        let context = freshnessContext()
+        context.activateProfile("a", profileCount: 2, behaviors: [:])
+        let started = context.currentRefreshTicket()
+        context.activateProfile("a", profileCount: 2, behaviors: [:])
+
+        context.refresh(evaluation: round([evaluation("alpha", prs: [4])]), ticket: started)
+
+        XCTAssertEqual(context.discardedRounds, 0, "a no-op switch is not a switch")
+        XCTAssertEqual(shown(context), [4])
+    }
+
+    /// A round for a profile that keeps polling may be cached and must still not move anything.
+    /// The earlier version of this guard only stopped `.discard` and let this case walk straight
+    /// into the presentation path -- the panel would have shown another profile's numbers.
+    func testARoundForAnInactiveProfileIsOfferedToItsCacheAndNeverPresented() {
+        let context = freshnessContext()
+        let behaviors: [String: InactiveBehavior] = ["other": InactiveBehavior(polling: .continue)]
+
+        context.activateProfile("shown", profileCount: 2, behaviors: behaviors)
+        context.refresh(evaluation: round([evaluation("alpha", prs: [1])]))
+        XCTAssertEqual(shown(context), [1])
+        let badgeBefore = context.statusItemBadgeCount
+
+        var handedOver: [(String, [Int])] = []
+        var handedOverReadings: [[String: SlotReading]] = []
+        context.inactiveRoundSink = { profileID, evaluation, _, slotReadings in
+            handedOver.append((profileID, evaluation.views.flatMap { $0.prs.map(\.number) }))
+            handedOverReadings.append(slotReadings)
+        }
+
+        let inactiveTicket = context.currentRefreshTicket(for: "other")
+        let inactiveRound = round([evaluation("alpha", prs: [7, 8])])
+        let reading = SlotReading.total(of: inactiveRound.views[0].prs)
+        context.refresh(evaluation: inactiveRound, slotReadings: ["alpha": reading], ticket: inactiveTicket)
+
+        XCTAssertEqual(handedOver.count, 1)
+        XCTAssertEqual(handedOver.first?.0, "other")
+        XCTAssertEqual(handedOver.first?.1, [7, 8], "the round is offered whole, for that profile only")
+        XCTAssertEqual(
+            handedOverReadings.first?["alpha"]?.count, 2,
+            "the slot numbers travel with the round; a profile's own cache needs them too"
+        )
+        XCTAssertEqual(shown(context), [1], "the workspace still shows the active profile's round")
+        XCTAssertEqual(context.coordinator.rendered(viewID: "alpha", on: .menuBar)?.allRows.map(\.ref.number), [1])
+        XCTAssertEqual(context.statusItemBadgeCount, badgeBefore, "and the badge counts the active profile only")
+        XCTAssertEqual(context.cachedInactiveRounds, 1)
+        XCTAssertEqual(context.discardedRounds, 0)
+
+        // With nobody listening the round is lost rather than misplaced, which is the safe side.
+        context.inactiveRoundSink = nil
+        context.refresh(evaluation: round([evaluation("alpha", prs: [9])]), ticket: inactiveTicket)
+        XCTAssertEqual(shown(context), [1])
+        XCTAssertEqual(context.cachedInactiveRounds, 2)
+    }
+
+    func testOnlyARealSwitchAdvancesTheGenerationAndAsksForARefresh() {
+        let context = freshnessContext()
+        XCTAssertTrue(context.activateProfile("a", profileCount: 2, behaviors: [:]))
+        let generation = context.profileActivation.generation
+
+        XCTAssertFalse(
+            context.activateProfile("a", profileCount: 2, behaviors: [:]),
+            "the entry must say 'no switch' so the caller does not start a round nothing asked for"
+        )
+        XCTAssertEqual(context.profileActivation.generation, generation, "same id keeps the generation")
+
+        XCTAssertTrue(context.activateProfile("b", profileCount: 2, behaviors: [:]))
+        XCTAssertEqual(context.profileActivation.generation, generation + 1)
+    }
+
+    /// Jonathan's gap on the merge tree: Team Ops used to be pushed *after* `refresh` returned, so a
+    /// round the gate discarded still overwrote the window with the previous activation's numbers.
+    /// It now travels with the round: a discarded round publishes nothing, a presented one brings its
+    /// own numbers, and a real switch clears the previous profile's until its round arrives.
+    func testTeamOpsTravelsWithThePresentedRoundAndNeverWithADiscardedOne() {
+        let context = freshnessContext()
+        context.activateProfile("a", profileCount: 2, behaviors: [:])
+        let whileOnA = context.currentRefreshTicket()
+
+        // The accepted round publishes its Team Ops, stamped with that round's clock.
+        let firstA = Date(timeIntervalSince1970: 1_700_000_001)
+        context.refresh(evaluation: round([evaluation("alpha", prs: [1])]),
+                        teamOps: teamOpsRound("a", asOf: firstA))
+        XCTAssertTrue(context.workspace.hasTeamOps)
+        XCTAssertEqual(context.workspace.teamOps(for: "alpha")?.asOf, firstA)
+
+        // A → B is a real switch: A's numbers must not stay under B's name.
+        context.activateProfile("b", profileCount: 2, behaviors: [:])
+        XCTAssertFalse(context.workspace.hasTeamOps, "a real switch clears the previous profile's Team Ops")
+
+        // The first A's round arrives late, carrying Team Ops of its own. It is discarded whole, so
+        // its Team Ops must not reach the window either.
+        let lateA = Date(timeIntervalSince1970: 1_700_000_009)
+        context.refresh(evaluation: round([evaluation("alpha", prs: [9])]),
+                        ticket: whileOnA, teamOps: teamOpsRound("a", asOf: lateA))
+        XCTAssertEqual(context.discardedRounds, 1)
+        XCTAssertFalse(context.workspace.hasTeamOps, "a discarded round cannot publish its Team Ops")
+
+        // B's own round is accepted and brings B's numbers.
+        let onB = Date(timeIntervalSince1970: 1_700_000_002)
+        context.refresh(evaluation: round([evaluation("alpha", prs: [2])]),
+                        teamOps: teamOpsRound("b", asOf: onB))
+        XCTAssertTrue(context.workspace.hasTeamOps)
+        XCTAssertEqual(context.workspace.teamOps(for: "alpha")?.asOf, onB,
+                       "the presented round's Team Ops is the one on screen")
+    }
+
+    /// A no-op switch (same id) is not a switch: it must not blank numbers that are still valid.
+    func testSwitchingToTheProfileAlreadyActiveKeepsTheRoundsTeamOps() {
+        let context = freshnessContext()
+        context.activateProfile("a", profileCount: 2, behaviors: [:])
+        let published = Date(timeIntervalSince1970: 1_700_000_003)
+        context.refresh(evaluation: round([evaluation("alpha", prs: [1])]),
+                        teamOps: teamOpsRound("a", asOf: published))
+        XCTAssertTrue(context.workspace.hasTeamOps)
+
+        context.activateProfile("a", profileCount: 2, behaviors: [:])
+        XCTAssertTrue(context.workspace.hasTeamOps, "a no-op switch keeps the round's Team Ops")
+        XCTAssertEqual(context.workspace.teamOps(for: "alpha")?.asOf, published)
+    }
+
+    func testARoundNobodyStampedIsAcceptedSoOneProfileBehavesAsBefore() {
+        let context = freshnessContext()
+        context.refresh(evaluation: round([evaluation("alpha", prs: [5])]))
+        XCTAssertEqual(context.discardedRounds, 0)
+        XCTAssertEqual(shown(context), [5])
+    }
+
     // MARK: - Fixtures
 
     private func makeContext() -> SavedViewsAppContext {
@@ -63,6 +256,22 @@ final class SavedViewsAppContextTests: XCTestCase {
 
     private func round(_ evaluations: [SavedViewEvaluation]) -> SavedViewsEvaluation {
         SavedViewsEvaluation(generatedAt: Date(timeIntervalSince1970: 1_700_001_000), views: evaluations)
+    }
+
+    /// A Team Ops round whose only identifier is its clock: `TeamOpsSummary.asOf` mirrors `now`, so
+    /// asserting on `asOf` says exactly which round's numbers are on screen.
+    private func teamOpsRound(
+        _ profileID: String, asOf: Date, prs: [Int] = []
+    ) -> SavedViewWorkspaceModel.TeamOpsRound {
+        SavedViewWorkspaceModel.TeamOpsRound(
+            profileID: profileID,
+            teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")]),
+            allPRs: prs.map { PRSnapshot(repo: "kong/kong", number: $0) },
+            rules: BlockerRules(),
+            syncOutcome: .notAttempted,
+            now: asOf,
+            calendar: Calendar(identifier: .gregorian)
+        )
     }
 
     // MARK: - One round reaches both surfaces

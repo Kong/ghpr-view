@@ -4,6 +4,8 @@ import XCTest
 /// The shared document both surfaces read: selection, filters, pins, anchors and the view catalog.
 final class SavedViewUIStateTests: XCTestCase {
 
+    private let profile = SavedViewUIState.defaultProfileID
+
     // MARK: - Fixtures
 
     private func catalog(
@@ -12,6 +14,12 @@ final class SavedViewUIStateTests: XCTestCase {
         entries.enumerated().map { index, entry in
             SavedViewListItem(id: entry.id, order: index, isPinned: entry.pinned, isHidden: entry.hidden)
         }
+    }
+
+    /// Entries stored for the default profile; a missing profile reads as empty, so the count is
+    /// nil-tolerant rather than defaulting the dictionary to nothing.
+    private func filterCount(_ state: SavedViewUIState) -> Int {
+        state.filterByProfile[profile]?.count ?? 0
     }
 
     private let threeViews = [
@@ -24,36 +32,39 @@ final class SavedViewUIStateTests: XCTestCase {
 
     func testEachSurfaceKeepsItsOwnSelectionWhileFiltersStayShared() {
         var state = SavedViewUIState()
-        state.select("alpha", on: .menuBar)
-        state.select("beta", on: .workspace)
-        state.setFilter(SavedViewQuickFilter(text: "ci"), for: "alpha")
+        state.select("alpha", on: .menuBar, for: profile)
+        state.select("beta", on: .workspace, for: profile)
+        state.setFilter(SavedViewQuickFilter(text: "ci"), for: "alpha", in: profile)
 
         // Glancing at the popover must not move the workspace.
-        XCTAssertEqual(state.selectedViewID(on: .menuBar), "alpha")
-        XCTAssertEqual(state.selectedViewID(on: .workspace), "beta")
+        XCTAssertEqual(state.selectedViewID(for: profile, on: .menuBar), "alpha")
+        XCTAssertEqual(state.selectedViewID(for: profile, on: .workspace), "beta")
         // …and the same view carries one filter into both surfaces.
-        XCTAssertEqual(state.filter(for: "alpha").text, "ci")
-        XCTAssertEqual(state.filter(for: "beta"), SavedViewQuickFilter())
+        XCTAssertEqual(state.filter(for: "alpha", in: profile).text, "ci")
+        XCTAssertEqual(state.filter(for: "beta", in: profile), SavedViewQuickFilter())
     }
 
     func testSelectingNilClearsOnlyThatSurface() {
         var state = SavedViewUIState()
-        state.select("alpha", on: .menuBar)
-        state.select("alpha", on: .workspace)
+        state.select("alpha", on: .menuBar, for: profile)
+        state.select("alpha", on: .workspace, for: profile)
 
-        state.select(nil, on: .menuBar)
+        state.select(nil, on: .menuBar, for: profile)
 
-        XCTAssertNil(state.selectedViewID(on: .menuBar))
-        XCTAssertEqual(state.selectedViewID(on: .workspace), "alpha")
+        XCTAssertNil(state.selectedViewID(for: profile, on: .menuBar))
+        XCTAssertEqual(state.selectedViewID(for: profile, on: .workspace), "alpha")
     }
 
     // MARK: - Resolution and fallback
 
     func testAValidSelectionResolvesToItselfWithNoFallback() {
         var state = SavedViewUIState()
-        state.select("beta", on: .menuBar)
+        state.select("beta", on: .menuBar, for: profile)
 
-        let selection = state.selection(on: .menuBar, available: catalog(threeViews))
+        let selection = state.selection(
+            for: profile,
+            on: .menuBar,
+            available: catalog(threeViews))
 
         XCTAssertEqual(selection.storedViewID, "beta")
         XCTAssertEqual(selection.viewID, "beta")
@@ -63,23 +74,27 @@ final class SavedViewUIStateTests: XCTestCase {
 
     func testAMissingSelectionFallsBackToTheFirstVisiblePinnedViewAndKeepsTheStoredID() {
         var state = SavedViewUIState()
-        state.select("deleted-in-settings", on: .menuBar)
+        state.select("deleted-in-settings", on: .menuBar, for: profile)
 
-        let selection = state.selection(on: .menuBar, available: catalog(threeViews))
+        let selection = state.selection(
+            for: profile,
+            on: .menuBar,
+            available: catalog(threeViews))
 
         // `beta` is pinned; `alpha` comes first but is not pinned.
         XCTAssertEqual(selection.viewID, "beta")
         XCTAssertEqual(selection.storedViewID, "deleted-in-settings")
         XCTAssertEqual(selection.fallback, .selectedViewMissing("deleted-in-settings"))
         // The stored id is untouched, so the view comes back when it reappears.
-        XCTAssertEqual(state.selectedViewID(on: .menuBar), "deleted-in-settings")
+        XCTAssertEqual(state.selectedViewID(for: profile, on: .menuBar), "deleted-in-settings")
     }
 
     func testAMissingSelectionFallsBackToTheFirstVisibleViewWhenNoneIsPinned() {
         var state = SavedViewUIState()
-        state.select("gone", on: .workspace)
+        state.select("gone", on: .workspace, for: profile)
 
         let selection = state.selection(
+            for: profile,
             on: .workspace,
             available: catalog([("alpha", false, false), ("beta", false, false)])
         )
@@ -90,18 +105,24 @@ final class SavedViewUIStateTests: XCTestCase {
 
     func testAHiddenViewIsNotAValidTargetButItsStateSurvives() {
         var state = SavedViewUIState()
-        state.select("gamma", on: .menuBar)
-        state.setFilter(SavedViewQuickFilter(onlyBlocking: true), for: "gamma")
+        state.select("gamma", on: .menuBar, for: profile)
+        state.setFilter(SavedViewQuickFilter(onlyBlocking: true), for: "gamma", in: profile)
 
-        let selection = state.selection(on: .menuBar, available: catalog(threeViews))
+        let selection = state.selection(
+            for: profile,
+            on: .menuBar,
+            available: catalog(threeViews))
 
         XCTAssertEqual(selection.viewID, "beta")
         XCTAssertEqual(selection.fallback, .selectedViewMissing("gamma"))
-        XCTAssertTrue(state.filter(for: "gamma").onlyBlocking)
+        XCTAssertTrue(state.filter(for: "gamma", in: profile).onlyBlocking)
     }
 
     func testNothingSelectedReportsItRatherThanPretendingAChoiceWasMade() {
-        let selection = SavedViewUIState().selection(on: .menuBar, available: catalog(threeViews))
+        let selection = SavedViewUIState().selection(
+            for: profile,
+            on: .menuBar,
+            available: catalog(threeViews))
 
         XCTAssertNil(selection.storedViewID)
         XCTAssertEqual(selection.viewID, "beta")
@@ -110,9 +131,12 @@ final class SavedViewUIStateTests: XCTestCase {
 
     func testAnEmptyCatalogSelectsNothingInsteadOfAnEmptyView() {
         var state = SavedViewUIState()
-        state.select("alpha", on: .menuBar)
+        state.select("alpha", on: .menuBar, for: profile)
 
-        let selection = state.selection(on: .menuBar, available: [])
+        let selection = state.selection(
+            for: profile,
+            on: .menuBar,
+            available: [])
 
         XCTAssertNil(selection.viewID)
         XCTAssertEqual(selection.fallback, .selectedViewMissing("alpha"))
@@ -120,6 +144,7 @@ final class SavedViewUIStateTests: XCTestCase {
 
     func testACatalogOfOnlyHiddenViewsSelectsNothing() {
         let selection = SavedViewUIState().selection(
+            for: profile,
             on: .menuBar,
             available: catalog([("gamma", true, true)])
         )
@@ -131,40 +156,40 @@ final class SavedViewUIStateTests: XCTestCase {
 
     func testStoringAnEmptyFilterRemovesTheEntrySoUnusedViewsDoNotAccumulateKeys() {
         var state = SavedViewUIState()
-        state.setFilter(SavedViewQuickFilter(text: "x"), for: "alpha")
-        XCTAssertEqual(state.filterByView.count, 1)
+        state.setFilter(SavedViewQuickFilter(text: "x"), for: "alpha", in: profile)
+        XCTAssertEqual(filterCount(state), 1)
 
-        state.setFilter(SavedViewQuickFilter(text: "   "), for: "alpha")
+        state.setFilter(SavedViewQuickFilter(text: "   "), for: "alpha", in: profile)
 
-        XCTAssertTrue(state.filterByView.isEmpty)
-        XCTAssertEqual(state.filter(for: "alpha"), SavedViewQuickFilter())
+        XCTAssertEqual(filterCount(state), 0)
+        XCTAssertEqual(state.filter(for: "alpha", in: profile), SavedViewQuickFilter())
     }
 
     // MARK: - Pruning
 
     func testPruningDropsDeletedViewsAndKeepsEverythingElse() {
         var state = SavedViewUIState()
-        state.setFilter(SavedViewQuickFilter(text: "a"), for: "alpha")
-        state.setFilter(SavedViewQuickFilter(text: "b"), for: "beta")
-        state.setScrollAnchor(SavedViewRowRef(repository: "k/kong", number: 1), for: "alpha")
-        state.setPinOrder(SavedViewPinOrder(pinned: [SavedViewRowRef(repository: "k/kong", number: 2)]), for: "beta")
+        state.setFilter(SavedViewQuickFilter(text: "a"), for: "alpha", in: profile)
+        state.setFilter(SavedViewQuickFilter(text: "b"), for: "beta", in: profile)
+        state.setScrollAnchor(SavedViewRowRef(repository: "k/kong", number: 1), for: "alpha", in: profile)
+        state.setPinOrder(SavedViewPinOrder(pinned: [SavedViewRowRef(repository: "k/kong", number: 2)]), for: "beta", in: profile)
 
-        state.pruneViewsDeletedFromCatalog(keeping: ["alpha"])
+        state.pruneViewsDeletedFromCatalog(keeping: ["alpha"], in: profile)
 
-        XCTAssertEqual(state.filter(for: "alpha").text, "a")
-        XCTAssertEqual(state.scrollAnchor(for: "alpha"), SavedViewRowRef(repository: "k/kong", number: 1))
-        XCTAssertEqual(state.filter(for: "beta"), SavedViewQuickFilter())
-        XCTAssertTrue(state.pinOrder(for: "beta").isEmpty)
+        XCTAssertEqual(state.filter(for: "alpha", in: profile).text, "a")
+        XCTAssertEqual(state.scrollAnchor(for: "alpha", in: profile), SavedViewRowRef(repository: "k/kong", number: 1))
+        XCTAssertEqual(state.filter(for: "beta", in: profile), SavedViewQuickFilter())
+        XCTAssertTrue(state.pinOrder(for: "beta", in: profile).isEmpty)
     }
 
     func testPruningKeepsAHiddenViewsSelectionSoItReturnsWhenUnhidden() {
         var state = SavedViewUIState()
-        state.select("gamma", on: .menuBar)
+        state.select("gamma", on: .menuBar, for: profile)
 
         // A hidden view is still in the catalog: pruning must not touch it.
-        state.pruneViewsDeletedFromCatalog(keeping: ["alpha", "beta", "gamma"])
+        state.pruneViewsDeletedFromCatalog(keeping: ["alpha", "beta", "gamma"], in: profile)
 
-        XCTAssertEqual(state.selectedViewID(on: .menuBar), "gamma")
+        XCTAssertEqual(state.selectedViewID(for: profile, on: .menuBar), "gamma")
     }
 
     // MARK: - Shortcuts
@@ -262,22 +287,114 @@ final class SavedViewUIStateTests: XCTestCase {
 
     // MARK: - Round trip
 
+    // MARK: - Version 2: one scope per profile (§2.6 / §3.1)
+
+    /// The four global keys a v1 file holds, in the shape v1 wrote them.
+    private struct LegacyV1Document: Encodable {
+        let version = 1
+        let selectedBySurface: [String: String]
+        let filterByView: [String: SavedViewQuickFilter]
+        let pinOrderByView: [String: SavedViewPinOrder]
+        let scrollAnchorByView: [String: SavedViewRowRef]
+    }
+
+    func testAVersion1DocumentMigratesEveryGlobalKeyUnderTheDefaultProfile() throws {
+        let legacy = LegacyV1Document(
+            selectedBySurface: ["menuBar": "alpha", "workspace": "beta"],
+            filterByView: ["alpha": SavedViewQuickFilter(text: "ci")],
+            pinOrderByView: ["beta": SavedViewPinOrder(pinned: [SavedViewRowRef(repository: "k/kong", number: 4)])],
+            scrollAnchorByView: ["beta": SavedViewRowRef(repository: "k/kong", number: 9)]
+        )
+        let state = try JSONDecoder().decode(SavedViewUIState.self, from: JSONEncoder().encode(legacy))
+
+        // Migrated in memory, all four keys, and the version says so.
+        XCTAssertEqual(state.version, SavedViewUIState.currentVersion)
+        XCTAssertEqual(state.selectedViewID(for: profile, on: .menuBar), "alpha")
+        XCTAssertEqual(state.selectedViewID(for: profile, on: .workspace), "beta")
+        XCTAssertEqual(state.filter(for: "alpha", in: profile).text, "ci")
+        XCTAssertEqual(state.pinOrder(for: "beta", in: profile).pinned.map(\.number), [4])
+        XCTAssertEqual(state.scrollAnchor(for: "beta", in: profile)?.number, 9)
+    }
+
+    func testAProfileThatNeverHadStateStartsEmptyInsteadOfInheritingTheGlobalOne() throws {
+        let legacy = LegacyV1Document(
+            selectedBySurface: ["menuBar": "alpha"],
+            filterByView: ["alpha": SavedViewQuickFilter(text: "ci")],
+            pinOrderByView: [:],
+            scrollAnchorByView: [:]
+        )
+        let state = try JSONDecoder().decode(SavedViewUIState.self, from: JSONEncoder().encode(legacy))
+
+        XCTAssertNil(state.selectedViewID(for: "team-profile", on: .menuBar))
+        XCTAssertEqual(state.filter(for: "alpha", in: "team-profile"), SavedViewQuickFilter())
+        XCTAssertTrue(state.pinOrder(for: "alpha", in: "team-profile").isEmpty)
+        XCTAssertNil(state.scrollAnchor(for: "alpha", in: "team-profile"))
+    }
+
+    func testStateWrittenForOneProfileIsInvisibleToAnotherAndSurvivesAWriteThroughIt() {
+        var state = SavedViewUIState()
+        state.select("alpha", on: .menuBar, for: "team-a")
+        state.setFilter(SavedViewQuickFilter(text: "a"), for: "alpha", in: "team-a")
+        state.setScrollAnchor(SavedViewRowRef(repository: "k/kong", number: 1), for: "alpha", in: "team-a")
+
+        state.select("beta", on: .workspace, for: "team-b")
+        state.setFilter(SavedViewQuickFilter(text: "b"), for: "beta", in: "team-b")
+
+        XCTAssertEqual(state.selectedViewID(for: "team-a", on: .menuBar), "alpha")
+        XCTAssertNil(state.selectedViewID(for: "team-b", on: .menuBar), "surfaces are separate inside a profile too")
+        XCTAssertEqual(state.filter(for: "alpha", in: "team-b"), SavedViewQuickFilter())
+        XCTAssertEqual(state.filter(for: "beta", in: "team-a"), SavedViewQuickFilter())
+
+        // Clearing a profile's scope leaves the other profile's state alone.
+        state.select(nil, on: .menuBar, for: "team-a")
+        state.setFilter(SavedViewQuickFilter(), for: "alpha", in: "team-a")
+        state.setScrollAnchor(nil, for: "alpha", in: "team-a")
+        XCTAssertEqual(state.filter(for: "beta", in: "team-b").text, "b")
+        XCTAssertEqual(state.selectedViewID(for: "team-b", on: .workspace), "beta")
+    }
+
+    func testPruningOneProfileDoesNotTouchAnotherProfilesViews() {
+        var state = SavedViewUIState()
+        state.setFilter(SavedViewQuickFilter(text: "a"), for: "alpha", in: "team-a")
+        state.setFilter(SavedViewQuickFilter(text: "b"), for: "beta", in: "team-b")
+
+        state.pruneViewsDeletedFromCatalog(keeping: ["others"], in: "team-a")
+
+        XCTAssertEqual(state.filter(for: "alpha", in: "team-a"), SavedViewQuickFilter(), "deleted view is pruned here")
+        XCTAssertEqual(state.filter(for: "beta", in: "team-b").text, "b", "the other profile keeps its filter")
+    }
+
+    func testEncodingWritesTheVersion2NestedKeysAndNotTheVersion1GlobalOnes() throws {
+        var state = SavedViewUIState()
+        state.select("alpha", on: .menuBar, for: "team-a")
+
+        let data = try JSONEncoder().encode(state)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+
+        XCTAssertEqual(object["version"] as? Int, 2)
+        XCTAssertNotNil(object["selectionByProfile"])
+        XCTAssertNil(object["selectedBySurface"], "v1 keys are read for the migration and never written again")
+        XCTAssertNil(object["filterByView"])
+    }
+
     func testTheDocumentRoundTripsThroughJSON() throws {
         var state = SavedViewUIState()
-        state.select("alpha", on: .menuBar)
-        state.select("beta", on: .workspace)
+        state.select("alpha", on: .menuBar, for: profile)
+        state.select("beta", on: .workspace, for: profile)
         state.setFilter(
             SavedViewQuickFilter(text: "ci", stages: ["ready"], actors: ["me"], onlyBlocking: true, includeMerged: false),
-            for: "alpha"
+            for: "alpha",
+            in: profile
         )
         state.setPinOrder(
             SavedViewPinOrder(pinned: [
                 SavedViewRowRef(repository: "k/kong", number: 12),
                 SavedViewRowRef(repository: "k/kong", number: 3),
             ]),
-            for: "alpha"
+            for: "alpha",
+            in: profile
         )
-        state.setScrollAnchor(SavedViewRowRef(repository: "k/kong", number: 3), for: "alpha")
+        state.setScrollAnchor(SavedViewRowRef(repository: "k/kong", number: 3), for: "alpha", in: profile)
 
         let data = try JSONEncoder().encode(state)
         let decoded = try JSONDecoder().decode(SavedViewUIState.self, from: data)
@@ -291,8 +408,8 @@ final class SavedViewUIStateTests: XCTestCase {
         """
         let state = try JSONDecoder().decode(SavedViewUIState.self, from: Data(json.utf8))
 
-        XCTAssertEqual(state.selectedViewID(on: .menuBar), "alpha")
-        XCTAssertEqual(state.selectedBySurface.count, 1)
+        XCTAssertEqual(state.selectedViewID(for: profile, on: .menuBar), "alpha")
+        XCTAssertEqual(state.selectionByProfile[profile]?.count, 1)
     }
 
     func testAnEmptyDocumentDecodesToDefaults() throws {

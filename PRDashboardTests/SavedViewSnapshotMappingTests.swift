@@ -8,16 +8,21 @@ import XCTest
 final class SavedViewSnapshotMappingTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_700_000_000)
 
-    private func header(number: Int, repository: String = "Kong/kong") -> LocalPRSnapshot {
+    private func header(
+        number: Int,
+        repository: String = "Kong/kong",
+        state: String = "open",
+        mergedAt: Date? = nil
+    ) -> LocalPRSnapshot {
         LocalPRSnapshot(
             id: number, section: .authored, repository: repository, number: number,
             title: "Fix \(number)", author: "alice",
-            url: "https://github.com/\(repository)/pull/\(number)", state: "open",
+            url: "https://github.com/\(repository)/pull/\(number)", state: state,
             isDraft: false, isPinned: false, hasBaseConflicts: false, unresolvedCount: 0,
             ciStatus: nil, checkSuccessCount: 0, checkFailureCount: 0, checkPendingCount: 0,
             ciIsRunning: false, approvalCount: 0, changesRequestedCount: 0,
             myReviewStatus: nil, jiraTicket: nil, ciWorkflows: nil,
-            updatedAt: t0, mergedAt: nil
+            updatedAt: t0, mergedAt: mergedAt
         )
     }
 
@@ -70,6 +75,40 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
             XCTAssertFalse(result.snapshots[identifier]!.incompleteSources.contains(.ci),
                            "both reads were trusted; marking either would be the key bug")
         }
+    }
+
+    func testAMergeTimeReachesTheSnapshotOnlyOnAMergedPR() {
+        let merged = "Kong/kong#42", unmerged = "Kong/kong#43"
+        let mergeTime = t0.addingTimeInterval(3_600)
+        let result = SavedViewSnapshotMapping.snapshots(
+            pass: summary([
+                merged: capture(nodeID: "PR_42", checks: [check("unit", conclusion: "SUCCESS")]),
+                unmerged: capture(nodeID: "PR_43", checks: [check("unit", conclusion: "SUCCESS")]),
+            ]),
+            headers: [
+                header(number: 42, state: "MERGED", mergedAt: mergeTime),
+                // A closed-but-unmerged PR still carries whatever the read said; §4.6 says a merge
+                // time only means something on a merged PR, so the mapping must not copy it.
+                header(number: 43, state: "CLOSED", mergedAt: mergeTime),
+            ],
+            observations: [],
+            members: [merged, unmerged]
+        )
+
+        XCTAssertEqual(result.snapshots[merged]?.mergedAt, mergeTime)
+        XCTAssertNil(result.snapshots[unmerged]?.mergedAt, "a closed PR has no merge time on screen")
+        XCTAssertEqual(result.snapshots[merged]?.state, .merged)
+    }
+
+    func testAnUnmergedPRNeverGetsAMergeTimeEvenIfTheReadReportsOne() {
+        let identifier = "Kong/kong#42"
+        let result = SavedViewSnapshotMapping.snapshots(
+            pass: summary([identifier: capture(nodeID: "PR_42", checks: [check("unit", conclusion: "SUCCESS")])]),
+            headers: [header(number: 42, state: "OPEN", mergedAt: t0)],
+            observations: [],
+            members: [identifier]
+        )
+        XCTAssertNil(result.snapshots[identifier]?.mergedAt)
     }
 
     func testAnUntrustedCaptureMarksOnlyItsOwnPR() {

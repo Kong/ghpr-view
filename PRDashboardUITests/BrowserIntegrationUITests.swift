@@ -6,7 +6,17 @@ final class BrowserIntegrationUITests: XCTestCase {
     }
 
     func testSettingsKeepsBrowserAndCodingAgentIntegrationDetailsCollapsedUntilRequested() {
-        let app = launch(with: "--ui-testing-browser-settings")
+        let profileDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ghpr-revoke-ui-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: profileDirectory, withIntermediateDirectories: true)
+        let app = launch(
+            with: "--ui-testing-browser-settings",
+            environment: ["GHPR_PROFILES_DIR": profileDirectory.path]
+        )
+        defer {
+            app.terminate()
+            try? FileManager.default.removeItem(at: profileDirectory)
+        }
         let settings = app.windows["Settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 8), "Settings window should open in UI test mode")
         showIntegrationsTab(in: app)
@@ -49,16 +59,23 @@ final class BrowserIntegrationUITests: XCTestCase {
         browserDetails.click()
         XCTAssertEqual(browserDetails.value as? String, "Expanded")
         let revoke = app.buttons["revoke-dev.ghpr.ui-test-client"]
+        // Reachability and the revoke effect belong to
+        // `testRevokedPairingRemovesClientBrowserActions`, which asserts `Revoked`, the button
+        // disappearing and the paired count dropping 1 -> 0. This case only owns the collapse
+        // layer: expanding details must expose paired-client management at all.
         XCTAssertTrue(revoke.waitForExistence(timeout: 3), "Expanded details must expose paired-client management")
         XCTAssertTrue(
             app.buttons["open-browser-test"].waitForExistence(timeout: 2),
             "Expanded connection details should expose Browser Test"
         )
-        revoke.click()
-        XCTAssertTrue(
-            app.staticTexts["Revoked"].waitForExistence(timeout: 2),
-            "Revocation must update the settings UI immediately"
-        )
+
+        // Fold the browser details back up before touching Coding Agent. On master the revoke
+        // click scrolled the form down ~400pt and kept the Coding Agent toggle on screen; this
+        // case no longer clicks revoke, so collapsing here shortens the distance and keeps the
+        // toggle in view. A click on an off-screen control goes through XCTest's auto-scroll,
+        // where an interrupt probe can swallow the synthesized click (the observed flake).
+        browserDetails.click()
+        XCTAssertEqual(browserDetails.value as? String, "Collapsed", "Browser details must fold back up")
 
         let integrationSection = app.buttons["browser-integration-coding-agent-toggle"]
         XCTAssertTrue(integrationSection.waitForExistence(timeout: 3))
@@ -72,6 +89,10 @@ final class BrowserIntegrationUITests: XCTestCase {
             "The folded coding agent integration must stay hidden until it is opened"
         )
 
+        // Foreground protects the click without retrying: an off-screen auto-scroll is what lets a
+        // stray interrupt probe eat the click, so assert the app is frontmost before synthesizing.
+        app.activate()
+        XCTAssertEqual(app.state, .runningForeground, "Settings must be frontmost before the click")
         integrationSection.click()
         let integrationDetails = app.buttons["coding-agent-integration-details-toggle"]
         XCTAssertTrue(integrationDetails.waitForExistence(timeout: 3))
@@ -340,8 +361,10 @@ final class BrowserIntegrationUITests: XCTestCase {
         page.click()
     }
 
-    private func launch(with argument: String) -> XCUIApplication {
+    private func launch(with argument: String, environment: [String: String] = [:]) -> XCUIApplication {
         let app = XCUIApplication()
+        // Merged before `launch()`: setting it after a launch reaches a process that already read it.
+        app.launchEnvironment.merge(environment) { _, new in new }
         app.launchArguments = [argument]
         app.launch()
         return app
