@@ -11,7 +11,6 @@ import SwiftUI
 
 struct SavedViewWorkspaceView: View {
     @ObservedObject var model: SavedViewWorkspaceModel
-    @State private var viewID: String?
     @State private var mode: Mode = .views
 
     /// The two things this window can show. Team Ops is offered only when the active profile has a
@@ -21,10 +20,10 @@ struct SavedViewWorkspaceView: View {
         case teamOps
     }
 
-    /// Open the window on one view; `nil` starts with nothing selected.
-    init(model: SavedViewWorkspaceModel, initialViewID: String? = nil) {
+    /// The window shows whichever view the model's profile-scoped selection resolves to; opening it
+    /// on a particular view is `SavedViewsWorkspaceWindow.show(viewID:)`'s job, not a private copy.
+    init(model: SavedViewWorkspaceModel) {
         self.model = model
-        _viewID = State(initialValue: initialViewID)
     }
 
     var body: some View {
@@ -61,7 +60,6 @@ struct SavedViewWorkspaceView: View {
         // transparent `Text` — so a case asserting them could never pass for the right reason. The
         // window carries its own identifier and the sidebar already exposes which row is selected.
         .onAppear {
-            if viewID == nil { viewID = model.switcherItems().first?.viewID }
             // A personal profile has no Team Ops: leaving the mode on it would show an empty pane
             // after a switch.
             if !model.hasTeamOps { mode = .views }
@@ -74,7 +72,10 @@ struct SavedViewWorkspaceView: View {
     // MARK: - Left
 
     private var sidebar: some View {
-        List(selection: $viewID) {
+        List(selection: Binding(
+            get: { model.workspaceSelection.viewID },
+            set: { model.selectWorkspace($0) }
+        )) {
             ForEach(model.switcherItems(), id: \.viewID) { item in
                 HStack(spacing: 6) {
                     Text(item.name)
@@ -192,7 +193,9 @@ struct SavedViewWorkspaceView: View {
     }
 
     private var currentViewID: String {
-        viewID ?? model.switcherItems().first?.viewID ?? ""
+        // Already resolved against the catalog: a stored id this profile does not have falls back to
+        // a visible view instead of leaving the middle column on "has not been read yet".
+        model.workspaceSelection.viewID ?? ""
     }
 
     private var columns: SavedViewWorkspaceColumns? {

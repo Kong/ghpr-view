@@ -17,7 +17,10 @@ enum SavedViewsWorkspaceWindow {
         reusing window: inout NSWindow?,
         delegate: NSWindowDelegate? = nil
     ) -> NSWindow {
-        let content = NSHostingController(rootView: SavedViewWorkspaceView(model: model, initialViewID: viewID))
+        // Opening the workspace on a view *is* a selection in the active profile: record it in the
+        // one place that owns selection, so the window, the panel and a later profile switch agree.
+        model.selectWorkspace(viewID)
+        let content = NSHostingController(rootView: SavedViewWorkspaceView(model: model))
 
         if let existing = window {
             existing.contentViewController = content

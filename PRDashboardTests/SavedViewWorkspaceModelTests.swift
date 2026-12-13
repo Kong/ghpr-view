@@ -136,6 +136,82 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
         XCTAssertEqual(gapped?.standupBuckets.isUnknown, false)
     }
 
+    // MARK: - Workspace selection follows the profile (Codex review on PR #38)
+
+    /// The window used to keep the selected id in its own `@State`, so switching to a profile that
+    /// did not have that view left it asking for an id the new profile could never answer —
+    /// "This view has not been read yet" for good. The selection now lives in the profile-scoped
+    /// controller and is resolved against the catalog in hand.
+    func testWorkspaceSelectionFollowsTheProfileAndComesBack() {
+        let controller = SavedViewUIStateController(
+            store: SavedViewUIStateStore(directory: directory),
+            profileID: "profile-a"
+        )
+        controller.load()
+        let coordinator = SavedViewsUICoordinator(controller: controller)
+        let model = SavedViewWorkspaceModel(coordinator: coordinator)
+        let aViews = [definition("alpha"), definition("beta")]
+
+        coordinator.update(
+            views: aViews,
+            evaluation: round([evaluation("alpha", prs: []), evaluation("beta", prs: [])]),
+            load: .received
+        )
+        model.selectWorkspace("beta")
+        XCTAssertEqual(model.workspaceSelection.storedViewID, "beta")
+        XCTAssertNil(model.workspaceSelection.fallback)
+
+        // profile-b has never chosen a view, and its catalog has neither of A's.
+        controller.setProfileScope("profile-b")
+        coordinator.update(
+            views: [definition("gamma")],
+            evaluation: round([evaluation("gamma", prs: [])]),
+            load: .received
+        )
+        XCTAssertEqual(model.workspaceSelection.viewID, "gamma", "B shows B's first view, not A's id")
+        XCTAssertNil(model.workspaceSelection.storedViewID)
+        XCTAssertEqual(model.columns(for: "gamma")?.phase, .ready)
+        XCTAssertNil(model.columns(for: "beta"), "and nothing asks B for a view B does not have")
+
+        // Back to A: A's own choice is still there, in A's own profile.
+        controller.setProfileScope("profile-a")
+        coordinator.update(
+            views: aViews,
+            evaluation: round([evaluation("alpha", prs: []), evaluation("beta", prs: [])]),
+            load: .received
+        )
+        XCTAssertEqual(model.workspaceSelection.viewID, "beta", "a profile keeps the view it was on")
+    }
+
+    /// A stored view that the catalog no longer carries falls back to a visible one, and says that
+    /// it fell back — the stored id is kept so a catalog that comes back can restore it.
+    func testAStoredWorkspaceViewThatDisappearsFallsBackAndKeepsItsId() {
+        let controller = SavedViewUIStateController(
+            store: SavedViewUIStateStore(directory: directory),
+            profileID: "profile-a"
+        )
+        controller.load()
+        let coordinator = SavedViewsUICoordinator(controller: controller)
+        let model = SavedViewWorkspaceModel(coordinator: coordinator)
+
+        coordinator.update(
+            views: [definition("alpha"), definition("beta")],
+            evaluation: round([evaluation("alpha", prs: []), evaluation("beta", prs: [])]),
+            load: .received
+        )
+        model.selectWorkspace("beta")
+
+        coordinator.update(
+            views: [definition("alpha")],
+            evaluation: round([evaluation("alpha", prs: [])]),
+            load: .received
+        )
+
+        XCTAssertEqual(model.workspaceSelection.viewID, "alpha", "the middle column gets a view it can draw")
+        XCTAssertEqual(model.workspaceSelection.storedViewID, "beta", "the choice is not overwritten by the fallback")
+        XCTAssertEqual(model.workspaceSelection.fallback, .selectedViewMissing("beta"))
+    }
+
     private func evaluation(_ id: String, prs: [Int], blockersAt: Set<Int> = [],
                             membershipKnown: Bool = true, incompleteSources: [String] = []) -> SavedViewEvaluation {
         SavedViewEvaluation(

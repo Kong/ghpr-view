@@ -29,6 +29,7 @@ struct SavedViewWorkspaceColumns: Equatable, Sendable {
 final class SavedViewWorkspaceModel: ObservableObject {
     private let coordinator: SavedViewsUICoordinator
     private var rowStateSubscription: AnyCancellable?
+    private var selectionSubscription: AnyCancellable?
     /// Per view, because switching views in the left column must not carry one view's open row
     /// into another view's list.
     private var openRow: [String: SavedViewRowRef] = [:]
@@ -87,7 +88,21 @@ final class SavedViewWorkspaceModel: ObservableObject {
         rowStateSubscription = coordinator.rowStateChanges.sink { [weak self] in
             self?.roundDidChange()
         }
+        // The selection and the profile scope belong to the controller, so a switch moves what this
+        // window shows without the window keeping a second copy of the id. Redraw on any of it.
+        selectionSubscription = coordinator.workspaceChanges.sink { [weak self] in
+            self?.roundDidChange()
+        }
     }
+
+    /// The view the workspace is showing for the active profile, resolved against this catalog.
+    ///
+    /// Reading the controller rather than holding a copy is what makes a profile switch land on the
+    /// new profile's view (or a visible fallback) instead of asking for a view that profile lacks.
+    var workspaceSelection: SavedViewSelection { coordinator.workspaceSelection }
+
+    /// Select a view for the workspace in the active profile.
+    func selectWorkspace(_ viewID: String?) { coordinator.selectWorkspace(viewID) }
 
     /// Open a row in the third column.
     func open(_ ref: SavedViewRowRef, in viewID: String) {

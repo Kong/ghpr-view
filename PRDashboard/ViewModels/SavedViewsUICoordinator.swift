@@ -82,6 +82,30 @@ final class SavedViewsUICoordinator {
         controller.viewsDidChange(catalog, catalogIsAuthoritative: catalogIsAuthoritative)
     }
 
+    // MARK: - The workspace's selection
+
+    /// Which view the workspace shows for the active profile, resolved against the catalog in hand.
+    ///
+    /// It lives here rather than in the window's `@State` so that switching profiles — which moves
+    /// the controller's scope — also moves what the workspace is showing. A window-local copy kept
+    /// asking for the previous profile's view id and sat on "not read yet" forever when the new
+    /// profile did not have it.
+    var workspaceSelection: SavedViewSelection {
+        controller.selection(on: .workspace)
+    }
+
+    /// Select a view in the workspace for the active profile. Persists like the panel's selection,
+    /// so switching away and back restores what this profile was looking at.
+    func selectWorkspace(_ viewID: String?) {
+        controller.select(viewID, on: .workspace)
+    }
+
+    /// Anything the workspace has to redraw for: a selection, a scope move, a new catalog, a filter
+    /// or pin change. `objectWillChange` covers all of them because the controller owns them.
+    var workspaceChanges: AnyPublisher<Void, Never> {
+        controller.objectWillChange.map { _ in () }.eraseToAnyPublisher()
+    }
+
     /// What this surface draws for one view, or nil when this round has no evaluation for it.
     ///
     /// A failed or in-flight read still returns a value: its `phase` says so. Returning nil for
