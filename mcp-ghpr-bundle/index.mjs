@@ -36945,10 +36945,11 @@ function unwrap(response) {
   if (response.ok) return response;
   const code = response.error?.code ?? "internal_error";
   const message = response.error?.message ?? "PRDashboard refused the request.";
+  const revision = response.error?.details?.revision;
   throw new ProfileToolError(
     describeProfileFailure(code, message),
     code,
-    response.error?.details?.revision
+    typeof revision === "string" ? revision : void 0
   );
 }
 function stamp(value) {
@@ -36966,6 +36967,163 @@ function profileText(profile, active) {
     // `—` in text, `null` in structuredContent: two audiences, two spellings, one fact.
     `updated ${updated ?? "\u2014"}`
   ].join("  ");
+}
+var EXACT_REVISION_PATHS = /* @__PURE__ */ new Set([
+  "profiles.revision",
+  "team.revision",
+  "error.details.revision"
+]);
+function scanExactRevisions(text) {
+  const found = [];
+  const stack = [
+    { kind: "root", key: null }
+  ];
+  const top = () => stack[stack.length - 1];
+  const currentPath = (leaf) => {
+    const segments = [];
+    for (let depth = 1; depth < stack.length; depth += 1) {
+      const segment = stack[depth].segment;
+      if (segment !== void 0) segments.push(segment);
+    }
+    segments.push(leaf);
+    return segments.join(".");
+  };
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const ch = text[i];
+    if (ch === "{" || ch === "[") {
+      stack.push({
+        kind: ch === "{" ? "object" : "array",
+        key: null,
+        // The key that opened this container names its path segment.
+        segment: top().key ?? void 0
+      });
+      i += 1;
+      continue;
+    }
+    if (ch === "}" || ch === "]") {
+      stack.pop();
+      top().key = null;
+      i += 1;
+      continue;
+    }
+    if (ch === ",") {
+      top().key = null;
+      i += 1;
+      continue;
+    }
+    if (ch === ":" || ch === " " || ch === "\n" || ch === "\r" || ch === "	") {
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      let j = i + 1;
+      let value = "";
+      while (j < n) {
+        if (text[j] === "\\") {
+          value += text[j + 1] ?? "";
+          j += 2;
+          continue;
+        }
+        if (text[j] === '"') {
+          j += 1;
+          break;
+        }
+        value += text[j];
+        j += 1;
+      }
+      let k = j;
+      while (k < n && (text[k] === " " || text[k] === "\n" || text[k] === "\r" || text[k] === "	")) {
+        k += 1;
+      }
+      if (text[k] === ":") {
+        top().key = value;
+        i = k + 1;
+      } else {
+        if (top().kind === "object" && top().key === "revision") {
+          found.push({ path: currentPath("revision"), digits: value });
+        }
+        top().key = null;
+        i = j;
+      }
+      continue;
+    }
+    if (ch >= "0" && ch <= "9" || ch === "-") {
+      let j = i;
+      if (text[j] === "-") j += 1;
+      while (j < n && text[j] >= "0" && text[j] <= "9") j += 1;
+      if (top().kind === "object" && top().key === "revision") {
+        found.push({ path: currentPath("revision"), digits: text.slice(i, j) });
+      }
+      top().key = null;
+      i = j;
+      continue;
+    }
+    i += 1;
+  }
+  return found;
+}
+function coerceExactRevisions(response, text) {
+  const found = scanExactRevisions(text);
+  if (found.length > 1) {
+    throw new ProfileToolError(
+      `The PRDashboard response carried ${found.length} revisions; refusing to guess which one to use.`,
+      "invalid_response"
+    );
+  }
+  const byPath = /* @__PURE__ */ new Map();
+  for (const revision of found) {
+    if (!EXACT_REVISION_PATHS.has(revision.path)) {
+      throw new ProfileToolError(
+        "The PRDashboard response put a revision at an unexpected place; this MCP does not know how to read it safely.",
+        "invalid_response"
+      );
+    }
+    if (byPath.has(revision.path)) {
+      throw new ProfileToolError(
+        "The PRDashboard response carried a revision twice; refusing to guess which one to use.",
+        "invalid_response"
+      );
+    }
+    if (!/^\d+$/.test(revision.digits)) {
+      throw new ProfileToolError(
+        "The PRDashboard reported a revision that is not a plain decimal integer.",
+        "invalid_response"
+      );
+    }
+    byPath.set(revision.path, revision.digits);
+  }
+  const take = (path) => {
+    const digits = byPath.get(path);
+    if (digits === void 0) {
+      throw new ProfileToolError(
+        "The PRDashboard response did not include the revision this request needs, so it cannot be prepared safely (this app may predate exact-revision reporting; update it).",
+        "invalid_response"
+      );
+    }
+    return digits;
+  };
+  let consumed = 0;
+  if (response.profiles) {
+    response.profiles.revision = take("profiles.revision");
+    consumed += 1;
+  }
+  if (response.team) {
+    response.team.revision = take("team.revision");
+    consumed += 1;
+  }
+  if (response.error?.details && "revision" in response.error.details) {
+    response.error.details.revision = take("error.details.revision");
+    consumed += 1;
+  }
+  if (byPath.size > consumed) {
+    throw new ProfileToolError(
+      "The PRDashboard response carried a revision where this MCP did not expect one.",
+      "invalid_response"
+    );
+  }
+  return response;
 }
 function registerProfileTools(server2, transport) {
   server2.registerTool(
@@ -37603,6 +37761,9 @@ function resolveSocketPath() {
   return join(homedir(), "Library", "Application Support", "ghpr", "cli.sock");
 }
 function sendRequest(request) {
+  return sendRequestWithRaw(request).then(({ response }) => response);
+}
+function sendRequestWithRaw(request) {
   return new Promise((resolve, reject) => {
     const socketPath = resolveSocketPath();
     const chunks = [];
@@ -37666,7 +37827,8 @@ function sendRequest(request) {
         return;
       }
       try {
-        const parsed = JSON.parse(buffer.toString("utf8"));
+        const raw = buffer.toString("utf8");
+        const parsed = JSON.parse(raw);
         if (parsed.schemaVersion !== SCHEMA_VERSION) {
           finish(
             () => reject(
@@ -37678,7 +37840,7 @@ function sendRequest(request) {
           );
           return;
         }
-        finish(() => resolve(parsed));
+        finish(() => resolve({ response: parsed, raw }));
       } catch (err) {
         finish(
           () => reject(
@@ -38201,7 +38363,10 @@ server.tool(
 registerImportReviewTool(server, importReviewOverSocket);
 var savedViewsTransport = (request) => sendRequest(request);
 registerSavedViewsTools(server, savedViewsTransport);
-var profileTransport = (request) => sendRequest(request);
+var profileTransport = async (request) => {
+  const { response, raw } = await sendRequestWithRaw(request);
+  return coerceExactRevisions(response, raw);
+};
 registerProfileTools(server, profileTransport);
 registerSavedViewsResources(server, savedViewsTransport);
 async function main() {

@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:net";
+import { join } from "node:path";
 import { test } from "node:test";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import {
+  coerceExactRevisions,
   registerProfileTools,
+  scanExactRevisions,
   type ProfileTransport,
   type ProfileTransportResponse,
 } from "../src/profile.ts";
@@ -198,5 +203,127 @@ test("profile_id reaches the wire only when a caller names one", async () => {
     assert.deepEqual(requests[1], { command: "views_list", profileID: "team-kong" });
   } finally {
     await close();
+  }
+});
+
+// A real `FNV1a` hash exceeds `2^53`, so a plain `JSON.parse` rounds it. These tests protect the
+// exact-decimal path: the digits must survive from the raw response, through `coerceExactRevisions`,
+// to both the printed text and `structuredContent` — otherwise `profile use --revision` never matches.
+
+/** `2^53 + 1`: the smallest integer a `double` cannot represent exactly. */
+const ABOVE_SAFE = "9007199254740993";
+/** `2^64 - 1`: the largest `UInt64`, a plausible `FNV1a` value and an extreme boundary. */
+const UINT64_MAX = "18446744073709551615";
+
+test("scanExactRevisions finds the structural revision at each documented path", () => {
+  assert.deepEqual(scanExactRevisions(`{"profiles":{"revision":${UINT64_MAX}}}`), [
+    { path: "profiles.revision", digits: UINT64_MAX },
+  ]);
+  assert.deepEqual(scanExactRevisions(`{"team":{"profileID":"t","revision":${ABOVE_SAFE},"markdown":"x"}}`), [
+    { path: "team.revision", digits: ABOVE_SAFE },
+  ]);
+  assert.deepEqual(
+    scanExactRevisions(`{"error":{"code":"profile_revision_conflict","details":{"revision":${ABOVE_SAFE}}}}`),
+    [{ path: "error.details.revision", digits: ABOVE_SAFE }],
+  );
+});
+
+test("a revision literal inside team.markdown is never mistaken for the field", () => {
+  // The app renders arbitrary markdown, which can itself quote JSON. A scanner that ignores string
+  // boundaries would rewrite this text; that is the failure this case pins.
+  const markdown = 'see {"revision":123} and "revision": 456 in the diff';
+  const raw = `{"ok":true,"schemaVersion":2,"team":{"profileID":"team-kong","revision":${UINT64_MAX},"markdown":${JSON.stringify(markdown)}}}`;
+  const found = scanExactRevisions(raw);
+  assert.deepEqual(found, [{ path: "team.revision", digits: UINT64_MAX }]);
+  const coerced = coerceExactRevisions(JSON.parse(raw) as ProfileTransportResponse, raw);
+  assert.equal(coerced.team?.markdown, markdown, "the markdown is passed through untouched");
+  assert.equal(coerced.team?.revision, UINT64_MAX);
+});
+
+test("coerceExactRevisions replaces the rounded number with every exact digit", () => {
+  for (const revision of [ABOVE_SAFE, UINT64_MAX]) {
+    const raw = `{"ok":true,"schemaVersion":2,"team":{"profileID":"t","revision":${revision},"markdown":"m"}}`;
+    // Sanity: a plain parse really has lost the value, else this test proves nothing.
+    assert.notEqual(String((JSON.parse(raw) as { team: { revision: number } }).team.revision), revision);
+    const coerced = coerceExactRevisions(JSON.parse(raw) as ProfileTransportResponse, raw);
+    assert.equal(coerced.team?.revision, revision, "the exact decimal survives");
+  }
+});
+
+test("coerceExactRevisions carries the conflict revision on error.details", () => {
+  const raw = `{"ok":false,"schemaVersion":2,"error":{"code":"profile_revision_conflict","message":"m","details":{"revision":${UINT64_MAX}}}}`;
+  const coerced = coerceExactRevisions(JSON.parse(raw) as ProfileTransportResponse, raw);
+  assert.equal(coerced.error?.details?.revision, UINT64_MAX);
+});
+
+test("a revision-bearing response with no exact token fails instead of rounding", () => {
+  // A payload that says it has a revision but whose bytes do not carry the number (e.g. an older
+  // producer, or a shape this MCP does not understand) must refuse, never print a rounded value.
+  const raw = `{"ok":true,"schemaVersion":2,"profiles":{"revision":null,"isReadOnly":false,"activeProfileID":"p","profiles":[]}}`;
+  assert.throws(
+    () => coerceExactRevisions(JSON.parse(raw) as ProfileTransportResponse, raw),
+    /did not include the revision/,
+  );
+});
+
+test("a revision at an unexpected path fails instead of being used", () => {
+  const raw = `{"ok":true,"schemaVersion":2,"views":{"revision":${ABOVE_SAFE}}}`;
+  assert.throws(
+    () => coerceExactRevisions(JSON.parse(raw) as ProfileTransportResponse, raw),
+    /unexpected place/,
+  );
+});
+
+test("two structural revisions fail instead of guessing one", () => {
+  const raw = `{"ok":true,"schemaVersion":2,"profiles":{"revision":${ABOVE_SAFE}},"team":{"profileID":"t","revision":${ABOVE_SAFE},"markdown":"m"}}`;
+  assert.throws(
+    () => coerceExactRevisions(JSON.parse(raw) as ProfileTransportResponse, raw),
+    /a revision twice|carried 2/,
+  );
+});
+
+test("the real process keeps the exact revision from a real socket through to the tool output", async () => {
+  // End-to-end across the language boundary the bug lived on: the app writes a bare 64-bit number,
+  // Node parses it, and the tool must still print every digit. `UINT64_MAX` is the extreme; a real
+  // FNV1a hash is in the same `> 2^53` regime. The fake socket speaks the app's exact wire shape.
+  const socketPath = `/tmp/ghpr-mcp-rev-${process.pid}-${Math.floor(Math.random() * 1e6)}.sock`;
+  const listResponse = `{"ok":true,"schemaVersion":2,"profiles":{"revision":${UINT64_MAX},"isReadOnly":false,"activeProfileID":"personal-default","profiles":[{"id":"personal-default","name":"Personal","kind":"personal","pinnedViewIDs":[],"memberCount":0}]}}`;
+  const teamResponse = `{"ok":true,"schemaVersion":2,"team":{"profileID":"personal-default","revision":${UINT64_MAX},"markdown":"## Cards\\nactive: 4\\n"}}`;
+
+  const server = createServer((socket) => {
+    let buffer = "";
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString("utf8");
+      const newline = buffer.indexOf("\n");
+      if (newline === -1) return;
+      const request = JSON.parse(buffer.slice(0, newline)) as { command: string };
+      const response = request.command === "profiles_list" ? listResponse : teamResponse;
+      socket.end(response + "\n");
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [join(import.meta.dirname, "..", "dist", "index.js")],
+    env: { ...process.env, GHPR_SOCKET_PATH: socketPath } as Record<string, string>,
+    stderr: "pipe",
+  });
+  const client = new Client({ name: "revision-e2e", version: "0.0.0" });
+  await client.connect(transport);
+  try {
+    const listed = await client.callTool({ name: "list_profiles", arguments: {} });
+    assert.equal(listed.isError, undefined);
+    const listStructured = listed.structuredContent as { revision: string };
+    assert.equal(listStructured.revision, UINT64_MAX, "structuredContent keeps every digit");
+    const listText = (listed.content as { type: string; text: string }[])[0].text;
+    assert.match(listText, new RegExp(`revision ${UINT64_MAX}`), "the printed header keeps every digit");
+
+    const team = await client.callTool({ name: "get_team_ops_summary", arguments: {} });
+    const teamStructured = team.structuredContent as { revision: string };
+    assert.equal(teamStructured.revision, UINT64_MAX);
+  } finally {
+    await client.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

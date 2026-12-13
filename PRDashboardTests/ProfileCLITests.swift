@@ -203,6 +203,31 @@ final class ProfileCLITests: XCTestCase {
         XCTAssertTrue(json.contains(#""profileID" : "team-kong""#), json)
     }
 
+    /// The other half of the MCP exact-revision fix: the CLI parses `--revision` from text and sends
+    /// it as a `UInt64`, and the JSON it prints must carry every digit. A revision is a 64-bit
+    /// `FNV1a` hash, so `2^53 + 1` and `UInt64.max` are the values that a `Double`-backed consumer
+    /// (the old MCP bug) would round; here nothing must be lost on either side of the CLI.
+    func testRevisionsPastTwoToTheFiftyThirdSurviveParseRenderAndSend() throws {
+        for revision: UInt64 in [9_007_199_254_740_993, UInt64.max] {
+            let parsed = try ProfileCLI.parse(
+                family: "profile",
+                arguments: ["use", "team-kong", "--revision", "\(revision)"]
+            )
+            XCTAssertEqual(
+                ProfileCLI.request(for: parsed),
+                LocalAPIRequest(command: .profileUse, profileID: "team-kong", expectedRevision: revision),
+                "the parsed pin keeps every digit"
+            )
+
+            let json = try ProfileCLI.render(.success(profiles: payload(revision: revision)), for: .list(json: true))
+            let expected = "\"revision\" : \(revision)"
+            XCTAssertTrue(
+                json.contains(expected),
+                "the exact revision must appear verbatim, not rounded: \(json)"
+            )
+        }
+    }
+
     func testAMissingPayloadIsAProtocolErrorRatherThanEmptyOutput() {
         XCTAssertThrowsError(try ProfileCLI.render(.success(), for: .list(json: true))) { error in
             guard case SavedViewCLI.SavedViewCLIRenderError.missingPayload = error else {

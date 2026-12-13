@@ -13,6 +13,7 @@ import {
   type SavedViewsTransport,
 } from "./saved-views.js";
 import {
+  coerceExactRevisions,
   describeProfileFailure,
   profileIdSchema,
   registerProfileTools,
@@ -151,7 +152,20 @@ function resolveSocketPath(): string {
 }
 
 function sendRequest(request: SocketRequest): Promise<SocketResponse> {
-  return new Promise<SocketResponse>((resolve, reject) => {
+  return sendRequestWithRaw(request).then(({ response }) => response);
+}
+
+/**
+ * Like `sendRequest`, but also hands back the raw response text.
+ *
+ * The profiles/Team Ops tools need the original bytes: a 64-bit revision is written as a bare JSON
+ * number and `JSON.parse` rounds anything above `2^53`, so the exact digits can only be recovered
+ * from the text. Every other caller keeps using `sendRequest` and its parsed value.
+ */
+function sendRequestWithRaw(
+  request: SocketRequest,
+): Promise<{ response: SocketResponse; raw: string }> {
+  return new Promise<{ response: SocketResponse; raw: string }>((resolve, reject) => {
     const socketPath = resolveSocketPath();
     const chunks: Buffer[] = [];
     let totalBytes = 0;
@@ -220,7 +234,8 @@ function sendRequest(request: SocketRequest): Promise<SocketResponse> {
         return;
       }
       try {
-        const parsed = JSON.parse(buffer.toString("utf8")) as SocketResponse;
+        const raw = buffer.toString("utf8");
+        const parsed = JSON.parse(raw) as SocketResponse;
         if (parsed.schemaVersion !== SCHEMA_VERSION) {
           finish(() =>
             reject(
@@ -232,7 +247,7 @@ function sendRequest(request: SocketRequest): Promise<SocketResponse> {
           );
           return;
         }
-        finish(() => resolve(parsed));
+        finish(() => resolve({ response: parsed, raw }));
       } catch (err) {
         finish(() =>
           reject(
@@ -857,8 +872,12 @@ const savedViewsTransport: SavedViewsTransport = (request) =>
 registerSavedViewsTools(server, savedViewsTransport);
 
 // Profiles and Team Ops: the app owns the store and the aggregation, these tools carry requests.
-const profileTransport: ProfileTransport = (request) =>
-  sendRequest(request as unknown as SocketRequest) as unknown as Promise<ProfileTransportResponse>;
+// The response is parsed normally, then any revision is replaced with the exact digits read from the
+// raw bytes — `JSON.parse` rounds a 64-bit revision, and a rounded one never matches the store.
+const profileTransport: ProfileTransport = async (request) => {
+  const { response, raw } = await sendRequestWithRaw(request as unknown as SocketRequest);
+  return coerceExactRevisions(response as unknown as ProfileTransportResponse, raw);
+};
 registerProfileTools(server, profileTransport);
 registerSavedViewsResources(server, savedViewsTransport);
 

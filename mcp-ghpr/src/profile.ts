@@ -20,7 +20,15 @@ export interface ProfileSummaryPayload {
 }
 
 export interface ProfilesPayload {
-  revision: number;
+  /**
+   * The file's `FNV1a` revision, as an exact decimal string.
+   *
+   * The wire writes it as a bare JSON number (a `UInt64`), and almost every hash exceeds `2^53`,
+   * so a plain `JSON.parse` would round it — and a rounded revision no `profile_use` will ever
+   * accept, defeating the compare-and-swap. `readResponse` rewrites this one structural number into
+   * a string before parsing, so the value here is digit-for-digit what the app wrote.
+   */
+  revision: string;
   isReadOnly: boolean;
   activeProfileID: string;
   profiles: ProfileSummaryPayload[];
@@ -28,7 +36,8 @@ export interface ProfilesPayload {
 
 export interface TeamPayload {
   profileID: string;
-  revision: number;
+  /** Exact decimal string; see `ProfilesPayload.revision`. */
+  revision: string;
   markdown: string;
 }
 
@@ -39,8 +48,12 @@ export interface ProfileTransportResponse {
   error?: {
     code?: string;
     message?: string;
-    /** The revision a refused write was compared against (§5.3). */
-    details?: { revision?: number };
+    /**
+     * The revision a refused write was compared against (§5.3). Parsed as a number first (and thus
+     * rounded); `coerceExactRevisions` overwrites it with the exact decimal string before any tool
+     * reads it.
+     */
+    details?: { revision?: string | number };
   };
 }
 
@@ -52,8 +65,11 @@ export class ProfileToolError extends Error {
   constructor(
     message: string,
     readonly code: string = "internal_error",
-    /** Present only on `profile_revision_conflict`, so a caller can retry with it. */
-    readonly revision?: number,
+    /**
+     * Present only on `profile_revision_conflict`, so a caller can retry with it. An exact decimal
+     * string: a 64-bit revision exceeds `2^53` and would lose digits as a `number`.
+     */
+    readonly revision?: string,
   ) {
     super(message);
   }
@@ -96,10 +112,11 @@ function unwrap(response: ProfileTransportResponse): ProfileTransportResponse {
   if (response.ok) return response;
   const code = response.error?.code ?? "internal_error";
   const message = response.error?.message ?? "PRDashboard refused the request.";
+  const revision = response.error?.details?.revision;
   throw new ProfileToolError(
     describeProfileFailure(code, message),
     code,
-    response.error?.details?.revision,
+    typeof revision === "string" ? revision : undefined,
   );
 }
 
@@ -120,6 +137,252 @@ function profileText(profile: ProfileSummaryPayload, active: string): string {
     // `—` in text, `null` in structuredContent: two audiences, two spellings, one fact.
     `updated ${updated ?? "—"}`,
   ].join("  ");
+}
+
+/**
+ * The only JSON paths that carry a revision on the Local API wire. A revision anywhere else is a
+ * schema the MCP does not understand, and reading it would mean guessing which 64-bit value it was.
+ */
+const EXACT_REVISION_PATHS = new Set([
+  "profiles.revision",
+  "team.revision",
+  "error.details.revision",
+]);
+
+/** One structural `revision` found in the raw response, and where it was. */
+export interface ExactRevision {
+  path: string;
+  /** The decimal token exactly as the app wrote it, never run through a JSON number parse. */
+  digits: string;
+}
+
+/**
+ * Reads every structural `revision` value out of a raw Local API response **without parsing it as a
+ * number**, so all 64 bits survive.
+ *
+ * The wire writes the revision as a bare `UInt64` JSON number, and almost every `FNV1a` hash exceeds
+ * `2^53` — the largest integer a JavaScript `Number` (a `double`) represents exactly. `JSON.parse`
+ * would round it, producing a revision no `profile_use` accepts, so the compare-and-swap would fail
+ * for a value the app itself reported correctly. The raw bytes do carry the exact digits; this
+ * scanner reads them as text instead.
+ *
+ * It walks the JSON once, tracking string and escape state and a container/key stack, and records a
+ * `revision` only where it appears as a **key's value** (never inside a string). A `"revision":123`
+ * literal inside `team.markdown` — which the app can render verbatim — is inside a string, so it is
+ * never mistaken for the field. The raw response is not modified.
+ */
+export function scanExactRevisions(text: string): ExactRevision[] {
+  const found: ExactRevision[] = [];
+  const stack: { kind: "root" | "object" | "array"; key: string | null; segment?: string }[] = [
+    { kind: "root", key: null },
+  ];
+  const top = () => stack[stack.length - 1];
+  const currentPath = (leaf: string): string => {
+    const segments: string[] = [];
+    for (let depth = 1; depth < stack.length; depth += 1) {
+      const segment = stack[depth].segment;
+      if (segment !== undefined) segments.push(segment);
+    }
+    segments.push(leaf);
+    return segments.join(".");
+  };
+
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const ch = text[i];
+    if (ch === "{" || ch === "[") {
+      stack.push({
+        kind: ch === "{" ? "object" : "array",
+        key: null,
+        // The key that opened this container names its path segment.
+        segment: top().key ?? undefined,
+      });
+      i += 1;
+      continue;
+    }
+    if (ch === "}" || ch === "]") {
+      stack.pop();
+      top().key = null;
+      i += 1;
+      continue;
+    }
+    if (ch === ",") {
+      top().key = null;
+      i += 1;
+      continue;
+    }
+    if (ch === ":" || ch === " " || ch === "\n" || ch === "\r" || ch === "\t") {
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      // Read the whole string literal; a following `:` means it was a key, otherwise a value.
+      let j = i + 1;
+      let value = "";
+      while (j < n) {
+        if (text[j] === "\\") {
+          value += text[j + 1] ?? "";
+          j += 2;
+          continue;
+        }
+        if (text[j] === '"') {
+          j += 1;
+          break;
+        }
+        value += text[j];
+        j += 1;
+      }
+      let k = j;
+      while (k < n && (text[k] === " " || text[k] === "\n" || text[k] === "\r" || text[k] === "\t")) {
+        k += 1;
+      }
+      if (text[k] === ":") {
+        top().key = value;
+        i = k + 1;
+      } else {
+        // A string value under a `revision` key means the producer already chose a string form; the
+        // MCP rejects that rather than guess (see `resolveExactRevision`).
+        if (top().kind === "object" && top().key === "revision") {
+          found.push({ path: currentPath("revision"), digits: value });
+        }
+        top().key = null;
+        i = j;
+      }
+      continue;
+    }
+    if ((ch >= "0" && ch <= "9") || ch === "-") {
+      let j = i;
+      if (text[j] === "-") j += 1;
+      while (j < n && text[j] >= "0" && text[j] <= "9") j += 1;
+      if (top().kind === "object" && top().key === "revision") {
+        found.push({ path: currentPath("revision"), digits: text.slice(i, j) });
+      }
+      top().key = null;
+      i = j;
+      continue;
+    }
+    i += 1;
+  }
+  return found;
+}
+
+/**
+ * Resolves the single exact revision a response carries, or throws a clear refusal.
+ *
+ * Exactly one revision is expected on these responses (`profiles_list`, `profile_use`, `team_*`), and
+ * it must sit at one of `EXACT_REVISION_PATHS`. Zero, more than one, a non-decimal token, or an
+ * unexpected path all mean the MCP cannot state the revision the app would accept — so it fails
+ * rather than fall back to a rounded number that would silently break every write.
+ */
+export function resolveExactRevision(text: string): string {
+  const found = scanExactRevisions(text);
+  if (found.length === 0) {
+    throw new ProfileToolError(
+      "The PRDashboard response did not include a revision, so this request cannot be prepared safely.",
+      "invalid_response",
+    );
+  }
+  if (found.length > 1) {
+    throw new ProfileToolError(
+      `The PRDashboard response carried ${found.length} revisions; refusing to guess which one to use.`,
+      "invalid_response",
+    );
+  }
+  const [only] = found;
+  if (!EXACT_REVISION_PATHS.has(only.path)) {
+    throw new ProfileToolError(
+      "The PRDashboard response put a revision at an unexpected place; this MCP does not know how to read it safely.",
+      "invalid_response",
+    );
+  }
+  if (!/^\d+$/.test(only.digits)) {
+    throw new ProfileToolError(
+      "The PRDashboard reported a revision that is not a plain decimal integer.",
+      "invalid_response",
+    );
+  }
+  return only.digits;
+}
+
+/**
+ * Replaces the rounded revision a `JSON.parse` produced with the exact decimal string read from the
+ * raw bytes, at each place a profile/team/conflict response actually carries one.
+ *
+ * A success response fills at most one of `profiles`/`team`, and a conflict fills `error.details`.
+ * The numbers under those keys are exactly the ones `JSON.parse` already rounded, so each is
+ * overwritten with the scanner's digit-for-digit token. A revision-bearing payload whose token is
+ * missing, an unexpected revision path, or more than one revision all fail loudly: the MCP refuses
+ * rather than print a number no `profile_use` would accept.
+ */
+export function coerceExactRevisions(
+  response: ProfileTransportResponse,
+  text: string,
+): ProfileTransportResponse {
+  const found = scanExactRevisions(text);
+  if (found.length > 1) {
+    // Every Local API response fills at most one revision-bearing payload, so more than one means a
+    // shape this MCP does not understand. Guessing which to use is how a wrong revision reaches a
+    // write; refuse instead.
+    throw new ProfileToolError(
+      `The PRDashboard response carried ${found.length} revisions; refusing to guess which one to use.`,
+      "invalid_response",
+    );
+  }
+  const byPath = new Map<string, string>();
+  for (const revision of found) {
+    if (!EXACT_REVISION_PATHS.has(revision.path)) {
+      throw new ProfileToolError(
+        "The PRDashboard response put a revision at an unexpected place; this MCP does not know how to read it safely.",
+        "invalid_response",
+      );
+    }
+    if (byPath.has(revision.path)) {
+      throw new ProfileToolError(
+        "The PRDashboard response carried a revision twice; refusing to guess which one to use.",
+        "invalid_response",
+      );
+    }
+    if (!/^\d+$/.test(revision.digits)) {
+      throw new ProfileToolError(
+        "The PRDashboard reported a revision that is not a plain decimal integer.",
+        "invalid_response",
+      );
+    }
+    byPath.set(revision.path, revision.digits);
+  }
+
+  const take = (path: string): string => {
+    const digits = byPath.get(path);
+    if (digits === undefined) {
+      throw new ProfileToolError(
+        "The PRDashboard response did not include the revision this request needs, so it cannot be prepared safely (this app may predate exact-revision reporting; update it).",
+        "invalid_response",
+      );
+    }
+    return digits;
+  };
+
+  let consumed = 0;
+  if (response.profiles) {
+    response.profiles.revision = take("profiles.revision");
+    consumed += 1;
+  }
+  if (response.team) {
+    response.team.revision = take("team.revision");
+    consumed += 1;
+  }
+  if (response.error?.details && "revision" in response.error.details) {
+    response.error.details.revision = take("error.details.revision");
+    consumed += 1;
+  }
+  if (byPath.size > consumed) {
+    throw new ProfileToolError(
+      "The PRDashboard response carried a revision where this MCP did not expect one.",
+      "invalid_response",
+    );
+  }
+  return response;
 }
 
 /**
