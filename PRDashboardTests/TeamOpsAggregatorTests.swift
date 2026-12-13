@@ -50,7 +50,9 @@ final class TeamOpsAggregatorTests: XCTestCase {
         snapshot.isDraft = draft
         snapshot.authorLogin = "author"
         snapshot.createdAt = now.addingTimeInterval(-72 * 3600)
-        snapshot.timelineInspected = true
+        // A failed timeline read leaves no usable start (`SavedViewSnapshotMapping` also clears the
+        // event), so the fixture must not claim the timeline was inspected in that case.
+        snapshot.timelineInspected = !incomplete.contains(.timeline)
         snapshot.requestedReviewerLogins = Set(reviewers)
         snapshot.latestReviewerStates = verdicts
         snapshot.reviewThreads = threads
@@ -190,15 +192,76 @@ final class TeamOpsAggregatorTests: XCTestCase {
         XCTAssertTrue(summary.reviewLoad.allSatisfy { $0.openReviews == 0 })
     }
 
-    func testAnUnreadReviewListAlsoMakesReviewLoadUnknown() {
-        // The opposite gap: verdicts missing makes a *completed* review look outstanding, inflating
-        // load. It must be unknown for the same reason — the evidence is absent, not favourable.
+    func testAnUnreadReviewHistoryDoesNotBlankAnOpenCountThatPendingRequestsStillSupport() {
+        // The count reads only `requestedReviewerLogins`, so a missing `.reviews` cannot change it.
+        // `.reviews` feeds only the "who was involved" set for oversized rosters, so the open
+        // count stays a real answer here instead of being blanked for the wrong reason.
         let fixture = [pr(1, reviewers: ["alice"], incomplete: [.reviews])]
 
         let summary = TeamOpsAggregator.summary(input(fixture, members: ["alice", "bob"]))
 
-        XCTAssertTrue(summary.reviewLoad.allSatisfy(\.isUnknown))
-        XCTAssertTrue(summary.reviewLoad.allSatisfy { !$0.isRecommended })
+        XCTAssertFalse(summary.reviewLoad.contains(where: \.isUnknown))
+        XCTAssertEqual(summary.reviewLoad.first { $0.login == "alice" }?.openReviews, 1)
+    }
+
+    func testACountedRequestWithoutAStartDatesOnlyTheOverdueFigure() {
+        // The request is counted (open is a fact) but `reviewStartAt` is nil because the timeline
+        // was not read; "0 overdue" would claim the SLA was met. Only overdue becomes unknown.
+        let fixture = [pr(1, reviewers: ["alice"], incomplete: [.timeline])]
+
+        let summary = TeamOpsAggregator.summary(input(fixture, members: ["alice", "bob"]))
+
+        let alice = summary.reviewLoad.first { $0.login == "alice" }
+        XCTAssertEqual(alice?.openReviews, 1, "the open count is still evidence-backed")
+        XCTAssertEqual(alice?.isOverdueUnknown, true)
+        XCTAssertEqual(alice?.isUnknown, false)
+    }
+
+    func testAnUndatedRequestOnOneMemberDoesNotBlankAnotherMembersOverdue() {
+        // Isolation: bob's request has a start and is genuinely overdue; alice's is undated. Only
+        // alice's overdue is unknown — bob still shows a real number.
+        let fixture = [
+            pr(1, reviewers: ["alice"], incomplete: [.timeline]),
+            pr(2, reviewers: ["bob"], reviewStartedHoursAgo: 100),
+        ]
+
+        let summary = TeamOpsAggregator.summary(input(fixture, members: ["alice", "bob"]))
+
+        let alice = summary.reviewLoad.first { $0.login == "alice" }
+        let bob = summary.reviewLoad.first { $0.login == "bob" }
+        XCTAssertEqual(alice?.isOverdueUnknown, true)
+        XCTAssertEqual(alice?.overdueReviews, 0)
+        XCTAssertEqual(bob?.isOverdueUnknown, false)
+        XCTAssertEqual(bob?.overdueReviews, 1, "a dated request still reports its real overdue count")
+    }
+
+    func testATimedRequestKeepsTheOriginalOverdueAnswer() {
+        // When every counted request has a start, nothing is unknown and the numbers are unchanged.
+        let fixture = [
+            pr(1, reviewers: ["alice"], reviewStartedHoursAgo: 100),
+            pr(2, reviewers: ["alice"], reviewStartedHoursAgo: 1),
+        ]
+
+        let summary = TeamOpsAggregator.summary(input(fixture, members: ["alice"]))
+
+        let alice = summary.reviewLoad.first { $0.login == "alice" }
+        XCTAssertEqual(alice?.openReviews, 2)
+        XCTAssertEqual(alice?.overdueReviews, 1)
+        XCTAssertEqual(alice?.isOverdueUnknown, false)
+        XCTAssertEqual(alice?.isUnknown, false)
+    }
+
+    func testBusyAndRecommendationDoNotRestOnUnknownOverdue() {
+        // `isBusy` and recommendation read the open count, which is known even when overdue is not;
+        // an undated request must not be able to hide a busy reviewer.
+        let fixture = (1...5).map { pr($0, reviewers: ["bob"], incomplete: [.timeline]) }
+
+        let summary = TeamOpsAggregator.summary(input(fixture, members: ["alice", "bob", "carol"]))
+
+        let bob = summary.reviewLoad.first { $0.login == "bob" }
+        XCTAssertEqual(bob?.openReviews, 5)
+        XCTAssertEqual(bob?.isBusy, true, "busy is decided by the known open count")
+        XCTAssertEqual(bob?.isRecommended, false, "a busy reviewer is never recommended, dated or not")
     }
 
     func testTheRenderedReportPrintsUnknownReviewLoadAsADashNotZero() {
@@ -213,6 +276,18 @@ final class TeamOpsAggregatorTests: XCTestCase {
         XCTAssertFalse(markdown.contains("recommended"))
     }
 
+    func testTheRenderedReportPrintsOnlyTheUnknownOverdueAsADash() {
+        // `open` is known and must be printed; only `overdue` is unknown.
+        let fixture = [pr(1, reviewers: ["alice"], incomplete: [.timeline])]
+
+        let markdown = TeamOpsRenderer.markdown(
+            TeamOpsAggregator.summary(input(fixture, members: ["alice"]))
+        )
+
+        XCTAssertTrue(markdown.contains("@alice: 1 open, — overdue"), markdown)
+        XCTAssertFalse(markdown.contains("0 overdue"))
+    }
+
     func testAGapOnAClosedPullRequestDoesNotBlankReviewLoad() {
         // Only open PRs are counted, so a merged PR whose review read failed cannot change today's
         // load; the table stays a real answer.
@@ -224,6 +299,7 @@ final class TeamOpsAggregatorTests: XCTestCase {
         let summary = TeamOpsAggregator.summary(input(fixture, members: ["alice", "bob"]))
 
         XCTAssertFalse(summary.reviewLoad.contains(where: \.isUnknown))
+        XCTAssertFalse(summary.reviewLoad.contains(where: \.isOverdueUnknown))
         XCTAssertEqual(summary.reviewLoad.first { $0.login == "alice" }?.openReviews, 1)
     }
 

@@ -128,8 +128,12 @@ struct TeamOpsView: View {
                         Text(member.isUnknown ? "open —" : "open \(member.openReviews)")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(member.isBusy ? .primary : .secondary)
-                        if member.isUnknown {
-                            EmptyView()
+                        if member.isUnknown || member.isOverdueUnknown {
+                            // The overdue figure alone is unknown (a counted request had no
+                            // determinable start); `open` above is still a real number.
+                            Text("overdue —")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
                         } else if member.overdueReviews > 0 {
                             Text("overdue \(member.overdueReviews)")
                                 .font(.caption.monospacedDigit())

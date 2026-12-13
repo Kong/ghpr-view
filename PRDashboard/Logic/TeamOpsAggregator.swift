@@ -112,27 +112,28 @@ enum TeamOpsAggregator {
         let degraded = Set(degradedMembers(members: members, allPRs: allPRs))
         let judged = members.filter { !degraded.contains($0.login) }
 
-        // Review load rests on two reads, and either being incomplete makes every count and every
-        // recommendation a guess:
-        // * `.reviewRequests` missing ⇒ `requestedReviewerLogins` is empty ⇒ everyone looks free;
-        // * `.reviews` missing ⇒ `latestReviewerStates` is empty ⇒ none of the "already reviewed,
-        //   not requested again" rows drop, so load is inflated.
-        // Unlike a card, this cannot be split per member: a member with `open == 0` is only a fact
-        // when the collection that would have put them at >0 actually ran. So the whole table is
-        // marked unknown and nobody is picked.
-        // Only open PRs are counted below, so only their gaps can change a count; a merged PR with
-        // no review read cannot make today's load wrong.
-        let loadIncomplete = allPRs.contains {
-            $0.state == .open &&
-            !$0.incompleteSources.isDisjoint(with: Self.reviewLoadSources)
+        // The open count reads exactly one collection: `requestedReviewerLogins`, filled only when
+        // `.reviewRequests` was collected. If that read failed, the set is empty and every member
+        // looks free, so the whole table's `open` is unknown and nobody is picked. This cannot be
+        // narrowed per member — a member at `open 0` is only a fact when the read that would have
+        // put them at >0 actually ran.
+        //
+        // `.reviews` is deliberately *not* here. The count no longer consults verdicts (a re-request
+        // is outstanding again, finding ②), so a missing review history cannot change `open`; it
+        // only affects which members count as involved, handled in `degradedMembers`.
+        //
+        // Only open PRs are counted below, so only their gaps can change a count.
+        let openIncomplete = allPRs.contains {
+            $0.state == .open && $0.incompleteSources.contains(.reviewRequests)
         }
 
         var loads: [MemberLoad] = judged.map { member in
-            if loadIncomplete {
+            if openIncomplete {
                 return MemberLoad(login: member.login, displayName: member.displayName, isUnknown: true)
             }
             var open = 0
             var overdue = 0
+            var overdueUnknown = false
             for assessed in assessments {
                 guard assessed.pr.state == .open else { continue }
                 let pr = assessed.pr
@@ -153,6 +154,10 @@ enum TeamOpsAggregator {
                     if waited > TimeInterval(input.teamContext.loadThresholds.overdueReviewHours * 3600) {
                         overdue += 1
                     }
+                } else {
+                    // Counted but not dated: the SLA start is unknown, so "not overdue" would be a
+                    // guess. `open` stays a fact; only `overdue` becomes `—`.
+                    overdueUnknown = true
                 }
             }
             return MemberLoad(
@@ -160,13 +165,14 @@ enum TeamOpsAggregator {
                 displayName: member.displayName,
                 openReviews: open,
                 overdueReviews: overdue,
-                isBusy: open >= input.teamContext.loadThresholds.busyOpenReviews
+                isBusy: open >= input.teamContext.loadThresholds.busyOpenReviews,
+                isOverdueUnknown: overdueUnknown
             )
         }
 
         // A table of unknowns has nothing to rank: marking the first three "recommended" would be
         // the exact false claim the unknown state exists to prevent.
-        guard !loadIncomplete else { return loads }
+        guard !openIncomplete else { return loads }
 
         // Deterministic order: busiest last so "who has room" reads top-down, ties by login.
         loads.sort { lhs, rhs in
@@ -179,9 +185,9 @@ enum TeamOpsAggregator {
         return loads
     }
 
-    /// The two reads a review-load count is made of. `.reviews` decides whether a request is still
-    /// open; `.reviewRequests` decides whether there is one at all.
-    static let reviewLoadSources: Set<SourceKind> = [.reviews, .reviewRequests]
+    /// The one read an open-review count is made of: without it there is no pending-request set to
+    /// count, and `open 0` is indistinguishable from "never collected".
+    static let reviewLoadSources: Set<SourceKind> = [.reviewRequests]
 
     private static func degradedMembers(members: [TeamMember], allPRs: [PRSnapshot]) -> [String] {
         guard members.count > memberCap else { return [] }

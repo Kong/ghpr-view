@@ -596,6 +596,11 @@ struct MemberLoad: Equatable, Sendable {
     /// is true: a screen that says "0 open" about a member whose review requests were never read is
     /// the most convincing lie here, since it reads as "this person is free".
     var isUnknown: Bool
+    /// The open count is known but at least one counted request has no determinable start, so the
+    /// overdue figure is not. Narrower than `isUnknown`: `open N` is still a fact and is shown;
+    /// only `overdue` becomes `—`. `isBusy` and recommendation rest on the open count, so they stay
+    /// meaningful.
+    var isOverdueUnknown: Bool
 
     init(
         login: String,
@@ -604,7 +609,8 @@ struct MemberLoad: Equatable, Sendable {
         overdueReviews: Int = 0,
         isBusy: Bool = false,
         isRecommended: Bool = false,
-        isUnknown: Bool = false
+        isUnknown: Bool = false,
+        isOverdueUnknown: Bool = false
     ) {
         self.login = login
         self.displayName = displayName
@@ -613,6 +619,7 @@ struct MemberLoad: Equatable, Sendable {
         self.isBusy = isBusy
         self.isRecommended = isRecommended
         self.isUnknown = isUnknown
+        self.isOverdueUnknown = isOverdueUnknown
     }
 }
 

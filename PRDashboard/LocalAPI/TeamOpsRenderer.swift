@@ -45,11 +45,15 @@ enum TeamOpsRenderer {
                 if member.isRecommended { flags.append("recommended") }
                 let suffix = flags.isEmpty ? "" : " · \(flags.joined(separator: ", "))"
                 let name = member.displayName.map { "\($0) (@\(member.login))" } ?? "@\(member.login)"
-                // `—` for a row whose review sources were not collected: a `0` here is the lie the
-                // UI state exists to avoid, and text is just another surface.
+                // `—` only where the evidence is missing: a whole row when requests were not read,
+                // or just the overdue figure when a counted request has no start. `0` in either
+                // place would read as a fact the data cannot support.
+                let overdue = member.isUnknown || member.isOverdueUnknown
+                    ? "—"
+                    : "\(member.overdueReviews)"
                 let counts = member.isUnknown
-                    ? "— open, — overdue"
-                    : "\(member.openReviews) open, \(member.overdueReviews) overdue"
+                    ? "— open, \(overdue) overdue"
+                    : "\(member.openReviews) open, \(overdue) overdue"
                 lines.append("- \(name): \(counts)\(suffix)")
             }
         }
