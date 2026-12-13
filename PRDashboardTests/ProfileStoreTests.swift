@@ -376,6 +376,24 @@ final class ProfileStoreTests: XCTestCase {
                       "a same-version legacy file migrates and writes normally")
     }
 
+    /// A newer file whose body this build cannot fully decode must still be caught by its declared
+    /// version. Otherwise a structural change in a future `views.json` would fail decode, fall into
+    /// the writable repair path, and re-trigger the same data-loss migration the guard exists for.
+    func testANewerLegacyFileThatFailsFullDecodeIsStillReadOnly() throws {
+        // `version: 2` (future) and `views` is not an array: full decode throws, but the version is
+        // legible on its own and is enough to refuse.
+        try Data(#"{"version":2,"views":"not-an-array"}"#.utf8).write(to: viewsURL)
+
+        let snapshot = store().snapshot()
+
+        XCTAssertTrue(snapshot.isReadOnly, "a future version must be refused even when the body won't decode")
+        XCTAssertEqual(snapshot.problem, .unsupportedVersion(found: 2))
+        XCTAssertThrowsError(try store().applyProfiles(snapshot.document, expectedRevision: snapshot.revision)) {
+            XCTAssertEqual($0 as? ProfilesStoreError, .readOnly)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: profilesURL.path))
+    }
+
     /// Once migrated, reads come from `profiles.json` and the legacy guard no longer applies; a
     /// later save is a normal write. This pins that the read-only state does not leak past migration.
     func testAfterMigrationReadsUseProfilesFileAndWritesSucceed() throws {
