@@ -626,6 +626,93 @@ final class UpdateLogicTests: XCTestCase {
         withExtendedLifetime(manager) {}
     }
 
+    /// "Keeps the round" is stronger than "does not cancel the in-flight one": once a full round has
+    /// published, an ordinary save must leave *that* round intact — same stamp, same account, same
+    /// list — and must not start a new one. The team-wide tables read the published round, so
+    /// clearing it here would blank them for a settings change that alters nothing about collection.
+    @MainActor
+    func testAnOrdinarySettingsSaveKeepsThePublishedRound() async throws {
+        let defaults = UserDefaults.standard
+        let defaultsKeys = [
+            "PRDashboard.Configuration",
+            "PRDashboard.LastDirectMentionDiscoveryAt",
+            "PRDashboard.LastMentionedRefreshSucceededAt",
+            "PRDashboard.LastAuthoredMentionReferenceCoverageAt",
+            "PRDashboard.LastAuthoredMentionReferenceCoverageUsername",
+        ]
+        let savedDefaults = defaultsKeys.map { ($0, defaults.object(forKey: $0)) }
+        defer {
+            for (key, value) in savedDefaults {
+                if let value {
+                    defaults.set(value, forKey: key)
+                } else {
+                    defaults.removeObject(forKey: key)
+                }
+            }
+        }
+
+        let emptyIndex = """
+        {
+          "data": {
+            "search": { "nodes": [] },
+            "rateLimit": { "cost": 1, "remaining": 4999, "resetAt": "2026-01-02T01:00:00Z" }
+          }
+        }
+        """.data(using: .utf8)!
+        let session = makeMockGitHubGraphQLSession()
+        MockGitHubGraphQLURLProtocol.reset { request in
+            (Self.httpResponse(for: request, statusCode: 200), emptyIndex)
+        }
+        defer { MockGitHubGraphQLURLProtocol.reset() }
+
+        let provider = BlockingCmuxStatusProvider()
+        defer { provider.release() }
+        let oauthManager = GitHubOAuthManager(
+            loadPersistedAuthState: {
+                AuthState(accessToken: "test-token", username: "tester", authMethod: .pat)
+            },
+            invalidatePersistedAuthCache: {}
+        )
+        let apiClient = GitHubAPIClient(
+            token: "test-token",
+            graphQLEndpoint: "https://example.test/graphql",
+            session: session
+        )
+        let manager = PRManager(
+            apiClient: apiClient,
+            notificationManager: NotificationManager(useSystemNotificationCenter: false),
+            oauthManager: oauthManager,
+            cmuxStatusProvider: provider,
+            loadKeychainSecrets: false
+        )
+        manager.refresh()
+        await waitForCondition(timeout: 10) { manager.lastPublishedOpenPRRoundAt != nil }
+        guard let publishedAt = manager.lastPublishedOpenPRRoundAt,
+              let publishedRound = manager.lastPublishedRound else {
+            return XCTFail("the first pass should have published a round")
+        }
+        XCTAssertEqual(publishedRound.username, "tester")
+
+        // An ordinary save: a Slack template change does not alter the collected set.
+        var ordinary = manager.configuration
+        ordinary.slackMessageTemplate = "On it — reviewing now."
+        manager.updateConfiguration(ordinary)
+
+        XCTAssertEqual(
+            manager.lastPublishedOpenPRRoundAt,
+            publishedAt,
+            "an ordinary save must not drop the published round"
+        )
+        XCTAssertEqual(manager.lastPublishedOpenPRRoundUsername, "tester")
+        XCTAssertEqual(
+            manager.lastPublishedRound?.prList.lastUpdated,
+            publishedRound.prList.lastUpdated,
+            "the round list itself must be the one that published, not a fresh empty one"
+        )
+        XCTAssertFalse(manager.prList.isLoading, "an ordinary save must not start a new round")
+        withExtendedLifetime(manager) {}
+    }
+
     func testGitHubGraphQLUnauthorizedHandlerIsOneShotAndReplacementTokenIsUsed() async throws {
         let session = makeMockGitHubGraphQLSession()
         let responseData = """
