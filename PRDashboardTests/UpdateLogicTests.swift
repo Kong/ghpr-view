@@ -441,6 +441,105 @@ final class UpdateLogicTests: XCTestCase {
         withExtendedLifetime(manager) {}
     }
 
+    /// Changing the configuration while a foreground refresh is in flight must invalidate that round,
+    /// not let it publish and stamp the new configuration. We block the old round at the cmux probe
+    /// (past its fetch), change the configuration to one whose interval is deliberately invalid so no
+    /// second round starts, and check the teardown: `prList.isLoading` is reset (otherwise the four
+    /// `hasCompleteSavedViewsOpenSet` surfaces freeze on "incomplete") and nothing is published or
+    /// stamped under the new configuration.
+    @MainActor
+    func testAConfigurationChangeCancelsTheInFlightRoundAndResetsLoading() async throws {
+        let defaults = UserDefaults.standard
+        let defaultsKeys = [
+            "PRDashboard.Configuration",
+            "PRDashboard.LastDirectMentionDiscoveryAt",
+            "PRDashboard.LastMentionedRefreshSucceededAt",
+            "PRDashboard.LastAuthoredMentionReferenceCoverageAt",
+            "PRDashboard.LastAuthoredMentionReferenceCoverageUsername",
+        ]
+        let savedDefaults = defaultsKeys.map { ($0, defaults.object(forKey: $0)) }
+        defer {
+            for (key, value) in savedDefaults {
+                if let value {
+                    defaults.set(value, forKey: key)
+                } else {
+                    defaults.removeObject(forKey: key)
+                }
+            }
+        }
+
+        let emptyIndex = """
+        {
+          "data": {
+            "search": { "nodes": [] },
+            "rateLimit": { "cost": 1, "remaining": 4999, "resetAt": "2026-01-02T01:00:00Z" }
+          }
+        }
+        """.data(using: .utf8)!
+        let session = makeMockGitHubGraphQLSession()
+        MockGitHubGraphQLURLProtocol.reset { request in
+            (Self.httpResponse(for: request, statusCode: 200), emptyIndex)
+        }
+        defer { MockGitHubGraphQLURLProtocol.reset() }
+
+        let provider = BlockingCmuxStatusProvider()
+        defer { provider.release() }
+        let oauthManager = GitHubOAuthManager(
+            loadPersistedAuthState: {
+                AuthState(accessToken: "test-token", username: "tester", authMethod: .pat)
+            },
+            invalidatePersistedAuthCache: {}
+        )
+        let apiClient = GitHubAPIClient(
+            token: "test-token",
+            graphQLEndpoint: "https://example.test/graphql",
+            session: session
+        )
+        let manager = PRManager(
+            apiClient: apiClient,
+            notificationManager: NotificationManager(useSystemNotificationCenter: false),
+            oauthManager: oauthManager,
+            cmuxStatusProvider: provider,
+            loadKeychainSecrets: false
+        )
+        var firstConfig = manager.configuration
+        firstConfig.openAtCmuxFirst = true
+        manager.updateConfiguration(firstConfig)
+        manager.refresh()
+
+        await waitForCondition(timeout: 10) { provider.isEntered }
+        XCTAssertTrue(provider.isEntered, "the first round should reach the cmux probe before we change configuration")
+        XCTAssertTrue(manager.prList.isLoading, "the in-flight round is loading")
+        XCTAssertTrue(manager.prList.error == nil)
+
+        // Change the configuration while the round sits at the cmux probe. The invalid interval keeps
+        // the follow-up `requestRefresh` from starting a second round, isolating the teardown of the
+        // first.
+        var secondConfig = manager.configuration
+        secondConfig.refreshInterval = 30
+        manager.updateConfiguration(secondConfig)
+
+        XCTAssertFalse(
+            manager.prList.isLoading,
+            "a configuration change must reset loading, or the hasCompleteSavedViewsOpenSet surfaces freeze"
+        )
+        XCTAssertNil(manager.lastPublishedOpenPRRoundAt, "the changed configuration has no published round yet")
+        XCTAssertNil(manager.lastPublishedOpenPRRoundUsername)
+
+        // Let the blocked first round resume: the bumped generation must stop it from publishing.
+        provider.release()
+        await waitForCondition(timeout: 5) { provider.isFinished }
+        for _ in 0..<20 {
+            await Task.yield()
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        XCTAssertFalse(manager.prList.hasUsableData, "the cancelled round must not publish its data")
+        XCTAssertNil(manager.lastPublishedOpenPRRoundAt, "the cancelled round must not stamp the new configuration")
+        XCTAssertNil(manager.lastPublishedOpenPRRoundUsername)
+        withExtendedLifetime(manager) {}
+    }
+
     func testGitHubGraphQLUnauthorizedHandlerIsOneShotAndReplacementTokenIsUsed() async throws {
         let session = makeMockGitHubGraphQLSession()
         let responseData = """
