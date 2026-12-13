@@ -171,6 +171,137 @@ final class TeamOpsAggregatorTests: XCTestCase {
         XCTAssertEqual(recommended, ["alice", "carol"], "bob is busy with work the filter is hiding")
     }
 
+    // MARK: - A review source that was not collected
+    //
+    // An unread review request makes a busy reviewer look free; an unread review list makes a
+    // finished request look open. Either one turns "who has room" into a guess that reads like a
+    // fact, so the whole table has to say "unknown" and recommend nobody.
+
+    func testAnUnreadReviewRequestListMakesReviewLoadUnknownRatherThanEmpty() {
+        // Every reviewer request is missing from this snapshot (the read failed), so a naive count
+        // says alice (who is actually reviewing all three) has nothing open and should be picked.
+        let fixture = (1...3).map { pr($0, reviewers: [], incomplete: [.reviewRequests]) }
+
+        let summary = TeamOpsAggregator.summary(input(fixture, members: ["alice", "bob", "carol"]))
+
+        XCTAssertFalse(summary.reviewLoad.isEmpty)
+        XCTAssertTrue(summary.reviewLoad.allSatisfy(\.isUnknown), "the count is unknown for everyone, not zero")
+        XCTAssertTrue(summary.reviewLoad.allSatisfy { !$0.isRecommended }, "nobody is picked from an unknown table")
+        XCTAssertTrue(summary.reviewLoad.allSatisfy { $0.openReviews == 0 })
+    }
+
+    func testAnUnreadReviewListAlsoMakesReviewLoadUnknown() {
+        // The opposite gap: verdicts missing makes a *completed* review look outstanding, inflating
+        // load. It must be unknown for the same reason — the evidence is absent, not favourable.
+        let fixture = [pr(1, reviewers: ["alice"], incomplete: [.reviews])]
+
+        let summary = TeamOpsAggregator.summary(input(fixture, members: ["alice", "bob"]))
+
+        XCTAssertTrue(summary.reviewLoad.allSatisfy(\.isUnknown))
+        XCTAssertTrue(summary.reviewLoad.allSatisfy { !$0.isRecommended })
+    }
+
+    func testTheRenderedReportPrintsUnknownReviewLoadAsADashNotZero() {
+        let fixture = [pr(1, reviewers: ["alice"], incomplete: [.reviewRequests])]
+
+        let markdown = TeamOpsRenderer.markdown(
+            TeamOpsAggregator.summary(input(fixture, members: ["alice", "bob"]))
+        )
+
+        XCTAssertFalse(markdown.contains("0 open"))
+        XCTAssertTrue(markdown.contains("@alice: — open, — overdue"))
+        XCTAssertFalse(markdown.contains("recommended"))
+    }
+
+    func testAGapOnAClosedPullRequestDoesNotBlankReviewLoad() {
+        // Only open PRs are counted, so a merged PR whose review read failed cannot change today's
+        // load; the table stays a real answer.
+        let fixture = [
+            pr(1, reviewers: ["alice"]),
+            pr(2, state: .merged, mergedHoursAgo: 2, incomplete: [.reviews, .reviewRequests]),
+        ]
+
+        let summary = TeamOpsAggregator.summary(input(fixture, members: ["alice", "bob"]))
+
+        XCTAssertFalse(summary.reviewLoad.contains(where: \.isUnknown))
+        XCTAssertEqual(summary.reviewLoad.first { $0.login == "alice" }?.openReviews, 1)
+    }
+
+    func testAnUnreadReviewRequestListDoesNotDropMembersFromAnOversizedRoster() {
+        // Above the cap, members with no *visible* involvement are called degraded and hidden. With
+        // the request read missing, nobody looks involved, so nobody may be judged degraded.
+        let members = (1...13).map { "user\($0)" }
+        let fixture = (1...3).map { pr($0, reviewers: [], incomplete: [.reviewRequests]) }
+
+        let summary = TeamOpsAggregator.summary(input(fixture, members: members))
+
+        XCTAssertTrue(summary.degradedMembers.isEmpty, "an incomplete involvement set must not hide members")
+        XCTAssertEqual(summary.reviewLoad.count, 13)
+    }
+
+    // MARK: - A re-request after an earlier verdict is still open
+
+    func testAReviewerAskedAgainAfterReviewingIsStillCountedAsOpen() {
+        // GitHub drops a pending request when the review is submitted, so `requested` and a verdict
+        // for the same login means "reviewed, then asked again" — still outstanding. Counting the
+        // verdict as completion would hide an open request (and could recommend a busy reviewer).
+        let fixture = [
+            pr(1, reviewers: ["alice"], verdicts: ["alice": ReviewerVerdict(state: .approved)]),
+            pr(2, reviewers: ["alice"]),
+            pr(3, reviewers: ["bob"], verdicts: ["bob": ReviewerVerdict(state: .changesRequested)]),
+        ]
+
+        let summary = TeamOpsAggregator.summary(input(fixture, members: ["alice", "bob"]))
+
+        XCTAssertEqual(summary.reviewLoad.first { $0.login == "alice" }?.openReviews, 2)
+        XCTAssertEqual(summary.reviewLoad.first { $0.login == "bob" }?.openReviews, 1)
+    }
+
+    // MARK: - The cards' completeness is the visible set's, not the team's
+
+    func testAGapOnAFilteredOutPullRequestDoesNotBlankTheCards() {
+        // A filtered-away PR with no CI cannot change what the visible cards say. Before, its gap
+        // blanked blocked/ready for a set where every visible PR had complete evidence.
+        let hidden = pr(2, incomplete: [.ci])
+        let fixture = [pr(1), hidden]
+        let visible = Set([PRKey(fixture[0])])
+
+        let summary = TeamOpsAggregator.summary(input(fixture, visible: visible))
+        let visibleOnly = TeamOpsAggregator.summary(input([fixture[0]]))
+
+        // Same visible set, with and without the gapped PR in `allPRs`: the cards must agree.
+        XCTAssertEqual(summary.cards.blocked, visibleOnly.cards.blocked)
+        XCTAssertEqual(summary.cards.blocked, .value(1), "the visible PR is genuinely blocked (stale, unassigned)")
+        XCTAssertEqual(summary.cards.readyToMerge, visibleOnly.cards.readyToMerge)
+        XCTAssertEqual(summary.cards.active, .value(1))
+        XCTAssertEqual(
+            summary.incompleteSources,
+            [.ci],
+            "the summary still reports the team-wide gap separately"
+        )
+    }
+
+    func testAGapOnAFilteredOutPullRequestDoesNotBlankTheMedianWait() {
+        let hidden = pr(2, reviewers: ["bob"], reviewStartedHoursAgo: 20, incomplete: [.timeline])
+        let shown = pr(1, reviewers: ["alice"], reviewStartedHoursAgo: 10)
+        let visible = Set([PRKey(shown)])
+
+        let summary = TeamOpsAggregator.summary(input([shown, hidden], visible: visible))
+
+        XCTAssertEqual(summary.cards.medianReviewWait, .hours(10))
+    }
+
+    func testAGapOnAVisiblePullRequestStillBlanksTheCards() {
+        // The counterpart: scoping completeness to the filter must not stop a visible gap from
+        // blanking the card. Otherwise the fix would be "never blank".
+        let fixture = [pr(1, incomplete: [.ci])]
+
+        let summary = TeamOpsAggregator.summary(input(fixture))
+
+        XCTAssertEqual(summary.cards.blocked, .incomplete)
+        XCTAssertEqual(summary.cards.readyToMerge, .incomplete)
+    }
+
     // MARK: - CI common cause
 
     func testSharedFailingCheckBecomesOneBannerRowAboveTheThreshold() {

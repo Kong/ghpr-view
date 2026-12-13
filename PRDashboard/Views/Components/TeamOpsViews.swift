@@ -123,10 +123,14 @@ struct TeamOpsView: View {
                                 .background(.tint.opacity(0.15), in: Capsule())
                         }
                         Spacer()
-                        Text("open \(member.openReviews)")
+                        // A count from an incomplete source is `—`, never `0`: "open 0" is the
+                        // reading that makes a swamped reviewer look free.
+                        Text(member.isUnknown ? "open —" : "open \(member.openReviews)")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(member.isBusy ? .primary : .secondary)
-                        if member.overdueReviews > 0 {
+                        if member.isUnknown {
+                            EmptyView()
+                        } else if member.overdueReviews > 0 {
                             Text("overdue \(member.overdueReviews)")
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.orange)

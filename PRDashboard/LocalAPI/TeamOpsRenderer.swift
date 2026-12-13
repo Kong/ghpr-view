@@ -45,9 +45,12 @@ enum TeamOpsRenderer {
                 if member.isRecommended { flags.append("recommended") }
                 let suffix = flags.isEmpty ? "" : " · \(flags.joined(separator: ", "))"
                 let name = member.displayName.map { "\($0) (@\(member.login))" } ?? "@\(member.login)"
-                lines.append(
-                    "- \(name): \(member.openReviews) open, \(member.overdueReviews) overdue\(suffix)"
-                )
+                // `—` for a row whose review sources were not collected: a `0` here is the lie the
+                // UI state exists to avoid, and text is just another surface.
+                let counts = member.isUnknown
+                    ? "— open, — overdue"
+                    : "\(member.openReviews) open, \(member.overdueReviews) overdue"
+                lines.append("- \(name): \(counts)\(suffix)")
             }
         }
         lines.append("")

@@ -590,6 +590,12 @@ struct MemberLoad: Equatable, Sendable {
     var overdueReviews: Int
     var isBusy: Bool
     var isRecommended: Bool
+    /// The review sources this row depends on were not collected, so the counts are not known.
+    ///
+    /// The counts stay `0` because the type has no nil, and every surface must print `—` when this
+    /// is true: a screen that says "0 open" about a member whose review requests were never read is
+    /// the most convincing lie here, since it reads as "this person is free".
+    var isUnknown: Bool
 
     init(
         login: String,
@@ -597,7 +603,8 @@ struct MemberLoad: Equatable, Sendable {
         openReviews: Int = 0,
         overdueReviews: Int = 0,
         isBusy: Bool = false,
-        isRecommended: Bool = false
+        isRecommended: Bool = false,
+        isUnknown: Bool = false
     ) {
         self.login = login
         self.displayName = displayName
@@ -605,6 +612,7 @@ struct MemberLoad: Equatable, Sendable {
         self.overdueReviews = overdueReviews
         self.isBusy = isBusy
         self.isRecommended = isRecommended
+        self.isUnknown = isUnknown
     }
 }
 

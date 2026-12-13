@@ -25,13 +25,18 @@ enum TeamOpsAggregator {
             sync: input.syncOutcome,
             now: input.now
         ).members
+        // Two different questions, deliberately two sets: the cards and the median describe the
+        // visible set the person is looking at, while the summary's own `incompleteSources` is the
+        // whole team's truth for reporting. Feeding the full-set gaps to the cards meant one
+        // filtered-away PR with a missing source blanked a number every visible PR could support.
         let incomplete = allPRs.reduce(into: Set<SourceKind>()) { $0.formUnion($1.incompleteSources) }
 
         let visible = allPRs.filter { input.visiblePRIDs.contains(PRKey($0)) }
         let visibleAssessments = assessments.filter { input.visiblePRIDs.contains(PRKey($0.pr)) }
+        let visibleIncomplete = visible.reduce(into: Set<SourceKind>()) { $0.formUnion($1.incompleteSources) }
 
         return TeamOpsSummary(
-            cards: cards(visible: visible, assessments: visibleAssessments, incomplete: incomplete),
+            cards: cards(visible: visible, assessments: visibleAssessments, incomplete: visibleIncomplete),
             bottlenecks: bottlenecks(allPRs: assessments, members: members, input: input),
             reviewLoad: reviewLoad(
                 allPRs: allPRs,
@@ -107,7 +112,25 @@ enum TeamOpsAggregator {
         let degraded = Set(degradedMembers(members: members, allPRs: allPRs))
         let judged = members.filter { !degraded.contains($0.login) }
 
+        // Review load rests on two reads, and either being incomplete makes every count and every
+        // recommendation a guess:
+        // * `.reviewRequests` missing ⇒ `requestedReviewerLogins` is empty ⇒ everyone looks free;
+        // * `.reviews` missing ⇒ `latestReviewerStates` is empty ⇒ none of the "already reviewed,
+        //   not requested again" rows drop, so load is inflated.
+        // Unlike a card, this cannot be split per member: a member with `open == 0` is only a fact
+        // when the collection that would have put them at >0 actually ran. So the whole table is
+        // marked unknown and nobody is picked.
+        // Only open PRs are counted below, so only their gaps can change a count; a merged PR with
+        // no review read cannot make today's load wrong.
+        let loadIncomplete = allPRs.contains {
+            $0.state == .open &&
+            !$0.incompleteSources.isDisjoint(with: Self.reviewLoadSources)
+        }
+
         var loads: [MemberLoad] = judged.map { member in
+            if loadIncomplete {
+                return MemberLoad(login: member.login, displayName: member.displayName, isUnknown: true)
+            }
             var open = 0
             var overdue = 0
             for assessed in assessments {
@@ -118,10 +141,12 @@ enum TeamOpsAggregator {
                     $0.caseInsensitiveCompare(login) == .orderedSame
                 }
                 guard isRequested else { continue }
-                let hasVerdict = pr.latestReviewerStates.keys.contains {
-                    $0.caseInsensitiveCompare(login) == .orderedSame
-                }
-                guard !hasVerdict else { continue }
+                // **No "has a verdict, so it is done" shortcut.** GitHub drops a reviewer's pending
+                // request when they submit, so a login in both `requestedReviewerLogins` and
+                // `latestReviewerStates` means "reviewed, then asked again" — an outstanding
+                // request, not a finished one. `BlockerEngine.changesRequestedActor` reads the same
+                // shape the same way; the two must not disagree about what a re-request means.
+                // A request cleared by the submission is simply absent from `requestedReviewerLogins`.
                 open += 1
                 if let start = pr.reviewStartAt {
                     let waited = assessed.now.timeIntervalSince(start)
@@ -139,6 +164,10 @@ enum TeamOpsAggregator {
             )
         }
 
+        // A table of unknowns has nothing to rank: marking the first three "recommended" would be
+        // the exact false claim the unknown state exists to prevent.
+        guard !loadIncomplete else { return loads }
+
         // Deterministic order: busiest last so "who has room" reads top-down, ties by login.
         loads.sort { lhs, rhs in
             if lhs.openReviews != rhs.openReviews { return lhs.openReviews < rhs.openReviews }
@@ -150,15 +179,34 @@ enum TeamOpsAggregator {
         return loads
     }
 
+    /// The two reads a review-load count is made of. `.reviews` decides whether a request is still
+    /// open; `.reviewRequests` decides whether there is one at all.
+    static let reviewLoadSources: Set<SourceKind> = [.reviews, .reviewRequests]
+
     private static func degradedMembers(members: [TeamMember], allPRs: [PRSnapshot]) -> [String] {
         guard members.count > memberCap else { return [] }
         // A member with no review involvement says nothing about any PR, so only the involved ones
         // are worth evaluating. The rest are named so the window can state the reduction.
+        //
+        // The involved set is built from the very collections that can be incomplete. If the
+        // review-request read failed, everyone looks uninvolved and the reduction would drop the
+        // people it was meant to keep; so a gap here makes every member "unknown", and nobody is
+        // degraded — showing too many rows beats hiding the busy ones.
+        let involvementKnown = allPRs.allSatisfy {
+            $0.incompleteSources.isDisjoint(with: ReviewInvolvement.sources)
+        }
+        guard involvementKnown else { return [] }
         let involved = Set(
             allPRs.flatMap { Array($0.requestedReviewerLogins) + Array($0.latestReviewerStates.keys) }
                 .map { $0.lowercased() }
         )
         return members.map(\.login).filter { !involved.contains($0.lowercased()) }
+    }
+
+    /// The reads that decide whether someone counted as involved in a review at all — the same two
+    /// `degradedMembers` builds its set from.
+    private enum ReviewInvolvement {
+        static let sources: Set<SourceKind> = [.reviewRequests, .reviews]
     }
 
     // MARK: - Bottlenecks (§4.2: full set)
