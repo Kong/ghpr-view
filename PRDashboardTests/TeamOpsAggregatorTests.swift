@@ -692,11 +692,14 @@ final class TeamOpsAggregatorTests: XCTestCase {
     // MARK: - Which list Team Ops reads
 
     func testTheTeamTablesReadThePublishedRoundNotTheLiveList() {
+        // A marker only the published list carries, so "which list came back" is provable even when
+        // both lists are otherwise the same shape: a field-by-field merge would drop it.
+        struct PublishedMarker: Error {}
         let published = PRList(
             lastUpdated: Date(timeIntervalSince1970: 100),
             pullRequests: [],
             isLoading: false,
-            error: nil
+            error: PublishedMarker()
         )
         let live = PRList(
             lastUpdated: Date(timeIntervalSince1970: 200),
@@ -705,9 +708,11 @@ final class TeamOpsAggregatorTests: XCTestCase {
             error: nil
         )
         // A refresh repaints `live` with frames; the tables must keep reading the finished round.
-        XCTAssertEqual(
-            TeamOpsRoundSource.list(published: published, live: live).lastUpdated,
-            published.lastUpdated
+        let chosen = TeamOpsRoundSource.list(published: published, live: live)
+        XCTAssertEqual(chosen.lastUpdated, published.lastUpdated)
+        XCTAssertTrue(
+            chosen.error is PublishedMarker,
+            "the whole published list must win — not a field-by-field mix with the live one"
         )
         // No round yet: the live list stands in (the completeness predicate then says "not complete").
         XCTAssertEqual(
@@ -716,17 +721,25 @@ final class TeamOpsAggregatorTests: XCTestCase {
         )
     }
 
-    func testAFrameAddedIncompletePRWouldMakeLoadsUnknown() {
-        // Why the tables read the last complete round, not frames: an index frame can add a new PR
-        // whose review requests the pass has not read yet. Built into the team input, that one
-        // incomplete row makes the whole load table "unknown" (it could hide a new request), whereas
-        // the last complete round — which does not contain that PR yet — reports real counts.
+    func testAnUnobservedReviewRequestInTheInputMakesLoadsUnknown() {
+        // The half of the guarantee that lives in the aggregator: a PR whose review requests the pass
+        // has not read yet makes the whole load table "unknown", because it could hide a new request.
+        // The other half — keeping such frames out of the input in the first place — is
+        // `TeamOpsRoundSource`, nailed above; together they are "an incremental frame never marks a
+        // half-finished pass as a full set".
         let lastRound = [pr(7, reviewers: ["alice"])]
         let frames = [pr(7, reviewers: ["alice"]), pr(8, reviewers: ["bob"], incomplete: [.reviewRequests])]
 
         let fromRound = TeamOpsAggregator.summary(input(lastRound, collectionComplete: true))
         XCTAssertEqual(fromRound.reviewLoad.first { $0.login == "alice" }?.isUnknown, false)
         XCTAssertEqual(fromRound.reviewLoad.first { $0.login == "alice" }?.openReviews, 1)
+        let bobInRound = fromRound.reviewLoad.first { $0.login == "bob" }
+        XCTAssertEqual(bobInRound?.isUnknown, false)
+        XCTAssertEqual(
+            bobInRound?.openReviews,
+            0,
+            "the published round does not contain PR#8 yet, so its reviewer is not counted"
+        )
 
         let fromFrames = TeamOpsAggregator.summary(input(frames, collectionComplete: true))
         XCTAssertTrue(
