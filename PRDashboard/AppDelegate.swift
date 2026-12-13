@@ -169,7 +169,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 self.pushSavedViewsRound()
             }
         }
-        updateManager = UpdateManager(configuration: prManager!.configuration)
+        updateManager = UpdateManager(
+            configuration: prManager!.configuration,
+            startsAutomaticChecks: UpdateLaunchPolicy.startsAutomaticChecks(
+                arguments: CommandLine.arguments
+            )
+        )
         updateManager?.onRequestPresentation = { [weak self] in
             self?.openUpdateWindow()
         }

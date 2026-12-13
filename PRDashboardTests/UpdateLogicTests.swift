@@ -1350,6 +1350,84 @@ final class UpdateLogicTests: XCTestCase {
         )
     }
 
+    /// Deterministic UI launches disable the schedule itself, not just the "no update" outcome:
+    /// when the Software Update window appears depends on both the clock and the update source,
+    /// so a run that happens to find no release would otherwise look clean and the next one fail.
+    @MainActor
+    func testUIStartsDoNotScheduleAutomaticUpdateChecks() async throws {
+        let session = makeMockUpdateSession()
+        installMockReleaseResponses()
+        defer { MockUpdateURLProtocol.reset() }
+
+        let manager = UpdateManager(
+            configuration: .default,
+            session: session,
+            autoCheckInterval: 60,
+            initialAutoCheckDelay: 0.01,
+            startsAutomaticChecks: false
+        )
+        var presentationCount = 0
+        manager.onRequestPresentation = { presentationCount += 1 }
+
+        manager.start()
+
+        // Longer than the injected delay, so a scheduled check would have fired by now.
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(presentationCount, 0)
+        XCTAssertNil(manager.displayedRelease)
+        XCTAssertTrue(MockUpdateURLProtocol.requestedURLs.isEmpty, "nothing may be fetched or presented in UI-test mode")
+    }
+
+    /// The app subscribes to `prManager.$configuration`, and a `@Published` publisher emits its
+    /// current value on subscription — after `start()` has already returned. That callback calls
+    /// `updateConfiguration`, which reschedules, so the gate has to live in the scheduling
+    /// primitives rather than only in `start()`.
+    @MainActor
+    func testInitialConfigurationDispatchCannotRescheduleInUIStarts() async throws {
+        let session = makeMockUpdateSession()
+        installMockReleaseResponses()
+        defer { MockUpdateURLProtocol.reset() }
+
+        let manager = UpdateManager(
+            configuration: .default,
+            session: session,
+            autoCheckInterval: 60,
+            initialAutoCheckDelay: 0.01,
+            startsAutomaticChecks: false
+        )
+        var presentationCount = 0
+        manager.onRequestPresentation = { presentationCount += 1 }
+
+        // Mirrors the app: start first, then the publisher's initial value arrives.
+        manager.start()
+        manager.updateConfiguration(.default)
+
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(presentationCount, 0)
+        XCTAssertNil(manager.displayedRelease)
+        XCTAssertTrue(MockUpdateURLProtocol.requestedURLs.isEmpty, "an initial configuration dispatch must not start a check")
+    }
+
+    func testOnlyUIStartsDisableTheAutomaticUpdateSchedule() {
+        XCTAssertTrue(
+            UpdateLaunchPolicy.startsAutomaticChecks(arguments: []),
+            "a normal launch keeps the existing automatic-check behaviour"
+        )
+        for argument in [
+            "--ui-testing-uiux",
+            "--ui-testing-activity-store",
+            "--ui-testing-browser-settings",
+            "--ui-testing-browser-pairing",
+            "--ui-testing-browser-permission-upgrade",
+            "--ui-testing-browser-pr-actions"
+        ] {
+            XCTAssertFalse(
+                UpdateLaunchPolicy.startsAutomaticChecks(arguments: [argument]),
+                "\(argument) must not schedule a check that can order a window over the test"
+            )
+        }
+    }
+
     func testMentionParserRecognizesSameRepositoryReferences() {
         let references = GitHubAPIClient.extractMentionedPRReferences(
             from: "See #12, owner/repo#34, and https://github.com/owner/repo/pull/56 for context.",
