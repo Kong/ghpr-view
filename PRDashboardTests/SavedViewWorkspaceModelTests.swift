@@ -212,10 +212,9 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
         XCTAssertEqual(model.workspaceSelection.fallback, .selectedViewMissing("beta"))
     }
 
-    /// A *plain* open (menubar "Activity", the digest) lands on the view the profile was already on
-    /// and must leave the stored choice alone; only a *named* request persists. This pins the
-    /// regression where opening Activity with "the first offered view" wrote over every profile's
-    /// remembered workspace selection.
+    /// A *plain* open (menubar "Activity", the digest) shows the view the profile was already on and
+    /// leaves the stored choice alone; only a *named* request writes. This pins the regression where
+    /// opening Activity with "the first offered view" wrote over every profile's remembered choice.
     func testAPlainOpenFollowsTheRememberedSelectionWhileANamedRequestPersists() {
         let controller = SavedViewUIStateController(
             store: SavedViewUIStateStore(directory: directory),
@@ -234,9 +233,9 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
         model.selectWorkspace("beta")
         XCTAssertEqual(model.workspaceSelection.storedViewID, "beta")
 
-        // A plain open targets the remembered view — not the first offered one ("alpha") — and,
-        // because it does not call `selectWorkspace`, it leaves the stored choice untouched.
-        XCTAssertEqual(model.activitySelectionTarget(), "beta", "plain open shows the view the profile was on")
+        // A plain open (no named view) shows the resolved selection — the remembered view, not the
+        // first offered one ("alpha") — and, never writing, leaves the stored choice untouched.
+        XCTAssertEqual(model.workspaceSelection.viewID, "beta", "plain open shows the view the profile was on")
         XCTAssertEqual(model.workspaceSelection.storedViewID, "beta", "plain open does not rewrite the choice")
 
         // When the remembered view is gone, a plain open still lands on a view it can draw, but the
@@ -246,8 +245,12 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
             evaluation: round([evaluation("alpha", prs: [])]),
             load: .received
         )
-        XCTAssertEqual(model.activitySelectionTarget(), "alpha", "plain open falls back to a visible view")
+        XCTAssertEqual(model.workspaceSelection.viewID, "alpha", "plain open falls back to a visible view")
         XCTAssertEqual(model.workspaceSelection.storedViewID, "beta", "the fallback is not written over the choice")
+
+        // A named request is the only thing that writes: it persists the new choice.
+        model.selectWorkspace("alpha")
+        XCTAssertEqual(model.workspaceSelection.storedViewID, "alpha", "a named request persists the choice")
     }
 
     private func evaluation(_ id: String, prs: [Int], blockersAt: Set<Int> = [],

@@ -11,24 +11,24 @@ enum SavedViewsWorkspaceWindow {
 
     /// Shows the window, creating it on first use and retargeting it afterwards.
     ///
-    /// `persist` separates the two ways the window opens. An explicit request — a named view from the
-    /// socket, a menu item that names a view — *is* a selection for the active profile, so it is
-    /// recorded (`persist: true`). A plain open (menubar "Activity", the digest) shows whatever the
-    /// profile was already on and **must not** overwrite that with its own target, so it passes
-    /// `persist: false`; without this a plain open wrote the first offered view over the profile's
-    /// remembered choice.
+    /// The two ways to open it are the two shapes of `viewID`, so a target can never be passed and
+    /// then ignored:
+    /// - a **named** view (`viewID`) is an explicit request — a selection for the active profile, so
+    ///   it is recorded and the window shows it;
+    /// - a **plain** open (`nil`, e.g. menubar "Activity" or the digest) shows whatever the profile
+    ///   was already on and records nothing, so it never writes over the profile's remembered choice.
+    ///   The caller opens only when a view resolves (`workspaceSelection.viewID != nil`), preserving
+    ///   "no view, no window".
     @discardableResult
     static func show(
-        viewID: String,
+        viewID: String?,
         model: SavedViewWorkspaceModel,
         reusing window: inout NSWindow?,
-        delegate: NSWindowDelegate? = nil,
-        persist: Bool = true
+        delegate: NSWindowDelegate? = nil
     ) -> NSWindow {
-        // Opening the workspace on a *named* view is a selection in the active profile: record it in
-        // the one place that owns selection, so the window, the panel and a later profile switch
-        // agree. A plain open reuses the resolved selection instead and leaves it untouched.
-        if persist {
+        // A named view is a selection in the active profile: record it in the one place that owns
+        // selection. A plain open reuses the resolved selection and leaves it untouched.
+        if let viewID {
             model.selectWorkspace(viewID)
         }
         let content = NSHostingController(rootView: SavedViewWorkspaceView(model: model))
