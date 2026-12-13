@@ -34,6 +34,14 @@ enum TeamOpsAggregator {
         let visible = allPRs.filter { input.visiblePRIDs.contains(PRKey($0)) }
         let visibleAssessments = assessments.filter { input.visiblePRIDs.contains(PRKey($0.pr)) }
         let visibleIncomplete = visible.reduce(into: Set<SourceKind>()) { $0.formUnion($1.incompleteSources) }
+        // The radar reports blockers only on open PRs, so its evidence is judged on the team-wide
+        // **open** set — not the filtered `visible` set, and not merged/closed PRs (which
+        // short-circuit in the engine and are not re-observed each pass, so they legitimately have
+        // no timeline). The per-PR verdict is `stageIsDecidable`; this set only decides which PRs
+        // it is asked about. The radar needs every open PR read in this pass; a pass observes at
+        // most `maxPRsPerPass` (stalest first), so a team with more open PRs than that keeps the
+        // radar unknown — by design: "not observed" is not "no blockers".
+        let openPRs = allPRs.filter { $0.state == .open }
 
         return TeamOpsSummary(
             cards: cards(
@@ -70,7 +78,7 @@ enum TeamOpsAggregator {
                 standupFollowsFilter: true,
                 reviewLoadIsFullSet: true,
                 bottlenecksAreFullSet: input.openSetComplete
-                    && incomplete.isDisjoint(with: PRSnapshot.mergeDecisionSources),
+                    && openPRs.allSatisfy(\.stageIsDecidable),
                 ciCommonCauseIsFullSet: input.openSetComplete && !incomplete.contains(.ci)
             )
         )

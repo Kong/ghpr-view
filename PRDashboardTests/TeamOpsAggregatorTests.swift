@@ -49,7 +49,9 @@ final class TeamOpsAggregatorTests: XCTestCase {
         mergedHoursAgo: Double? = nil,
         failingCheck: String? = nil,
         incomplete: Set<SourceKind> = [],
-        threads: [ReviewThreadSnapshot] = []
+        threads: [ReviewThreadSnapshot] = [],
+        lastHumanActivityHoursAgo: Double? = nil,
+        timelineNeverRequested: Bool = false
     ) -> PRSnapshot {
         var snapshot = PRSnapshot(repo: "Kong/kong", number: number)
         snapshot.state = state
@@ -58,7 +60,7 @@ final class TeamOpsAggregatorTests: XCTestCase {
         snapshot.createdAt = now.addingTimeInterval(-72 * 3600)
         // A failed timeline read leaves no usable start (`SavedViewSnapshotMapping` also clears the
         // event), so the fixture must not claim the timeline was inspected in that case.
-        snapshot.timelineInspected = !incomplete.contains(.timeline)
+        snapshot.timelineInspected = !incomplete.contains(.timeline) && !timelineNeverRequested
         snapshot.requestedReviewerLogins = Set(reviewers)
         snapshot.latestReviewerStates = verdicts
         snapshot.reviewThreads = threads
@@ -69,11 +71,20 @@ final class TeamOpsAggregatorTests: XCTestCase {
         snapshot.checks = failingCheck.map {
             [CheckSnapshot(id: $0, name: $0, state: .failure, isRequired: true)]
         } ?? [CheckSnapshot(id: "ci", name: "ci", state: .success, isRequired: true)]
-        if let hours = reviewStartedHoursAgo {
+        // A failed timeline capture carries no ready-for-review time (`SavedViewSnapshotMapping`
+        // clears it), and `reviewStartAt` returns it before its own `timelineInspected` guard, so a
+        // gapped or never-requested timeline must not manufacture one.
+        if let hours = reviewStartedHoursAgo, snapshot.timelineInspected {
             snapshot.readyForReviewAt = now.addingTimeInterval(-hours * 3600)
         }
         if let hours = mergedHoursAgo {
             snapshot.mergedAt = now.addingTimeInterval(-hours * 3600)
+        }
+        // Real mapping derives `lastHumanActivityAt` across comments/reviews/threads and leaves it
+        // nil when any of those is a gap, so a comment-cleared read must not carry activity.
+        if let hours = lastHumanActivityHoursAgo,
+           incomplete.isDisjoint(with: [.conversationComments, .reviews, .reviewThreads]) {
+            snapshot.lastHumanActivityAt = now.addingTimeInterval(-hours * 3600)
         }
         return snapshot
     }
@@ -379,23 +390,6 @@ final class TeamOpsAggregatorTests: XCTestCase {
         XCTAssertTrue(markdown.contains("Unknown until a complete collection reads every blocker source."), markdown)
     }
 
-    func testACompletedSetWithOnlyATimelineGapKeepsBottlenecksTrustworthy() {
-        // `.timeline` is not a merge-decision source: an unread timeline cannot invent or hide a
-        // blocker, so the radar must stay a real answer. This is the control that keeps the fix
-        // from degrading to "any incomplete source ⇒ unknown".
-        let fixture = (1...3).map { pr($0, reviewers: ["bob"], incomplete: [.timeline]) }
-
-        let summary = TeamOpsAggregator.summary(
-            input(fixture, collectionComplete: true, members: ["alice", "bob", "carol"])
-        )
-
-        XCTAssertTrue(summary.scope.bottlenecksAreFullSet, "a non-merge source gap is not a blocker gap")
-        XCTAssertTrue(summary.bottlenecks.isEmpty)
-
-        let markdown = TeamOpsRenderer.markdown(summary)
-        XCTAssertTrue(markdown.contains("None in this pass."), markdown)
-    }
-
     func testRestoringAnUnreadBlockerSourceMakesBottlenecksVisibleAgain() {
         // Same PRs, threads now read: no blocker on any of them, so the radar recovers to a real
         // "none" and the report stops hedging.
@@ -443,6 +437,86 @@ final class TeamOpsAggregatorTests: XCTestCase {
         let markdown = TeamOpsRenderer.markdown(summary)
         XCTAssertFalse(markdown.contains("No shared failing check."), markdown)
         XCTAssertTrue(markdown.contains("Unknown until a complete collection reads CI status."), markdown)
+    }
+
+    func testAnUnreadTimelineHidesTheUnassignedReviewBlockerSoTheRadarGoesUnknown() {
+        // Same complete data both times. With the timeline read, a request past the SLA shows as an
+        // `unassignedReview` row. Drop the timeline and that row is skipped (`reviewStartAt` needs
+        // `timelineInspected`), so an empty table would falsely read as "no blockers" — the radar
+        // must say unknown instead.
+        let complete = [pr(1, reviewers: ["bob"], reviewStartedHoursAgo: 100)]
+        let gapped = [pr(1, reviewers: ["bob"], reviewStartedHoursAgo: 100, incomplete: [.timeline])]
+
+        let shown = TeamOpsAggregator.summary(
+            input(complete, collectionComplete: true, members: ["alice", "bob", "carol"])
+        )
+        XCTAssertTrue(shown.scope.bottlenecksAreFullSet)
+        XCTAssertTrue(shown.bottlenecks.contains { $0.kind == .unassignedReview }, "the fixture really produces the row")
+
+        let hidden = TeamOpsAggregator.summary(
+            input(gapped, collectionComplete: true, members: ["alice", "bob", "carol"])
+        )
+        XCTAssertFalse(hidden.scope.bottlenecksAreFullSet, "the row that would prove a blocker cannot be produced")
+        XCTAssertFalse(hidden.bottlenecks.contains { $0.kind == .unassignedReview })
+        let markdown = TeamOpsRenderer.markdown(hidden)
+        XCTAssertFalse(markdown.contains("None in this pass."), markdown)
+        XCTAssertTrue(markdown.contains("Unknown until a complete collection reads every blocker source."), markdown)
+    }
+
+    func testAnUnreadConversationSourceHidesTheStaleBlockerSoTheRadarGoesUnknown() {
+        // The same through `stale`: conversation comments feed `lastHumanActivityAt`; unread, it is
+        // unknown and `stale` cannot be judged, so the row disappears rather than reading as
+        // "not stalled".
+        let complete = [pr(1, reviewers: ["bob"], lastHumanActivityHoursAgo: 100)]
+        let gapped = [pr(1, reviewers: ["bob"], incomplete: [.conversationComments], lastHumanActivityHoursAgo: 100)]
+
+        let shown = TeamOpsAggregator.summary(
+            input(complete, collectionComplete: true, members: ["alice", "bob", "carol"])
+        )
+        XCTAssertTrue(shown.bottlenecks.contains { $0.kind == BlockerKind.stale }, "the fixture really produces the stale row")
+
+        let hidden = TeamOpsAggregator.summary(
+            input(gapped, collectionComplete: true, members: ["alice", "bob", "carol"])
+        )
+        XCTAssertFalse(hidden.scope.bottlenecksAreFullSet)
+        XCTAssertFalse(hidden.bottlenecks.contains { $0.kind == BlockerKind.stale })
+        XCTAssertTrue(TeamOpsRenderer.markdown(hidden)
+            .contains("Unknown until a complete collection reads every blocker source."))
+    }
+
+    func testATimelineThatWasNeverRequestedAlsoMakesTheRadarUnknown() {
+        // A pass that never asked for the timeline keeps `timelineInspected == false` *without*
+        // writing a `.timeline` gap, so a gap-set check cannot see it. The row would be missing all
+        // the same, so the radar must say unknown; only the per-PR `stageIsDecidable` catches it.
+        let fixture = [pr(1, reviewers: ["bob"], reviewStartedHoursAgo: 100, timelineNeverRequested: true)]
+
+        let summary = TeamOpsAggregator.summary(
+            input(fixture, collectionComplete: true, members: ["alice", "bob", "carol"])
+        )
+
+        XCTAssertTrue(summary.incompleteSources.isEmpty, "no gap was recorded — the read was never asked for")
+        XCTAssertFalse(summary.scope.bottlenecksAreFullSet)
+        XCTAssertTrue(TeamOpsRenderer.markdown(summary)
+            .contains("Unknown until a complete collection reads every blocker source."))
+    }
+
+    func testAMergedOrClosedPullRequestWithAMissingSourceDoesNotPinTheRadarToUnknown() {
+        // `allPRs` includes PRs merged in the last 24h and closed ones. Those short-circuit in the
+        // engine and are not re-observed each pass, so they carry no timeline and often a gap. If
+        // the radar judged its evidence on `allPRs`, one would pin it to "unknown" forever — a
+        // permanent downgrade worse than the miss it fixes. Only open PRs may decide the verdict.
+        let fixture = [
+            pr(1, reviewers: ["bob"], reviewStartedHoursAgo: 100),
+            pr(2, state: .merged, mergedHoursAgo: 2, incomplete: [.timeline, .reviews]),
+            pr(3, state: .closed, incomplete: [.timeline, .reviewThreads]),
+        ]
+
+        let summary = TeamOpsAggregator.summary(
+            input(fixture, collectionComplete: true, members: ["alice", "bob", "carol"])
+        )
+
+        XCTAssertTrue(summary.scope.bottlenecksAreFullSet, "merged/closed gaps must not blank the radar")
+        XCTAssertTrue(summary.bottlenecks.contains { $0.kind == .unassignedReview })
     }
 
     // MARK: - A review source that was not collected
