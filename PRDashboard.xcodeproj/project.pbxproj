@@ -169,8 +169,6 @@
 		D100000F /* GitHubSubjectResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = K2000001 /* GitHubSubjectResolver.swift */; };
 		D1000009 /* SavedViewCLI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000106 /* SavedViewCLI.swift */; };
 		D1000F02 /* ProfileCLI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F02 /* ProfileCLI.swift */; };
-		D1000F04 /* ProfilesService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F04 /* ProfilesService.swift */; };
-		D1000F06 /* TeamOpsRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F06 /* TeamOpsRenderer.swift */; };
 		D100000A /* SavedViewSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000103 /* SavedViewSummary.swift */; };
 		D100000B /* PRSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000D3 /* PRSnapshot.swift */; };
 		D100000C /* PullRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000C /* PullRequest.swift */; };
@@ -1252,8 +1250,6 @@
 				D1100101 /* CommentShortcut.swift in Sources */,
 				D1000009 /* SavedViewCLI.swift in Sources */,
 				D1000F02 /* ProfileCLI.swift in Sources */,
-				D1000F04 /* ProfilesService.swift in Sources */,
-				D1000F06 /* TeamOpsRenderer.swift in Sources */,
 				D1000001 /* main.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
