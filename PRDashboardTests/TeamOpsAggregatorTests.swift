@@ -327,6 +327,26 @@ final class TeamOpsAggregatorTests: XCTestCase {
         XCTAssertEqual(summary.reviewLoad.first { $0.login == "bob" }?.openReviews, 3)
     }
 
+    func testAnUncollectedNonEmptyCacheKeepsRowsButMarksThemNotFullSet() {
+        // A failed or in-flight refresh keeps last pass's list in the cache while this round did not
+        // collect the whole set. The rows are a useful lower bound and stay; what must not happen is
+        // the scope claiming they are the full set — the view keys "unknown" off the flags, not off
+        // an empty array, so dropping the rows here would throw away information the view could show
+        // as a lower bound if it chose to.
+        let cached = (1...3).map { pr($0, failingCheck: "Build") }
+        let known = TeamOpsAggregator.summary(input(cached, collectionComplete: true, members: ["alice", "bob", "carol"]))
+        XCTAssertFalse(known.bottlenecks.isEmpty, "the fixture really produces bottlenecks")
+        XCTAssertFalse(known.ciCommonCause.isEmpty, "and a CI common-cause row")
+        XCTAssertTrue(known.scope.bottlenecksAreFullSet)
+
+        let stale = TeamOpsAggregator.summary(input(cached, collectionComplete: false, members: ["alice", "bob", "carol"]))
+        XCTAssertEqual(stale.bottlenecks, known.bottlenecks, "rows are retained as a lower bound, not blanked")
+        XCTAssertEqual(stale.ciCommonCause, known.ciCommonCause, "so is the CI banner")
+        XCTAssertFalse(stale.scope.bottlenecksAreFullSet, "but they are not the full set")
+        XCTAssertFalse(stale.scope.ciCommonCauseIsFullSet)
+        XCTAssertTrue(stale.reviewLoad.allSatisfy(\.isUnknown), "load stays withheld even with a non-empty cache")
+    }
+
     // MARK: - A review source that was not collected
     //
     // An unread review request makes a busy reviewer look free; an unread review list makes a
@@ -673,5 +693,103 @@ final class TeamOpsAggregatorTests: XCTestCase {
 private extension StandupBuckets {
     var bucketsTotal: Int {
         mergedLast24h.count + readyToMerge.count + blocked.count + inReview.count
+    }
+}
+
+/// Team Ops may fill its team-wide tables only from a complete pass of the current account. Each
+/// case below is a way that goes wrong: no pass yet, a pass from another account, a pass the new
+/// configuration has invalidated. The refresh-in-progress case is the one where "incomplete" would
+/// be the wrong answer.
+final class TeamOpsRoundCompletenessTests: XCTestCase {
+    private func auth(_ username: String?) -> LocalAuthSnapshot {
+        LocalAuthSnapshot(isAuthenticated: username != nil, username: username, method: "oauth")
+    }
+
+    func testColdStartWithDiskCacheIsNotACompleteRound() {
+        // The list may be non-empty from a persisted cache, but no pass has published (the stamp is
+        // not persisted), so there is nothing current to describe.
+        XCTAssertFalse(TeamOpsRoundCompleteness.isComplete(
+            publishedAt: nil,
+            publishedUsername: nil,
+            auth: auth("alice")
+        ))
+    }
+
+    func testAPublishedRoundForTheSameAccountIsComplete() {
+        XCTAssertTrue(TeamOpsRoundCompleteness.isComplete(
+            publishedAt: Date(),
+            publishedUsername: "alice",
+            auth: auth("alice")
+        ))
+    }
+
+    func testARefreshInProgressStillCountsAsComplete() {
+        // No `isLoading` input on purpose: while the next pass runs, the last complete pass stays in
+        // `prList`, so the numbers must stay rather than flicker to "unknown".
+        XCTAssertTrue(TeamOpsRoundCompleteness.isComplete(
+            publishedAt: Date(),
+            publishedUsername: "alice",
+            auth: auth("alice")
+        ))
+    }
+
+    func testADirectAccountSwitchIsNotCompleteUntilTheNewAccountPublishes() {
+        // A→B: `prList` and the stamp still carry A's complete round while B is signed in. A matching
+        // timestamp must not let B inherit A's team-wide numbers.
+        XCTAssertFalse(
+            TeamOpsRoundCompleteness.isComplete(
+                publishedAt: Date(),
+                publishedUsername: "alice",
+                auth: auth("bob")
+            ),
+            "B must not inherit A's numbers"
+        )
+        // B's first pass publishes: now it is B's complete round.
+        XCTAssertTrue(TeamOpsRoundCompleteness.isComplete(
+            publishedAt: Date(),
+            publishedUsername: "bob",
+            auth: auth("bob")
+        ))
+    }
+
+    func testAConfigurationChangeDropsTheRoundUntilANewPassPublishes() {
+        // `updateConfiguration` clears the published stamp when the configuration changes, so the
+        // surfaces read "unknown" until a round runs under the new configuration.
+        XCTAssertFalse(
+            TeamOpsRoundCompleteness.isComplete(
+                publishedAt: nil,
+                publishedUsername: nil,
+                auth: auth("alice")
+            ),
+            "no round under the new configuration yet"
+        )
+        XCTAssertTrue(TeamOpsRoundCompleteness.isComplete(
+            publishedAt: Date(),
+            publishedUsername: "alice",
+            auth: auth("alice")
+        ))
+    }
+
+    func testASignedOutUserIsNeverComplete() {
+        XCTAssertFalse(TeamOpsRoundCompleteness.isComplete(
+            publishedAt: Date(),
+            publishedUsername: "alice",
+            auth: LocalAuthSnapshot(isAuthenticated: false, username: "alice", method: nil)
+        ))
+        XCTAssertFalse(TeamOpsRoundCompleteness.isComplete(
+            publishedAt: Date(),
+            publishedUsername: nil,
+            auth: LocalAuthSnapshot(isAuthenticated: false, username: nil, method: nil)
+        ))
+    }
+
+    func testAPublishedRoundWithNoUsernameIsNotTrustedForASignedInUser() {
+        // Guards the nil==nil trap: a signed-in alice with an un-attributed published round must not
+        // read as "complete".
+        XCTAssertFalse(TeamOpsRoundCompleteness.isComplete(
+            publishedAt: Date(),
+            publishedUsername: nil,
+            auth: auth("alice")
+        ))
     }
 }

@@ -82,12 +82,12 @@ struct TeamOpsView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Bottleneck radar")
                 .font(.headline)
-            if rows.isEmpty {
-                // Empty is "no blockers" only when the open set was actually collected; before that
-                // it is "we have not looked", which must not read as a clean team.
-                empty(isFullSet
-                    ? "No blockers across the team."
-                    : "Blockers are unknown until the first full collection finishes.")
+            if !isFullSet {
+                // Not the full set: never render rows as this round's blockers (a stale cache can
+                // be non-empty). "No blockers" is only a claim we can make once we looked.
+                empty("Blockers are unknown until the first full collection finishes.")
+            } else if rows.isEmpty {
+                empty("No blockers across the team.")
             } else {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     HStack(spacing: 8) {

@@ -1014,7 +1014,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         context.reloadViews()
         let local = AppDelegate.makeLocalSnapshot(oauthManager: oauthManager, prManager: prManager)
         let prList = prManager?.prList ?? .empty
-        let openSetComplete = hasCompleteSavedViewsOpenSet(snapshot: local)
+        // Two completeness questions, two answers. The Saved Views evaluation asks "is nothing in
+        // flight right now" and stays on `hasCompleteSavedViewsOpenSet`; Team Ops asks a stricter
+        // one — "is the round on screen a complete pass of the current account" — so a mid-refresh
+        // `isLoading` still shows the last complete round's numbers instead of blanking them.
+        let viewsOpenSetComplete = hasCompleteSavedViewsOpenSet(snapshot: local)
         // One read of the document for the whole round: the Views evaluation and Team Ops must be
         // judged by the same active profile's defaults, not by two reads that could straddle a
         // switch and describe two different profiles.
@@ -1024,7 +1028,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             snapshot: local,
             viewer: local.auth.username.map { ViewerContext(login: $0) },
             profileRules: activeProfileDefaults(in: document),
-            openSetComplete: openSetComplete,
+            openSetComplete: viewsOpenSetComplete,
             lastCollectionAt: prManager?.lastPublishedOpenPRRoundAt
         )
         // A views file that could not be read is a failure to state, not an empty answer to draw.
@@ -1033,7 +1037,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             : .failed(context.lastLoad?.problem.map(String.init(describing:)) ?? "views.json could not be read")
         // Team Ops travels with the round: `refresh` publishes it only if this round is presented,
         // so a discarded round cannot replace the window's numbers after the fact.
-        let teamOps = teamOpsRound(local: local, document: document, openSetComplete: openSetComplete)
+        let teamOps = teamOpsRound(
+            local: local,
+            document: document,
+            openSetComplete: teamOpsOpenSetComplete(local: local)
+        )
         // One index for the round: both surfaces query the same table.
         context.refresh(
             evaluation: evaluation,
@@ -1042,7 +1050,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             slotReadings: SlotReadings.readings(
                 slots: context.menuBarSlots,
                 pullRequests: prList.allPRs.filter { $0.state == .open },
-                openSetComplete: openSetComplete,
+                openSetComplete: viewsOpenSetComplete,
                 evaluations: evaluation.views
             ),
             // The activation this round was started under, not the one active now. `nil` when the
@@ -1169,6 +1177,31 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func hasCompleteSavedViewsOpenSet(snapshot: LocalSnapshot) -> Bool {
         prManager?.lastPublishedOpenPRRoundAt != nil && snapshot.auth.isAuthenticated
             && !snapshot.refresh.isLoading && snapshot.refresh.status == "idle" && snapshot.refresh.error == nil
+    }
+
+    /// Whether Team Ops may treat the round on screen as a complete pass of the current account.
+    ///
+    /// Deliberately different from `hasCompleteSavedViewsOpenSet`, which asks only "is nothing in
+    /// flight". Team Ops draws team-wide tables (load, bottlenecks, CI cause, standup), so the set
+    /// behind them must be a *complete pass of this account*: a published round
+    /// (`lastPublishedOpenPRRoundAt`) whose username is the signed-in one. That single check covers
+    /// the three ways the data can be someone else's or not yet collected:
+    ///
+    /// * cold start with a disk cache — the list is non-empty but no pass has published, so the
+    ///   stamp is nil (it is not persisted);
+    /// * a direct A→B account switch — `prList` and the stamp stay A's until B's first pass lands,
+    ///   so the username no longer matches;
+    /// * a configuration change — the published round is cleared, so the stamp is nil again.
+    ///
+    /// `isLoading` is intentionally **not** consulted: a refresh in progress leaves `prList` holding
+    /// the last complete pass (or the current pass's complete index frames), so the numbers still
+    /// describe a complete, current round and must not flicker to "unknown" for the duration.
+    private func teamOpsOpenSetComplete(local: LocalSnapshot) -> Bool {
+        TeamOpsRoundCompleteness.isComplete(
+            publishedAt: prManager?.lastPublishedOpenPRRoundAt,
+            publishedUsername: prManager?.lastPublishedOpenPRRoundUsername,
+            auth: local.auth
+        )
     }
 
     private static func makeLocalSnapshot(

@@ -173,6 +173,11 @@ final class PRManager: PRManagerType, ObservableObject {
     @Published private(set) var prList: PRList = .empty
     // A boot-time empty list and the cached projection are not proof of a complete open set.
     private(set) var lastPublishedOpenPRRoundAt: Date?
+    /// The account the published round belongs to. Team Ops may only reuse `prList` as "the current
+    /// complete round" when this matches the signed-in user: a direct A→B switch keeps `prList` (and
+    /// a stale stamp) until B's first pass publishes, so the username — not just the timestamp —
+    /// decides whether the round on screen is the current account's.
+    private(set) var lastPublishedOpenPRRoundUsername: String?
     /// The activation the published round was **started** under.
     ///
     /// §3.3: a round is judged by the activation it was sent under, not by the profile that is
@@ -214,6 +219,7 @@ final class PRManager: PRManagerType, ObservableObject {
         case auth
         case recovery
         case queued
+        case configuration
     }
 
     private struct RecoveryRetryPlan {
@@ -874,6 +880,11 @@ final class PRManager: PRManagerType, ObservableObject {
                     return
                 }
                 self.lastPublishedOpenPRRoundAt = newPRList.lastUpdated
+                // The round belongs to the account that asked for it: a direct A→B switch keeps the
+                // old list and stamp until B's first pass lands, so the username is what lets Team
+                // Ops tell "the current account's complete round" from "the previous account's list
+                // still on screen".
+                self.lastPublishedOpenPRRoundUsername = username
                 // Move the stamp with the round it belongs to; leaving the old one in place would
                 // let a later push read a previous round's activation.
                 self.roundStamp.publish()
@@ -1565,6 +1576,7 @@ final class PRManager: PRManagerType, ObservableObject {
     private func cancelRefreshWork(reason: String) {
         foregroundRefreshGeneration += 1
         lastPublishedOpenPRRoundAt = nil
+        lastPublishedOpenPRRoundUsername = nil
         activeRefreshTask?.cancel()
         activeRefreshTask = nil
         queuedRefresh = false
@@ -2180,7 +2192,8 @@ final class PRManager: PRManagerType, ObservableObject {
     }
 
     private func updateConfiguration(_ config: Configuration, jiraTokenChanged: Bool) {
-        if config != configuration || jiraTokenChanged {
+        let configurationChanged = config != configuration
+        if configurationChanged || jiraTokenChanged {
             invalidateBackgroundRefreshWork(reason: "configuration_change")
         }
         let previousOpenAtCmuxFirst = configuration.openAtCmuxFirst
@@ -2195,6 +2208,27 @@ final class PRManager: PRManagerType, ObservableObject {
             username: config.httpProxyUsername,
             password: Keychain.loadProxyPassword()
         )
+
+        // A foreground round started under the old configuration must not publish and stamp the new
+        // one: it would describe a set the new filters never produced, and Team Ops would call that
+        // round "the current complete one". Bump the generation so the in-flight task's publish is
+        // refused, drop it, and forget the published round so the surfaces read "unknown" until a
+        // round runs under this configuration. `refreshState` goes back to idle only if it was
+        // loading; an existing error message stays, because changing a setting should not erase it.
+        if configurationChanged {
+            foregroundRefreshGeneration += 1
+            activeRefreshTask?.cancel()
+            activeRefreshTask = nil
+            queuedRefresh = false
+            lastPublishedOpenPRRoundAt = nil
+            lastPublishedOpenPRRoundUsername = nil
+            if prList.isLoading {
+                prList.isLoading = false
+            }
+            if case .loading = refreshState {
+                refreshState = .idle
+            }
+        }
 
         // Restart polling with new interval if currently polling
         if timer != nil {
@@ -2227,6 +2261,13 @@ final class PRManager: PRManagerType, ObservableObject {
         activityMonitor.applyConfiguration(config)
         updateActivityMonitorPause()
         updateCIWatchTimer()
+
+        // Start the round this configuration needs, unless a path above already did (the cmux and
+        // Jira changes each ask for one; `activeRefreshTask`/`queuedRefresh` tell us so). Without
+        // this a plain filter change would leave Team Ops "unknown" until the next timer tick.
+        if configurationChanged && activeRefreshTask == nil && !queuedRefresh {
+            requestRefresh(trigger: .configuration)
+        }
     }
 
     private func clearJiraMetadata(in prList: inout PRList) {

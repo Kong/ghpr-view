@@ -159,3 +159,36 @@ struct RefreshRoundStamp: Equatable, Sendable {
         inFlight = nil
     }
 }
+
+/// Whether Team Ops may treat the round on screen as a complete pass of the current account.
+///
+/// The team-wide tables (load, bottlenecks, CI cause, standup) may only be filled from a set that is
+/// a *complete pass of this account*. Two facts decide that, kept separate because they fail for
+/// different reasons:
+///
+/// * a pass must have published at all — `publishedAt != nil`. A cold start that loaded a disk cache,
+///   or a configuration change that dropped the last round, leaves this nil: the list may be
+///   non-empty, but it is not a pass we ran under the current state;
+/// * the pass must be this account's — `publishedUsername == auth.username`. A direct A→B switch
+///   keeps `prList` and the previous stamp until B's first pass lands, so a matching timestamp alone
+///   is not enough.
+///
+/// `isLoading` is deliberately **not** part of this. A refresh in progress leaves the last complete
+/// pass (or the current pass's complete index frames) in `prList`, so the numbers still describe a
+/// complete, current round and must not flicker to "unknown" for the duration of the refresh.
+///
+/// This is distinct from the Saved Views `openSetComplete` (`hasCompleteSavedViewsOpenSet`), which
+/// asks the narrower "is nothing in flight right now". The two are intentionally not merged.
+enum TeamOpsRoundCompleteness {
+    static func isComplete(
+        publishedAt: Date?,
+        publishedUsername: String?,
+        auth: LocalAuthSnapshot
+    ) -> Bool {
+        guard auth.isAuthenticated, let username = auth.username else { return false }
+        guard publishedAt != nil else { return false }
+        // Compare two present strings. `publishedUsername` may still be nil (an older round with no
+        // attribution); that must read as "not current", never as a nil==nil match.
+        return publishedUsername == username
+    }
+}
