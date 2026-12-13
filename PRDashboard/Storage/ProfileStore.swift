@@ -694,10 +694,12 @@ final class ProfileStore {
     private static func uniqueIdentifier(base: String, taken: Set<String>) -> String {
         guard taken.contains(base) else { return base }
         var index = 2
-        var candidate = "\(base)-imported"
+        var suffix = "-imported"
+        var candidate = fit(base, suffix: suffix, to: Profile.maxIdentifierLength)
         while taken.contains(candidate) {
             index += 1
-            candidate = "\(base)-imported-\(index)"
+            suffix = "-imported-\(index)"
+            candidate = fit(base, suffix: suffix, to: Profile.maxIdentifierLength)
         }
         return candidate
     }
@@ -705,8 +707,25 @@ final class ProfileStore {
     private static func uniqueName(base: String, taken: Set<String>) -> String {
         guard taken.contains(base) else { return base }
         var index = 2
-        while taken.contains("\(base) (\(index))") { index += 1 }
-        return "\(base) (\(index))"
+        var suffix = " (\(index))"
+        var candidate = fit(base, suffix: suffix, to: Profile.nameLengthRange.upperBound)
+        while taken.contains(candidate) {
+            index += 1
+            suffix = " (\(index))"
+            candidate = fit(base, suffix: suffix, to: Profile.nameLengthRange.upperBound)
+        }
+        return candidate
+    }
+
+    /// `base` shortened just enough that `suffix` fits within `limit`, so a collision-generated id or
+    /// name stays valid. Keeping at least one character of `base` preserves a leading `[a-z0-9]` for
+    /// an id; trailing whitespace is dropped so a name does not end up with a double space before its
+    /// suffix.
+    private static func fit(_ base: String, suffix: String, to limit: Int) -> String {
+        let room = max(1, limit - suffix.count)
+        let head = String(base.prefix(room))
+        let trimmed = head.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+        return (trimmed.isEmpty ? String(head.prefix(1)) : trimmed) + suffix
     }
 
     // MARK: - File lock
