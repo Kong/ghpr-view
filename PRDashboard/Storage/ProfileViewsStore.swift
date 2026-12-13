@@ -30,8 +30,8 @@ protocol ViewsCatalogStore {
     /// write target cannot come from two different reads.
     var editingProfileName: String? { get }
 
-    /// The blocker defaults of the profile this store writes to, for evaluating a draft **before**
-    /// it is saved.
+    /// What this store can say about the profile a draft will be written to, for evaluating the
+    /// draft **before** it is saved.
     ///
     /// Same reason as `editingProfileName`: the editor is pinned to the profile it was opened for,
     /// while the active profile can switch underneath it. A preview resolved from "the active
@@ -40,18 +40,37 @@ protocol ViewsCatalogStore {
     /// preview shows membership and verdicts the saved view will not have. Answered from the same
     /// document, and by the same profile resolution, as the write path.
     ///
-    /// `nil` in two cases, which the caller must not conflate: a store that knows no profiles at all
-    /// (the legacy single-file store — the active profile is then the only one a Save can name, so
-    /// falling back to it is exact advice), and a pinned profile that has since been deleted (its
-    /// Save is refused with `unknownView`, so no preview can describe what saving would produce).
-    var editingProfileDefaults: BlockerRules? { get }
+    /// Three states rather than one optional, because the two "nothing to use" cases call for
+    /// different answers: with no pinned profile at all the active profile's rules are the best
+    /// available reading, while a pinned profile that has been deleted has no future Save to
+    /// describe.
+    var editingProfileDefaults: EditorProfileDefaults { get }
 }
 
 extension ViewsCatalogStore {
     /// Default: this store does not edit a named profile.
     var editingProfileName: String? { nil }
-    /// Default: this store has no profile defaults to offer.
-    var editingProfileDefaults: BlockerRules? { nil }
+    /// Default: this store pins no profile, so there are no pinned defaults either.
+    var editingProfileDefaults: EditorProfileDefaults { .noPin }
+}
+
+/// The three states a `ViewsCatalogStore` can be in about the profile its draft will be written to.
+enum EditorProfileDefaults: Equatable {
+    /// The named profile the editor was opened for, with its blocker rules.
+    case available(BlockerRules)
+    /// The store edits no named profile (the legacy single-file store). The active profile is the
+    /// only profile either side could name, so its rules are the best available reading — not a
+    /// claim that a Save will reach it.
+    case noPin
+    /// The named profile no longer exists. Its Save is refused (`unknownView`), so a preview would
+    /// describe a result that can never be produced; the page reports it as unavailable instead.
+    case missing
+
+    /// The rules to judge the draft by, or `nil` when the caller must fall back.
+    var rules: BlockerRules? {
+        if case .available(let rules) = self { return rules }
+        return nil
+    }
 }
 
 /// The legacy `views.json` store already has exactly these three operations, so it satisfies the
@@ -89,17 +108,20 @@ final class ProfileViewsStore: ViewsCatalogStore {
         return profile.name
     }
 
-    /// The pinned profile's blocker defaults.
+    /// What the pinned profile offers the preview, resolved here rather than by the caller so the
+    /// *pin* and the resolution stay one thing.
     ///
-    /// Resolved here rather than by the caller so the *pin* and the resolution are one thing: a
-    /// named target answers exactly (and a deleted one answers `nil` — the profile a Save would be
-    /// refused for), while the unnamed case falls back exactly as the write path does.
-    var editingProfileDefaults: BlockerRules? {
+    /// A named target answers exactly: present → its rules, gone → `.missing`, because a Save for it
+    /// is refused and nothing can be previewed as a result. An unnamed store follows the write
+    /// path's three-level fallback to say which profile a Save would reach, and answers `.noPin`
+    /// only when even that finds nothing — leaving the caller's own fallback in charge there.
+    var editingProfileDefaults: EditorProfileDefaults {
         let document = store.snapshot().document
         if let namedID = profileID() {
-            return document.profile(id: namedID)?.defaultBlockerRules
+            guard let pinned = document.profile(id: namedID) else { return .missing }
+            return .available(pinned.defaultBlockerRules)
         }
-        return resolvedProfile(in: document)?.defaultBlockerRules
+        return resolvedProfile(in: document).map { .available($0.defaultBlockerRules) } ?? .noPin
     }
 
     /// The profile this store currently points at, or the active one, or the first one — a build

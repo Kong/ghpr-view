@@ -305,14 +305,14 @@ final class ProfileViewsStoreTests: XCTestCase {
 
         let pinnedA = ProfileViewsStore(store: store, profileID: { "profile-a" })
         XCTAssertEqual(
-            pinnedA.editingProfileDefaults?.staleHours,
-            71,
+            pinnedA.editingProfileDefaults,
+            .available(BlockerRules(staleHours: 71)),
             "the pinned profile's rules, not the active one's"
         )
         let pinnedB = ProfileViewsStore(store: store, profileID: { "profile-b" })
-        XCTAssertEqual(pinnedB.editingProfileDefaults?.staleHours, 12)
-        // A store that knows no profiles offers none, so the caller keeps its own fallback.
-        XCTAssertNil(SavedViewsStore(directory: directory).editingProfileDefaults)
+        XCTAssertEqual(pinnedB.editingProfileDefaults, .available(BlockerRules(staleHours: 12)))
+        // A store that knows no profiles pins none, so the caller keeps its own fallback.
+        XCTAssertEqual(SavedViewsStore(directory: directory).editingProfileDefaults, .noPin)
     }
 
     /// A profile deleted under an open editor must not lend the active profile's rules to the
@@ -328,7 +328,11 @@ final class ProfileViewsStoreTests: XCTestCase {
         _ = try store.applyProfiles(document, expectedRevision: store.snapshot().revision)
 
         let pinnedA = ProfileViewsStore(store: store, profileID: { "profile-a" })
-        XCTAssertNil(pinnedA.editingProfileDefaults, "a missing target has no rules to preview with")
+        XCTAssertEqual(
+            pinnedA.editingProfileDefaults,
+            .missing,
+            "a missing target must be its own state, not the active profile's rules"
+        )
     }
 
     /// The wiring itself: the editor hands its store's pinned defaults to the provider, so a
@@ -382,6 +386,47 @@ final class ProfileViewsStoreTests: XCTestCase {
         legacy.requestPreview()
         XCTAssertTrue(sawLegacyProvider, "the legacy editor still previews")
         XCTAssertNil(legacySeen, "no pin means no pinned rules; the provider supplies the fallback")
+    }
+
+    /// A deleted pinned profile is reported as *unavailable*, not previewed under the active
+    /// profile's rules: the Save is refused, so a preview could only show verdicts that will never
+    /// be saved. The provider must not even be asked — asserting only "preview is nil" would also
+    /// pass for a provider that was called and returned nil, so the call count is the real check.
+    @MainActor
+    func testADeletedPinnedProfileMakesThePreviewUnavailableWithoutAsking() throws {
+        try seedTwoProfiles()
+        let store = profileStore()
+        var document = store.snapshot().document
+        document.profiles[0].defaultBlockerRules.staleHours = 71
+        document.profiles[1].defaultBlockerRules.staleHours = 12
+        document.activeProfileID = "profile-b"
+        _ = try store.applyProfiles(document, expectedRevision: store.snapshot().revision)
+
+        var providerCalls = 0
+        var seen: BlockerRules?
+        let model = SettingsViewsModel(
+            store: ProfileViewsStore(store: store, profileID: { "profile-a" }),
+            previewProvider: { _, rules in
+                providerCalls += 1
+                seen = rules
+                return nil
+            }
+        )
+        model.beginEdit("view-a")
+
+        // Delete A while the editor for A is open.
+        var deleted = store.snapshot().document
+        deleted.profiles.removeAll { $0.id == "profile-a" }
+        _ = try store.applyProfiles(deleted, expectedRevision: store.snapshot().revision)
+
+        model.requestPreview()
+
+        XCTAssertEqual(model.editingProfileTitle, "profile-a (missing)")
+        XCTAssertEqual(providerCalls, 0, "a missing target must not be previewed under someone else's rules")
+        XCTAssertNil(seen)
+        XCTAssertNil(model.preview)
+        XCTAssertTrue(model.previewTargetMissing, "the page says the target is gone")
+        XCTAssertFalse(model.previewUnavailable, "this build can preview; the profile is what is missing")
     }
 
     // MARK: - The switch action (ProfileSwitch)

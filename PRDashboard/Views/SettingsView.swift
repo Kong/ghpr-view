@@ -1521,10 +1521,9 @@ final class SettingsViewsModel: ObservableObject {
     /// profile while the draft is open. A provider that resolved the active profile itself would
     /// preview a draft under one profile's rules while Save writes another's.
     ///
-    /// `nil` means the editor has no profile rules to offer — a store that knows no profiles, or a
-    /// pinned profile that has since been deleted — and the provider decides what to draw then (it
-    /// falls back to the active profile; for a deleted target no Save will follow, so the preview is
-    /// for reference only).
+    /// `nil` means the store pins no profile at all (the legacy single file), and the provider
+    /// supplies its own fallback. A pinned profile that has been deleted never reaches the provider:
+    /// the page reports the preview as unavailable instead, because a Save would be refused.
     typealias PreviewProvider = (SavedViewDefinition, BlockerRules?) -> SavedViewEvaluation?
 
     private let previewProvider: PreviewProvider?
@@ -1716,6 +1715,10 @@ final class SettingsViewsModel: ObservableObject {
     @Published private(set) var preview: SavedViewDraftPreview?
     /// True when this build has no provider, so the page must say so instead of showing 0.
     @Published private(set) var previewUnavailable = false
+    /// True when the profile this draft was opened for no longer exists. Distinct from
+    /// `previewUnavailable`: this build can preview, but there is no profile left for the result to
+    /// belong to — a Save is refused, so a preview would show an outcome that cannot happen.
+    @Published private(set) var previewTargetMissing = false
 
     /// The identifiers the page's draft already uses. Validation reads this beside the saved
     /// document, so a view added but not yet saved still reserves its ID for the next one.
@@ -1732,14 +1735,27 @@ final class SettingsViewsModel: ObservableObject {
             }()
             preview = nil
             previewUnavailable = false
+            previewTargetMissing = false
             return
         }
-        guard let previewProvider, let evaluation = previewProvider(definition, store.editingProfileDefaults) else {
+        // A profile that no longer exists has no future Save to describe, so there is nothing
+        // honest to draw. Falling back to the active profile's rules here would show verdicts the
+        // Save can never produce — it is refused instead — so this state says "unavailable" rather
+        // than quietly previewing someone else's profile.
+        let pinned = store.editingProfileDefaults
+        if case .missing = pinned {
+            preview = nil
+            previewUnavailable = false
+            previewTargetMissing = true
+            return
+        }
+        previewUnavailable = false
+        previewTargetMissing = false
+        guard let previewProvider, let evaluation = previewProvider(definition, pinned.rules) else {
             preview = nil
             previewUnavailable = true
             return
         }
-        previewUnavailable = false
         preview = SavedViewDraftPreview(evaluation: evaluation)
     }
 
@@ -2336,6 +2352,11 @@ private struct SettingsViewEditor: View {
                     Text("A preview is not available in this build.")
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("settings-view-preview-unavailable")
+                }
+                if model.previewTargetMissing {
+                    Text("The profile this view belongs to no longer exists, so it cannot be saved or previewed.")
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("settings-view-preview-target-missing")
                 }
                 if let preview = model.preview {
                     Text(preview.summary)
