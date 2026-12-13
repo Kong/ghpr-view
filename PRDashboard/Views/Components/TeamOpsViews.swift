@@ -158,9 +158,10 @@ struct TeamOpsView: View {
             // `isUnknown` is not "empty": the view's membership was never established, so there is
             // no bucket to be in and every count is `—` rather than a reassuring zero.
             bucketRow("Merged (24h)", buckets.mergedLast24h, isUnknown: buckets.isUnknown)
-            // The three verdict rows also go blank when a visible open PR's merge-decision sources
-            // were not all read: its stage was a fold, not a finding. Merging is decided by `state`,
-            // so the first row keeps its number.
+            // The three verdict rows also go blank when a visible open PR arrived without every
+            // source that can decide its stage — the merge decision plus the timeline and
+            // conversation reads: its stage was a fold, not a finding. Merging is decided by
+            // `state`, so the first row keeps its number.
             let verdictIsUnknown = buckets.isUnknown || buckets.stageUnknownReason != nil
             bucketRow("Ready to merge", buckets.readyToMerge, isUnknown: verdictIsUnknown)
             bucketRow("Blocked", buckets.blocked, isUnknown: verdictIsUnknown)

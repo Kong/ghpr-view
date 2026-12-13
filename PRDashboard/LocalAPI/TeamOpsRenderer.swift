@@ -83,8 +83,9 @@ enum TeamOpsRenderer {
         // the buckets were never filled, so the counts are `—` for the same reason the cards are.
         let standup = summary.standupBuckets
         let unknownStandup = TeamOpsCardFormat.placeholder
-        // The three verdict rows are blank when a visible open PR's merge-decision sources were not
-        // all read, even though the membership itself was known.
+        // The three verdict rows are blank when a visible open PR arrived without every source that
+        // can decide its stage — the merge decision plus the timeline and conversation reads — even
+        // though the membership itself was known.
         let verdictPlaceholder = standup.isUnknown || standup.stageUnknownReason != nil
         lines.append("- merged (24h): \(standup.isUnknown ? unknownStandup : "\(standup.mergedLast24h.count)")")
         lines.append("- ready to merge: \(verdictPlaceholder ? unknownStandup : "\(standup.readyToMerge.count)")")
