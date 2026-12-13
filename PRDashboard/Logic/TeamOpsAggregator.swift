@@ -185,10 +185,6 @@ enum TeamOpsAggregator {
         return loads
     }
 
-    /// The one read an open-review count is made of: without it there is no pending-request set to
-    /// count, and `open 0` is indistinguishable from "never collected".
-    static let reviewLoadSources: Set<SourceKind> = [.reviewRequests]
-
     private static func degradedMembers(members: [TeamMember], allPRs: [PRSnapshot]) -> [String] {
         guard members.count > memberCap else { return [] }
         // A member with no review involvement says nothing about any PR, so only the involved ones
