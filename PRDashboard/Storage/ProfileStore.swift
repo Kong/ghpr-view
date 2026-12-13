@@ -675,6 +675,13 @@ final class ProfileStore {
             throw ProfilesStoreError.importRejected([.unreadablePackage])
         }
 
+        // A package written by a newer build may carry fields this build drops on decode, so
+        // importing it would silently downgrade the sender's profile. Refuse before touching the
+        // document — the same rule profiles.json applies to its own schemaVersion.
+        guard package.schemaVersion <= Package.currentVersion else {
+            throw ProfilesStoreError.importRejected([.unsupportedPackageVersion(found: package.schemaVersion)])
+        }
+
         var imported = package.profile.asProfile
         // Never into the personal defaults: a team package must not replace somebody's own setup.
         guard imported.id != ProfilesDocument.defaultProfileID else {
@@ -799,6 +806,7 @@ enum ProfileViolation: Equatable, Sendable {
     case duplicateMember(String)
     case unknownActiveProfile(String)
     case unreadablePackage
+    case unsupportedPackageVersion(found: Int)
     case cannotImportOverDefaultProfile
 }
 

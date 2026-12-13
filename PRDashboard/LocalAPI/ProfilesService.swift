@@ -336,6 +336,8 @@ enum ProfilesService {
                 return "the active profile '\(id)' is not in the file"
             case .unreadablePackage:
                 return "the profile package could not be read"
+            case .unsupportedPackageVersion(let found):
+                return "the profile package is schema \(found), newer than this build supports"
             case .cannotImportOverDefaultProfile:
                 return "the default personal profile cannot be imported"
             }

@@ -903,6 +903,47 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertEqual(store.snapshot().document.profiles.count, before.document.profiles.count, "nothing was added")
     }
 
+    /// A package from a newer build can carry fields this build cannot read; decoding drops them,
+    /// so importing would silently downgrade the sender's profile. The version check on
+    /// `profiles.json` refuses that downgrade, and the package path must do the same — before the
+    /// document is touched.
+    func testAPackageFromANewerBuildIsRefusedRatherThanDowngradedOnImport() throws {
+        let store = try seededStore()
+        var payload = ProfileStore.Package.Payload(
+            Profile(id: "future-team", name: "Future", kind: .team)
+        )
+        // Give the profile a valid team roster so nothing but the version can reject it.
+        payload.teamContext = TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")])
+        let future = ProfileStore.Package(
+            schemaVersion: ProfileStore.Package.currentVersion + 1,
+            exportedAt: now,
+            sourceProfileID: payload.id,
+            profile: payload
+        )
+        let data = try ProfilesCodec.encode(future)
+        let before = store.snapshot()
+
+        XCTAssertThrowsError(try store.importProfile(data)) { error in
+            guard case ProfilesStoreError.importRejected(let violations) = error else {
+                return XCTFail("expected importRejected, got \(error)")
+            }
+            XCTAssertTrue(
+                violations.contains(.unsupportedPackageVersion(found: ProfileStore.Package.currentVersion + 1)),
+                "the newer schema version is the reason the import is refused"
+            )
+        }
+        XCTAssertEqual(store.snapshot().document.profiles.count, before.document.profiles.count, "nothing was added")
+    }
+
+    /// The boundary: a package at this build's version is still accepted, so the guard refuses
+    /// only the future, not the present.
+    func testAPackageAtTheCurrentVersionImportsNormally() throws {
+        let store = try seededStore()
+        let package = try store.exportPackage(profileID: "kong-team")
+        let result = try store.importProfile(package)
+        XCTAssertNotNil(result.snapshot.document.profile(id: result.importedID))
+    }
+
     // MARK: - Validation
 
     func testDocumentsThatCannotBeRenderedAreRejectedWhole() throws {
