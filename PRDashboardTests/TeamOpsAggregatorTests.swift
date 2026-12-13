@@ -347,6 +347,104 @@ final class TeamOpsAggregatorTests: XCTestCase {
         XCTAssertTrue(stale.reviewLoad.allSatisfy(\.isUnknown), "load stays withheld even with a non-empty cache")
     }
 
+    // MARK: - A completed set whose blocker evidence was not read (§ Codex r4904666717)
+    //
+    // `openSetComplete` says the PR list is whole; it says nothing about whether the sources that
+    // can produce a blocker on those PRs were read. A completed list with an unread
+    // `.reviewThreads` still shows an empty bottleneck table, which the radar and the report would
+    // both print as "No blockers across the team." — the exact claim the cards already refuse.
+
+    func testACompletedSetWithAnUnreadBlockerSourceMakesBottlenecksUnknown() {
+        // The PR list is complete, but one PR's review threads were never read. That gap can hide
+        // a blocking thread, so "no blockers" is not a claim the data supports.
+        //
+        // The gap must come from the whole-team union (`incomplete`), never the filtered
+        // `visibleIncomplete`: bottlenecks are a team-wide fact, so a filter that hides the one
+        // unread PR must not turn "unknown" back into "No blockers".
+        let fixture = [
+            pr(1, reviewers: ["bob"]),
+            pr(2, reviewers: ["bob"], incomplete: [.reviewThreads]),
+        ]
+
+        let summary = TeamOpsAggregator.summary(
+            input(fixture, collectionComplete: true, members: ["alice", "bob", "carol"])
+        )
+
+        XCTAssertFalse(summary.scope.bottlenecksAreFullSet, "a merge-decision source is unread")
+        XCTAssertEqual(summary.cards.blocked, .incomplete, "the card and the radar must agree")
+
+        let markdown = TeamOpsRenderer.markdown(summary)
+        XCTAssertFalse(markdown.contains("None in this pass."), markdown)
+        XCTAssertFalse(markdown.contains("No blockers"), markdown)
+        XCTAssertTrue(markdown.contains("Unknown until a complete collection reads every blocker source."), markdown)
+    }
+
+    func testACompletedSetWithOnlyATimelineGapKeepsBottlenecksTrustworthy() {
+        // `.timeline` is not a merge-decision source: an unread timeline cannot invent or hide a
+        // blocker, so the radar must stay a real answer. This is the control that keeps the fix
+        // from degrading to "any incomplete source ⇒ unknown".
+        let fixture = (1...3).map { pr($0, reviewers: ["bob"], incomplete: [.timeline]) }
+
+        let summary = TeamOpsAggregator.summary(
+            input(fixture, collectionComplete: true, members: ["alice", "bob", "carol"])
+        )
+
+        XCTAssertTrue(summary.scope.bottlenecksAreFullSet, "a non-merge source gap is not a blocker gap")
+        XCTAssertTrue(summary.bottlenecks.isEmpty)
+
+        let markdown = TeamOpsRenderer.markdown(summary)
+        XCTAssertTrue(markdown.contains("None in this pass."), markdown)
+    }
+
+    func testRestoringAnUnreadBlockerSourceMakesBottlenecksVisibleAgain() {
+        // Same PRs, threads now read: no blocker on any of them, so the radar recovers to a real
+        // "none" and the report stops hedging.
+        let read = [
+            pr(1),
+            pr(2),
+        ]
+        let withGap = [read[0], pr(2, incomplete: [.reviewThreads])]
+
+        let before = TeamOpsAggregator.summary(
+            input(withGap, collectionComplete: true, members: ["alice", "bob", "carol"])
+        )
+        let after = TeamOpsAggregator.summary(
+            // The control must be genuinely blocker-free: a fresh PR with nobody assigned and no
+            // verdicts would otherwise trip `.unassignedReview`/`.stale` and make `bottlenecks`
+            // non-empty for reasons unrelated to the completeness flag under test.
+            input(
+                read,
+                collectionComplete: true,
+                members: ["alice", "bob", "carol"],
+                rules: BlockerRules(staleHours: 10_000, unassignedReviewHours: 10_000)
+            )
+        )
+
+        XCTAssertFalse(before.scope.bottlenecksAreFullSet)
+        XCTAssertTrue(after.scope.bottlenecksAreFullSet, "the gap was the only reason it was unknown")
+        XCTAssertTrue(after.bottlenecks.isEmpty)
+        XCTAssertTrue(TeamOpsRenderer.markdown(after).contains("None in this pass."))
+    }
+
+    func testAnUnreadCISourceMakesTheCommonCauseBannerUnknown() {
+        // The CI common-cause banner has the same failure through `.ci` alone: an unread CI source
+        // cannot say there is no shared failing check.
+        let fixture = [
+            pr(1, failingCheck: "Build"),
+            pr(2, failingCheck: "Build", incomplete: [.ci]),
+            pr(3, failingCheck: "Build"),
+        ]
+
+        let summary = TeamOpsAggregator.summary(
+            input(fixture, collectionComplete: true, members: ["alice", "bob", "carol"], ciThreshold: 2)
+        )
+
+        XCTAssertFalse(summary.scope.ciCommonCauseIsFullSet, "an unread CI source is not 'no shared failure'")
+        let markdown = TeamOpsRenderer.markdown(summary)
+        XCTAssertFalse(markdown.contains("No shared failing check."), markdown)
+        XCTAssertTrue(markdown.contains("Unknown until a complete collection reads CI status."), markdown)
+    }
+
     // MARK: - A review source that was not collected
     //
     // An unread review request makes a busy reviewer look free; an unread review list makes a

@@ -20,7 +20,12 @@ enum TeamOpsRenderer {
         lines.append("")
 
         lines.append("## Bottlenecks")
-        if summary.bottlenecks.isEmpty {
+        if !summary.scope.bottlenecksAreFullSet {
+            // An empty array only means "none" when the sources that would fill it were read. A
+            // partial pass (unfinished collection, or an unread review-thread/verdict source) is
+            // "unknown", never "no blockers" — the same claim the UI refuses to draw.
+            lines.append("Unknown until a complete collection reads every blocker source.")
+        } else if summary.bottlenecks.isEmpty {
             lines.append("None in this pass.")
         } else {
             // Most severe first: the table is read top-down when someone is deciding what to
@@ -60,7 +65,11 @@ enum TeamOpsRenderer {
         lines.append("")
 
         lines.append("## CI common cause")
-        if summary.ciCommonCause.isEmpty {
+        if !summary.scope.ciCommonCauseIsFullSet {
+            // An unread `.ci` source leaves the shared-failure banner just as unknowable as the
+            // bottleneck list; "No shared failing check." would be a positive claim we can't make.
+            lines.append("Unknown until a complete collection reads CI status.")
+        } else if summary.ciCommonCause.isEmpty {
             lines.append("No shared failing check.")
         } else {
             for row in summary.ciCommonCause {

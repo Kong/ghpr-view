@@ -59,16 +59,19 @@ enum TeamOpsAggregator {
             degradedMembers: degradedMembers(members: members, allPRs: allPRs),
             asOf: input.now,
             incompleteSources: incomplete,
-            // The team-wide tables are the full set only once the collection has completed. Before
-            // that the bottlenecks and CI banners are "unknown", not "none": an empty array would
-            // otherwise render as "No blockers across the team." — a positive claim about a pass
-            // that never finished. `reviewLoad` carries the same fact per member (`isUnknown`).
+            // The team-wide tables are the full set only once the collection has completed **and**
+            // the sources that can produce or hide a blocker were actually read. A completed PR set
+            // with an unread `.reviewThreads` (or any merge-decision source) is not "no blockers" —
+            // it is "we cannot say", exactly as the cards already report. `ciCommonCause` has the
+            // same failure through an unread `.ci`, so it gates on `.ci` alone. `reviewLoad` carries
+            // its own fact per member (`isUnknown`).
             scope: Scope(
                 cardsFollowFilter: true,
                 standupFollowsFilter: true,
                 reviewLoadIsFullSet: true,
-                bottlenecksAreFullSet: input.openSetComplete,
-                ciCommonCauseIsFullSet: input.openSetComplete
+                bottlenecksAreFullSet: input.openSetComplete
+                    && incomplete.isDisjoint(with: PRSnapshot.mergeDecisionSources),
+                ciCommonCauseIsFullSet: input.openSetComplete && !incomplete.contains(.ci)
             )
         )
     }
