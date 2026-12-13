@@ -946,10 +946,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             profileCount: document.profiles.count,
             behaviors: behaviors
         )
-        if switched, thenRefresh {
-            // The round starts after the generation moved, so the ticket it is stamped with is the
-            // new activation's -- a round started before the switch keeps the old one by design.
-            prManager?.refresh()
+        if switched {
+            // The badge counts the round on screen, and the activation just cleared that round: it
+            // must not keep the previous profile's number until the new one lands.
+            statusBarController?.updateSavedViewsBadge(count: savedViewsContext.statusItemBadgeCount)
+            if thenRefresh {
+                // The round starts after the generation moved, so the ticket it is stamped with is
+                // the new activation's -- a round started before the switch keeps the old one by
+                // design.
+                prManager?.refresh()
+            }
         }
         // The panel highlight follows the activation entry, not the button, and it comes from the
         // document this entry adopted. Every activation path goes through here, so a socket switch

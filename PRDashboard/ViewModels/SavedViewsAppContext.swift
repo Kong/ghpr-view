@@ -166,10 +166,19 @@ final class SavedViewsAppContext {
     func activateProfile(_ profileID: String, profileCount: Int, behaviors: [String: InactiveBehavior]) -> Bool {
         let before = profileActivation.generation
         profileActivation.activate(profileID)
-        // The numbers on the Team Ops page belong to the profile that was active when they were
-        // published. A real switch clears them here, so the window shows "not read yet" until the
-        // new profile's round arrives instead of the old profile's totals under the new name.
-        if profileActivation.generation != before {
+        let switched = profileActivation.generation != before
+        if switched {
+            // Everything the surfaces hold — the evaluation, the row table, the slot readings and the
+            // Team Ops numbers — belongs to the profile that was active a moment ago. A real switch
+            // clears it before anything can draw, so the window shows "not read yet" while the new
+            // profile's round is in flight instead of the previous profile's rows and totals under
+            // the new name. The gate only drops rounds that arrive late; nothing else would take
+            // the old round off the screen if the new refresh failed.
+            lastEvaluation = nil
+            lastSlotReadings = [:]
+            lastRowIndex = nil
+            loadState = .notYetRequested
+            workspace.setRowIndex(nil)
             workspace.setTeamOpsRound(nil)
         }
         // The shared UI state is per profile (§3.1). Moving the scope here keeps the two facts —
@@ -182,7 +191,15 @@ final class SavedViewsAppContext {
             behaviors: behaviors,
             generation: profileActivation.generation
         )
-        return profileActivation.generation != before
+        if switched {
+            // The catalog itself is per profile too (§2.6). Re-read it now — a local read, no
+            // network — so the panel lists the new profile's views and draws none of the old
+            // evaluation. `reloadViews` is also what decides which catalog is authoritative for the
+            // profile on screen, so the previous profile's catalog cannot prune the new profile's
+            // filters, pins and scroll anchors.
+            reloadViews()
+        }
+        return switched
     }
 
     /// The ticket a round started right now must carry, for whoever starts one.
@@ -245,7 +262,12 @@ extension SavedViewsAppContext {
         directory: URL = SavedViewsFixtureMode.fixtureDirectory(),
         clock: @escaping () -> Date = Date.init
     ) -> SavedViewsAppContext {
-        let store = SavedViewsStore(directory: directory)
+        let store = FixtureViewsCatalogStore(
+            document: SavedViewsDocument(
+                version: SavedViewsDocument.currentVersion,
+                views: seed.views
+            )
+        )
         let controller = SavedViewUIStateController(store: SavedViewUIStateStore(directory: directory), clock: clock)
         controller.load()
         let context = SavedViewsAppContext(store: store, controller: controller)
@@ -268,6 +290,29 @@ extension SavedViewsAppContext {
         context.coordinator.update(views: seed.views, evaluation: answer, load: seed.load)
         context.workspace.roundDidChange()
         return context
+    }
+}
+
+/// The catalog seam a fixture hands over: the seeded views, and no file behind them.
+///
+/// A fixture builds its catalog in code, so a store that read the fixture directory would answer
+/// "no views" on the first profile activation and quietly replace the seed. This keeps a re-read
+/// during activation answering the catalog the fixture installed.
+final class FixtureViewsCatalogStore: ViewsCatalogStore {
+    private var document: SavedViewsDocument
+
+    init(document: SavedViewsDocument) {
+        self.document = document
+    }
+
+    func snapshot() -> (load: SavedViewsLoad, revision: UInt64) {
+        (SavedViewsLoad(document: document, problem: nil, diagnostics: []), 1)
+    }
+
+    func load() -> SavedViewsLoad { snapshot().load }
+
+    func applyViews(_ views: [SavedViewDefinition], expectedRevision: UInt64) throws {
+        document.views = BuiltinViews.normalized(views)
     }
 }
 #endif

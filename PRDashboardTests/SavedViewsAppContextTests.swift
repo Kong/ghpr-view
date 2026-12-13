@@ -73,12 +73,76 @@ final class SavedViewsAppContextTests: XCTestCase {
         context.refresh(evaluation: round([evaluation("alpha", prs: [9])]), ticket: whileOnFirstA)
 
         XCTAssertEqual(context.discardedRounds, 1)
-        XCTAssertEqual(shown(context), [2], "the surfaces still show the round of the current activation")
-        XCTAssertEqual(context.coordinator.rendered(viewID: "alpha", on: .menuBar)?.allRows.map(\.ref.number), [2])
+        // The switch back to A cleared the screen, so the late round's rejection leaves nothing
+        // behind — in particular not B's round, which is what used to stay there.
+        XCTAssertNil(shown(context), "the switch cleared B's round; the discarded one must not fill the gap")
+        XCTAssertNil(context.coordinator.rendered(viewID: "alpha", on: .menuBar))
 
         context.refresh(evaluation: round([evaluation("alpha", prs: [3])]))
         XCTAssertEqual(shown(context), [3], "and a round of the current activation is still accepted")
         XCTAssertEqual(context.discardedRounds, 1)
+    }
+
+    /// Codex review on PR #38: the gate drops a round that arrives late, but nothing took the round
+    /// already on screen down. So a switch showed A's rows, counts and Team Ops under B's name
+    /// until B's first round landed — and forever if B's refresh failed. The activation now clears
+    /// every profile-owned surface before it returns.
+    func testARealSwitchTakesThePreviousProfilesRoundOffEverySurface() {
+        let context = freshnessContext()
+        context.activateProfile("a", profileCount: 2, behaviors: [:])
+        let first = round([evaluation("alpha", prs: [1, 2])])
+        context.refresh(
+            evaluation: first,
+            slotReadings: ["alpha": SlotReading.total(of: first.views[0].prs)],
+            teamOps: teamOpsRound("a", asOf: Date(timeIntervalSince1970: 1_700_000_004))
+        )
+        XCTAssertEqual(shown(context), [2, 1])
+        XCTAssertNotNil(context.menuBarReading(for: "alpha"))
+        XCTAssertTrue(context.workspace.hasTeamOps)
+
+        XCTAssertTrue(context.activateProfile("b", profileCount: 2, behaviors: [:]))
+
+        XCTAssertNil(shown(context), "B must not draw A's rows while B's own round is in flight")
+        XCTAssertNil(context.coordinator.rendered(viewID: "alpha", on: .menuBar))
+        XCTAssertNil(context.menuBarReading(for: "alpha"), "the slot numbers are A's too")
+        XCTAssertFalse(context.workspace.hasTeamOps)
+        XCTAssertNil(context.statusItemBadgeCount, "and the badge does not keep counting A")
+    }
+
+    /// §2.6: the catalog is per profile, so the activation re-reads it. B's views replace A's in the
+    /// same step that clears A's answer — not one refresh later.
+    func testASwitchReadsTheNewProfilesCatalogAndDrawsNoneOfTheOldAnswer() throws {
+        let profiles = ProfileStore(directory: directory)
+        var document = ProfilesDocument(profiles: [
+            Profile(id: "profile-a", name: "A", kind: .personal),
+            Profile(id: "profile-b", name: "B", kind: .personal),
+        ])
+        document.profiles[0].views = [definition("alpha")]
+        document.profiles[1].views = [definition("beta")]
+        document.activeProfileID = "profile-a"
+        try profiles.applyProfiles(document, expectedRevision: profiles.snapshot().revision)
+
+        let controller = SavedViewUIStateController(store: SavedViewUIStateStore(directory: directory))
+        controller.load()
+        let views = ProfileViewsStore(store: profiles, profileID: { profiles.snapshot().activeProfileID })
+        let context = SavedViewsAppContext(store: views, controller: controller)
+        context.reloadViews()
+        XCTAssertEqual(context.views.map(\.id), ["alpha"])
+        context.activateProfile("profile-a", profileCount: 2, behaviors: [:])
+        context.refresh(evaluation: round([evaluation("alpha", prs: [1])]))
+        XCTAssertEqual(shown(context), [1])
+
+        // The switch is committed first — that is the pill's path, and the re-read answers from the
+        // same document — then the activation runs.
+        var switched = profiles.snapshot().document
+        switched.activeProfileID = "profile-b"
+        try profiles.applyProfiles(switched, expectedRevision: profiles.snapshot().revision)
+
+        XCTAssertTrue(context.activateProfile("profile-b", profileCount: 2, behaviors: [:]))
+
+        XCTAssertEqual(context.views.map(\.id), ["beta"], "the activation read B's catalog")
+        XCTAssertNil(context.coordinator.rendered(viewID: "alpha", on: .menuBar), "A's answer left with A's catalog")
+        XCTAssertEqual(context.coordinator.switcherItems(on: .menuBar).map(\.viewID), ["beta"])
     }
 
     func testActivatingTheProfileAlreadyActiveDoesNotInvalidateAStartedRound() {

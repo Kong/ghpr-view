@@ -91,11 +91,32 @@ final class ProfileViewsStore: ViewsCatalogStore {
             badgePolicy: profile?.badgePolicy,
             views: profile?.views ?? []
         )
-        let load = SavedViewsLoad(document: catalog, problem: nil, diagnostics: [])
+        // The document's own outcome travels with the catalog. An unreadable or newer-schema
+        // `profiles.json` must not arrive as a successful empty catalog: the caller treats a clean
+        // read as authoritative and prunes the active profile's filters, pins and scroll anchors,
+        // and restoring the file afterwards cannot restore them. The problem also carries the
+        // read-only answer for a schema this build does not understand.
+        let load = SavedViewsLoad(
+            document: catalog,
+            problem: snapshot.problem.map(Self.savedViewsProblem),
+            // Only a problem's diagnostics travel: the document either decodes whole or not at
+            // all, so a benign repair ("an over-pinned profile was trimmed") does not make the
+            // catalog any less complete. A cleanup warning must not quietly disable pruning.
+            diagnostics: snapshot.problem == nil ? [] : snapshot.diagnostics
+        )
         return (load, snapshot.revision)
     }
 
     func load() -> SavedViewsLoad { snapshot().load }
+
+    /// `ProfilesProblem` and `SavedViewsProblem` are deliberately the same two shapes, so a reader
+    /// of the views seam answers exactly what the document said.
+    private static func savedViewsProblem(_ problem: ProfilesProblem) -> SavedViewsProblem {
+        switch problem {
+        case .unreadable(let backupURL): return .unreadable(backupURL: backupURL)
+        case .unsupportedVersion(let found): return .unsupportedVersion(found: found)
+        }
+    }
 
     func applyViews(_ views: [SavedViewDefinition], expectedRevision: UInt64) throws {
         let violations = SavedViewsStore.violations(in: views)
