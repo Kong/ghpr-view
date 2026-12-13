@@ -1208,9 +1208,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     ///   so the username no longer matches;
     /// * a configuration change — the published round is cleared, so the stamp is nil again.
     ///
-    /// `isLoading` is intentionally **not** consulted: a refresh in progress leaves `prList` holding
-    /// the last complete pass (or the current pass's complete index frames), so the numbers still
-    /// describe a complete, current round and must not flicker to "unknown" for the duration.
+    /// Workspace team tables read the published list throughout an ordinary refresh.
+    /// Incremental frames update the live list while the published round remains available.
     private func teamOpsOpenSetComplete(local: LocalSnapshot) -> Bool {
         TeamOpsRoundCompleteness.isComplete(
             publishedAt: prManager?.lastPublishedOpenPRRoundAt,
