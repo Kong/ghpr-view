@@ -1514,7 +1514,14 @@ final class SettingsViewsModel: ObservableObject {
     /// Reads an evaluation for a draft definition. It is injected by the app's Settings
     /// construction point so the editor reuses the app's own read-only path instead of
     /// opening a second one. Nil means this build cannot preview, and the page says so.
-    typealias PreviewProvider = (SavedViewDefinition) -> SavedViewEvaluation?
+    ///
+    /// The second argument is the **pinned profile's** blocker defaults, supplied by this editor's
+    /// own store (`editingProfileDefaults`) rather than resolved by the provider from the active
+    /// profile: the editor pins the profile it was opened for, and the person can switch the active
+    /// profile while the draft is open. A provider that resolved the active profile itself would
+    /// preview a draft under one profile's rules while Save writes another's. `nil` only for a
+    /// store that knows no profiles; the provider keeps its own fallback for that case.
+    typealias PreviewProvider = (SavedViewDefinition, BlockerRules?) -> SavedViewEvaluation?
 
     private let previewProvider: PreviewProvider?
 
@@ -1538,7 +1545,7 @@ final class SettingsViewsModel: ObservableObject {
     private static func fixturePreviewProvider() -> PreviewProvider? {
         #if DEBUG
         if let mode = ProcessInfo.processInfo.environment["GHPR_VIEWS_PREVIEW_FIXTURE"], !mode.isEmpty {
-            return { definition in SettingsPreviewFixture.preview(mode: mode, for: definition) }
+            return { definition, _ in SettingsPreviewFixture.preview(mode: mode, for: definition) }
         }
         #endif
         return nil
@@ -1723,7 +1730,7 @@ final class SettingsViewsModel: ObservableObject {
             previewUnavailable = false
             return
         }
-        guard let previewProvider, let evaluation = previewProvider(definition) else {
+        guard let previewProvider, let evaluation = previewProvider(definition, store.editingProfileDefaults) else {
             preview = nil
             previewUnavailable = true
             return

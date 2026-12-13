@@ -837,7 +837,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 navigation: settingsNavigation,
                 presentationCoordinator: presentationCoordinator,
                 onSavedViewsChanged: { [weak self] in self?.pushSavedViewsRound() },
-                savedViewsPreview: { [weak self] definition in
+                savedViewsPreview: { [weak self] definition, pinnedDefaults in
                     guard let self else { return nil }
                     // Reuse the same runtime the panel uses: a preview reads, it never fetches.
                     // One read, used twice: two reads could disagree and the preview must not.
@@ -849,7 +849,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                         views: [definition],
                         snapshot: local,
                         viewer: local.auth.username.map { ViewerContext(login: $0) },
-                        profileRules: self.activeProfileDefaults(),
+                        // The editor's own pinned profile, handed in by the editor, not the profile
+                        // that happens to be active now: a draft opened under A keeps writing to A
+                        // after a switch to B, so it must also be *judged* by A's defaults or the
+                        // preview would promise verdicts the saved view will not have. Nil only for
+                        // a store that knows no profiles (the legacy single file), which is the one
+                        // case where the active profile is the only thing a Save can reach.
+                        profileRules: pinnedDefaults ?? self.activeProfileDefaults(),
                         openSetComplete: self.hasCompleteSavedViewsOpenSet(snapshot: local),
                         lastCollectionAt: self.prManager?.lastPublishedOpenPRRoundAt
                     )

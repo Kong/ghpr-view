@@ -29,11 +29,27 @@ protocol ViewsCatalogStore {
     /// Answered by the store itself, from the same document its writes go to, so the label and the
     /// write target cannot come from two different reads.
     var editingProfileName: String? { get }
+
+    /// The blocker defaults of the profile this store writes to, for evaluating a draft **before**
+    /// it is saved.
+    ///
+    /// Same reason as `editingProfileName`: the editor is pinned to the profile it was opened for,
+    /// while the active profile can switch underneath it. A preview resolved from "the active
+    /// profile" therefore describes a different profile than the Save will reach as soon as the
+    /// person switches — with different defaults and a draft that leaves the overrides unset, the
+    /// preview shows membership and verdicts the saved view will not have. Answered from the same
+    /// document, and by the same profile resolution, as the write path.
+    ///
+    /// `nil` when the store knows no profiles (the legacy single-file store); the caller then falls
+    /// back to the active profile, which is the only thing that store's Save can reach either.
+    var editingProfileDefaults: BlockerRules? { get }
 }
 
 extension ViewsCatalogStore {
     /// Default: this store does not edit a named profile.
     var editingProfileName: String? { nil }
+    /// Default: this store has no profile defaults to offer.
+    var editingProfileDefaults: BlockerRules? { nil }
 }
 
 /// The legacy `views.json` store already has exactly these three operations, so it satisfies the
@@ -69,6 +85,21 @@ final class ProfileViewsStore: ViewsCatalogStore {
         let document = store.snapshot().document
         guard let profile = document.profile(id: id) else { return "\(id) (missing)" }
         return profile.name
+    }
+
+    /// The pinned profile's blocker defaults.
+    ///
+    /// Resolved here rather than by the caller so the *pin* and the resolution are one thing: the
+    /// named case answers exactly (a profile since deleted yields `nil` — its Save is refused, so
+    /// there is no outcome to describe), and the unnamed case falls back exactly as the write path
+    /// does. `nil` reaches the preview provider, which keeps its own fallback for a build with no
+    /// profiles at all.
+    var editingProfileDefaults: BlockerRules? {
+        let document = store.snapshot().document
+        if let namedID = profileID() {
+            return document.profile(id: namedID)?.defaultBlockerRules
+        }
+        return resolvedProfile(in: document)?.defaultBlockerRules
     }
 
     /// The profile this store currently points at, or the active one, or the first one — a build

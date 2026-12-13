@@ -288,6 +288,102 @@ final class ProfileViewsStoreTests: XCTestCase {
         XCTAssertEqual(pinnedA.editingProfileTitle, "profile-a (missing)")
     }
 
+    // MARK: - (c) the preview is judged by the profile the editor writes to
+
+    /// Codex review on PR #38: the editor pins the profile it was opened for, but the preview used
+    /// to resolve the *active* profile's blocker rules. With different defaults and a draft that
+    /// leaves them unset, a draft opened under A then judged under B previews membership and
+    /// verdicts the Save (which still reaches A) will not produce.
+    func testEditingProfileDefaultsFollowThePinnedProfileNotTheActiveOne() throws {
+        try seedTwoProfiles()
+        let store = profileStore()
+        var document = store.snapshot().document
+        document.profiles[0].defaultBlockerRules.staleHours = 71
+        document.profiles[1].defaultBlockerRules.staleHours = 12
+        document.activeProfileID = "profile-b"
+        _ = try store.applyProfiles(document, expectedRevision: store.snapshot().revision)
+
+        let pinnedA = ProfileViewsStore(store: store, profileID: { "profile-a" })
+        XCTAssertEqual(
+            pinnedA.editingProfileDefaults?.staleHours,
+            71,
+            "the pinned profile's rules, not the active one's"
+        )
+        let pinnedB = ProfileViewsStore(store: store, profileID: { "profile-b" })
+        XCTAssertEqual(pinnedB.editingProfileDefaults?.staleHours, 12)
+        // A store that knows no profiles offers none, so the caller keeps its own fallback.
+        XCTAssertNil(SavedViewsStore(directory: directory).editingProfileDefaults)
+    }
+
+    /// A profile deleted under an open editor must not lend the active profile's rules to the
+    /// preview: the Save is refused at that point, so there is no outcome to describe.
+    func testEditingProfileDefaultsOfADeletedProfileAreNotBorrowedFromTheActiveOne() throws {
+        try seedTwoProfiles()
+        let store = profileStore()
+        var document = store.snapshot().document
+        document.profiles[0].defaultBlockerRules.staleHours = 71
+        document.profiles[1].defaultBlockerRules.staleHours = 12
+        document.profiles.removeAll { $0.id == "profile-a" }
+        document.activeProfileID = "profile-b"
+        _ = try store.applyProfiles(document, expectedRevision: store.snapshot().revision)
+
+        let pinnedA = ProfileViewsStore(store: store, profileID: { "profile-a" })
+        XCTAssertNil(pinnedA.editingProfileDefaults, "a missing target has no rules to preview with")
+    }
+
+    /// The wiring itself: the editor hands its store's pinned defaults to the provider, so a
+    /// preview taken after the active profile switched is still judged by the profile a Save
+    /// reaches. The completeness gate is the provider's business and is not touched here.
+    @MainActor
+    func testPreviewIsJudgedByThePinnedProfilesDefaultsAfterASwitch() throws {
+        try seedTwoProfiles()
+        let store = profileStore()
+        var document = store.snapshot().document
+        document.profiles[0].defaultBlockerRules.staleHours = 71
+        document.profiles[1].defaultBlockerRules.staleHours = 12
+        document.activeProfileID = "profile-b"
+        _ = try store.applyProfiles(document, expectedRevision: store.snapshot().revision)
+
+        var seen: BlockerRules?
+        let model = SettingsViewsModel(
+            store: ProfileViewsStore(store: store, profileID: { "profile-a" }),
+            previewProvider: { _, rules in
+                seen = rules
+                return nil
+            }
+        )
+        XCTAssertEqual(model.editingProfileTitle, "A", "the editor is still pinned to A")
+
+        model.beginEdit("view-a")
+        model.requestPreview()
+
+        XCTAssertEqual(
+            seen?.staleHours,
+            71,
+            "the provider must receive A's defaults, not the now-active B's"
+        )
+
+        // The other half of the contract: a store with no profile to pin passes `nil`, and the
+        // provider is then the one that falls back to the active profile — the only profile such a
+        // store's Save could reach.
+        var legacySeen: BlockerRules?
+        var sawLegacyProvider = false
+        let legacy = SettingsViewsModel(
+            store: SavedViewsStore(directory: directory),
+            previewProvider: { _, rules in
+                sawLegacyProvider = true
+                legacySeen = rules
+                return nil
+            }
+        )
+        legacy.beginNewView(kind: .search)
+        legacy.editor?.name = "Legacy"
+        legacy.editor?.query = "is:pr"
+        legacy.requestPreview()
+        XCTAssertTrue(sawLegacyProvider, "the legacy editor still previews")
+        XCTAssertNil(legacySeen, "no pin means no pinned rules; the provider supplies the fallback")
+    }
+
     // MARK: - The switch action (ProfileSwitch)
 
     func testSwitchCommitsTheChoiceAndActivates() throws {

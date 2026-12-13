@@ -628,7 +628,7 @@ final class SavedViewsTests: XCTestCase {
         let file = directory.appendingPathComponent(SavedViewsStore.fileName)
         let before = try Data(contentsOf: file)
 
-        let model = SettingsViewsModel(store: store) { definition in
+        let model = SettingsViewsModel(store: store) { definition, _ in
             SavedViewEvaluation(
                 id: definition.id,
                 name: definition.name,
