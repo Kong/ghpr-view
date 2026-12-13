@@ -158,6 +158,12 @@ enum TeamOpsAggregator {
             if openIncomplete {
                 return MemberLoad(login: member.login, displayName: member.displayName, isUnknown: true)
             }
+            // A member's own SLA wins over the team threshold; the team default is the fallback.
+            // The override is the number Settings shows for this person, so counting overdue against
+            // a different number here would report "no overdue reviews" for a request the person is
+            // already past their own deadline on.
+            let overdueThresholdHours = member.slaHours ?? input.teamContext.loadThresholds.overdueReviewHours
+            let overdueThreshold = TimeInterval(overdueThresholdHours * 3600)
             var open = 0
             var overdue = 0
             var overdueUnknown = false
@@ -178,7 +184,7 @@ enum TeamOpsAggregator {
                 open += 1
                 if let start = pr.reviewStartAt {
                     let waited = assessed.now.timeIntervalSince(start)
-                    if waited > TimeInterval(input.teamContext.loadThresholds.overdueReviewHours * 3600) {
+                    if waited > overdueThreshold {
                         overdue += 1
                     }
                 } else {

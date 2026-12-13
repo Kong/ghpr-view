@@ -13,6 +13,7 @@ final class TeamOpsAggregatorTests: XCTestCase {
         visible: Set<PRKey>? = nil,
         membershipKnown: Bool = true,
         members: [String] = ["alice", "bob", "carol"],
+        memberOverrides: [String: MemberOverride] = [:],
         ciThreshold: Int = 3,
         rules: BlockerRules = BlockerRules()
     ) -> TeamOpsInput {
@@ -21,6 +22,7 @@ final class TeamOpsAggregatorTests: XCTestCase {
             teamContext: TeamContext(
                 memberSource: .manual,
                 members: members.map(TeamMemberEntry.init(login:)),
+                memberOverrides: memberOverrides,
                 ciCommonCauseThreshold: ciThreshold
             ),
             allPRs: prs,
@@ -303,6 +305,60 @@ final class TeamOpsAggregatorTests: XCTestCase {
         XCTAssertEqual(alice?.overdueReviews, 1)
         XCTAssertEqual(alice?.isOverdueUnknown, false)
         XCTAssertEqual(alice?.isUnknown, false)
+    }
+
+    // MARK: - A member's own SLA wins over the team threshold
+
+    func testAMembersOwnSLACountsARequestTheTeamThresholdWouldCallOnTime() {
+        // The exact case in the report: alice's SLA is 8h, the team threshold is 24h, and her request
+        // is 12h old. Under the team threshold it is "not overdue", but it is past *her* SLA — which
+        // is the number Settings shows next to her — so it must count for her.
+        let fixture = [pr(1, reviewers: ["alice"], reviewStartedHoursAgo: 12)]
+
+        let summary = TeamOpsAggregator.summary(input(
+            fixture, members: ["alice"], memberOverrides: ["alice": MemberOverride(slaHours: 8)]
+        ))
+
+        let alice = summary.reviewLoad.first { $0.login == "alice" }
+        XCTAssertEqual(alice?.overdueReviews, 1, "12h is past her 8h SLA")
+        XCTAssertEqual(alice?.isOverdueUnknown, false)
+    }
+
+    func testWithoutAnOverrideTheTeamThresholdStillDecides() {
+        // The fallback: same 12h request, but no per-member SLA, so the team's 24h threshold applies
+        // and the request is not overdue. A fix that ignored the absence of an override would break
+        // this.
+        let fixture = [pr(1, reviewers: ["alice"], reviewStartedHoursAgo: 12)]
+
+        let summary = TeamOpsAggregator.summary(input(fixture, members: ["alice"]))
+
+        let alice = summary.reviewLoad.first { $0.login == "alice" }
+        XCTAssertEqual(alice?.overdueReviews, 0, "12h is within the team's 24h threshold")
+    }
+
+    func testALenientPersonalSLAExemptsARequestTheTeamThresholdWouldFlag() {
+        // The override cuts both ways: bob's SLA is 72h, the team threshold is 24h, and his request is
+        // 30h old. Past the team threshold, still within his own — so it is not overdue for him.
+        let fixture = [pr(1, reviewers: ["bob"], reviewStartedHoursAgo: 30)]
+
+        let summary = TeamOpsAggregator.summary(input(
+            fixture, members: ["bob"], memberOverrides: ["bob": MemberOverride(slaHours: 72)]
+        ))
+
+        let bob = summary.reviewLoad.first { $0.login == "bob" }
+        XCTAssertEqual(bob?.overdueReviews, 0, "30h is within his 72h SLA")
+    }
+
+    func testTheRenderedReportUsesTheMembersOwnSLA() {
+        // The overdue number travels into the rendered report unchanged; the same 12h/8h case must
+        // print `1 overdue`, not `0 overdue`, or the tables would disagree with Settings.
+        let fixture = [pr(1, reviewers: ["alice"], reviewStartedHoursAgo: 12)]
+        let summary = TeamOpsAggregator.summary(input(
+            fixture, members: ["alice"], memberOverrides: ["alice": MemberOverride(slaHours: 8)]
+        ))
+
+        let markdown = TeamOpsRenderer.markdown(summary)
+        XCTAssertTrue(markdown.contains("@alice: 1 open, 1 overdue"), markdown)
     }
 
     func testBusyAndRecommendationDoNotRestOnUnknownOverdue() {
