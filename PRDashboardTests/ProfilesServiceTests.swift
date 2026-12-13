@@ -278,7 +278,7 @@ final class ProfilesServiceTests: XCTestCase {
         _ = try seed(document, store: store)
 
         // No profile named: the active one answers.
-        guard case .views(let active) = ProfilesService.scopedViews(
+        guard case .views(let active, _) = ProfilesService.scopedViews(
             LocalAPIRequest(command: .viewsList), store: store
         ) else {
             return XCTFail("the active profile should answer an unnamed read")
@@ -286,7 +286,7 @@ final class ProfilesServiceTests: XCTestCase {
         XCTAssertEqual(active.map(\.id), ["personal-view"])
 
         // Named: that profile answers, and the active profile does not move.
-        guard case .views(let named) = ProfilesService.scopedViews(
+        guard case .views(let named, _) = ProfilesService.scopedViews(
             LocalAPIRequest(command: .viewsList, profileID: "team-kong"), store: store
         ) else {
             return XCTFail("a named profile should answer")
@@ -302,6 +302,44 @@ final class ProfilesServiceTests: XCTestCase {
             return XCTFail("a missing profile must not borrow the active one's views")
         }
         XCTAssertEqual(refusal.error?.code, LocalAPIErrorCode.profileNotFound.rawValue)
+    }
+
+    /// The rules travel with the views they belong to. Active=A, a request names B with opposite
+    /// rules: B's views must be judged by B's `defaultBlockerRules`, not the active profile's — the
+    /// socket is where "A active, request B" can actually be expressed, and answering with A's rules
+    /// would give B the wrong verdict on the same PR.
+    func testANamedReadCarriesThatProfilesDefaultsNotTheActiveOnes() throws {
+        let store = store()
+        var document = document(active: "personal-default")
+        document.profiles[0].defaultBlockerRules = BlockerRules(allowReadyWithoutReview: false)
+        document.profiles[1].defaultBlockerRules = BlockerRules(allowReadyWithoutReview: true)
+        _ = try seed(document, store: store)
+
+        // Unnamed: the active profile's rules.
+        guard case .views(_, let activeRules) = ProfilesService.scopedViews(
+            LocalAPIRequest(command: .viewsList), store: store
+        ) else {
+            return XCTFail("the active profile should answer an unnamed read")
+        }
+        XCTAssertFalse(activeRules.allowReadyWithoutReview, "the active profile is the strict one")
+
+        // Named B: B's rules, even though A is active and the two disagree.
+        guard case .views(_, let namedRules) = ProfilesService.scopedViews(
+            LocalAPIRequest(command: .viewsList, profileID: "team-kong"), store: store
+        ) else {
+            return XCTFail("a named profile should answer")
+        }
+        XCTAssertTrue(namedRules.allowReadyWithoutReview,
+                      "a named read must use the named profile's defaults, not the active profile's")
+
+        // Naming B is a read: the active profile's rules have not moved.
+        guard case .views(_, let stillActiveRules) = ProfilesService.scopedViews(
+            LocalAPIRequest(command: .viewsList), store: store
+        ) else {
+            return XCTFail("the active profile should still answer an unnamed read")
+        }
+        XCTAssertFalse(stillActiveRules.allowReadyWithoutReview, "a read must not switch profiles")
+        XCTAssertEqual(store.snapshot().document.activeProfileID, "personal-default")
     }
 
     // MARK: - Team Ops payload

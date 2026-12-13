@@ -144,6 +144,9 @@ final class SavedViewsRuntime {
         views: [SavedViewDefinition],
         snapshot: LocalSnapshot?,
         viewer: ViewerContext?,
+        // The profile's own defaults, so a view that leaves a field unset resolves to the profile's
+        // rule rather than the product's — the same rules Team Ops evaluates the same PR under.
+        profileRules: BlockerRules = BlockerRules(),
         now: Date = Date(),
         calendar: Calendar = .current,
         // Whether this round actually read the whole open set. Defaults to false so a caller that has not
@@ -170,7 +173,7 @@ final class SavedViewsRuntime {
                 poolIdentifiers = poolIDs
                 poolEvaluations = perViewEvaluations(
                     for: poolIDs, mapping: mapping,
-                    rules: definition.blockerRules.resolved(), viewer: viewer,
+                    rules: definition.blockerRules.resolved(defaults: profileRules), viewer: viewer,
                     now: now, calendar: calendar, includeDraftStaleness: definition.id == BuiltinViews.draftsID
                 )
                 // A complete list is not a complete judgement if any candidate could not be mapped.
@@ -195,7 +198,7 @@ final class SavedViewsRuntime {
             if let viewer, rows != nil {
                 evaluations = perViewEvaluations(
                     for: identifiers, mapping: mapping,
-                    rules: definition.blockerRules.resolved(), viewer: viewer,
+                    rules: definition.blockerRules.resolved(defaults: profileRules), viewer: viewer,
                     now: now, calendar: calendar
                 )
                 gaps = identifiers.reduce(into: Set<SourceKind>()) { partial, identifier in

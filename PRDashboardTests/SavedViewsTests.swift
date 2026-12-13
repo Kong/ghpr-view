@@ -94,7 +94,7 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertEqual(view.notifications.mode, .off)
         XCTAssertEqual(view.scope, .personal)
         XCTAssertTrue(view.blockerRules.isEmpty)
-        XCTAssertEqual(view.resolvedRules, BlockerRules())
+        XCTAssertEqual(view.resolvedRules(), BlockerRules())
 
         let milestone = try XCTUnwrap(load.document.view(id: "ms")?.source.milestone)
         XCTAssertTrue(milestone.includeMerged)
@@ -122,8 +122,8 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertEqual(restored, view)
         XCTAssertEqual(restored.blockerRules.staleHours, 48)
         XCTAssertEqual(restored.blockerRules.excludeWeekendsForStaleness, false)
-        XCTAssertEqual(restored.resolvedRules.staleHours, 48)
-        XCTAssertFalse(restored.resolvedRules.excludeWeekendsForStaleness)
+        XCTAssertEqual(restored.resolvedRules().staleHours, 48)
+        XCTAssertFalse(restored.resolvedRules().excludeWeekendsForStaleness)
     }
 
     // MARK: - Malformed and future files

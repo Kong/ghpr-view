@@ -182,7 +182,10 @@ enum ProfilesService {
     /// A refusal travels as a value, not an `Error`: `LocalAPIResponse` is already the answer a
     /// caller has to render, and wrapping it in an error type would add a conversion nobody needs.
     enum ScopedViews {
-        case views([SavedViewDefinition])
+        /// The catalog **and** the defaults it must be evaluated under. Both come from the one
+        /// profile this read is about — the named one, else the active one — so a request that
+        /// names a profile cannot be judged by the active profile's rules.
+        case views([SavedViewDefinition], rules: BlockerRules)
         case refused(LocalAPIResponse)
     }
 
@@ -196,7 +199,7 @@ enum ProfilesService {
                 )
             )
         }
-        return .views(profile.views)
+        return .views(profile.views, rules: profile.defaultBlockerRules)
     }
 
     private static func resolveProfile(

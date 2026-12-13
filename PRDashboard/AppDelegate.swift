@@ -375,8 +375,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     .failure(code: .dataUnavailable, message: "No app to read profiles from.")
                 )
                 let views: [SavedViewDefinition]
+                let readRules: BlockerRules
                 switch scoped {
-                case .views(let value): views = value
+                case .views(let value, let rules):
+                    views = value
+                    // The named profile's rules, not the active one's: a request may read a profile
+                    // that is not active, and judging it by the active profile's defaults would
+                    // report a different person's verdict.
+                    readRules = rules
                 case .refused(let refusal): return refusal
                 }
                 // One evaluation per request: the list and its digest must describe the same
@@ -405,6 +411,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                             views: views,
                             snapshot: local,
                             viewer: local.auth.username.map { ViewerContext(login: $0) },
+                            profileRules: readRules,
                             openSetComplete: self.hasCompleteSavedViewsOpenSet(snapshot: local),
                             lastCollectionAt: self.prManager?.lastPublishedOpenPRRoundAt
                         )
@@ -829,6 +836,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                         views: [definition],
                         snapshot: local,
                         viewer: local.auth.username.map { ViewerContext(login: $0) },
+                        profileRules: self.activeProfileDefaults(),
                         openSetComplete: self.hasCompleteSavedViewsOpenSet(snapshot: local),
                         lastCollectionAt: self.prManager?.lastPublishedOpenPRRoundAt
                     )
@@ -1007,10 +1015,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let local = AppDelegate.makeLocalSnapshot(oauthManager: oauthManager, prManager: prManager)
         let prList = prManager?.prList ?? .empty
         let openSetComplete = hasCompleteSavedViewsOpenSet(snapshot: local)
+        // One read of the document for the whole round: the Views evaluation and Team Ops must be
+        // judged by the same active profile's defaults, not by two reads that could straddle a
+        // switch and describe two different profiles.
+        let document = profileStore.snapshot().document
         let evaluation = savedViewsRuntime.evaluation(
             views: context.views,
             snapshot: local,
             viewer: local.auth.username.map { ViewerContext(login: $0) },
+            profileRules: activeProfileDefaults(in: document),
             openSetComplete: openSetComplete,
             lastCollectionAt: prManager?.lastPublishedOpenPRRoundAt
         )
@@ -1020,7 +1033,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             : .failed(context.lastLoad?.problem.map(String.init(describing:)) ?? "views.json could not be read")
         // Team Ops travels with the round: `refresh` publishes it only if this round is presented,
         // so a discarded round cannot replace the window's numbers after the fact.
-        let teamOps = teamOpsRound(local: local)
+        let teamOps = teamOpsRound(local: local, document: document)
         // One index for the round: both surfaces query the same table.
         context.refresh(
             evaluation: evaluation,
@@ -1042,11 +1055,28 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         syncTeamRoster()
     }
 
+    /// The rules the named profile evaluates under.
+    ///
+    /// Resolves the profile exactly as `teamOpsRound` does — by `activeProfileID`, not the
+    /// resolved-active fallback — so a caller that shares one `document` gets one profile's rules
+    /// on both surfaces. A profile that cannot be found yields the product defaults, which is what
+    /// a fresh or single-profile install behaves like.
+    private func activeProfileDefaults(in document: ProfilesDocument) -> BlockerRules {
+        document.profile(id: document.activeProfileID)?.defaultBlockerRules ?? BlockerRules()
+    }
+
+    /// Convenience for callers that hold no document yet (the Settings preview).
+    private func activeProfileDefaults() -> BlockerRules {
+        activeProfileDefaults(in: profileStore.snapshot().document)
+    }
+
     /// Team Ops for this round: the snapshots come from the pass the evaluation already described
     /// (one read, one set of facts), and the workspace applies each view's own filter hit set when
     /// it builds a summary. Nil for a personal profile, which has no roster to report on.
-    private func teamOpsRound(local: LocalSnapshot) -> SavedViewWorkspaceModel.TeamOpsRound? {
-        let document = profileStore.snapshot().document
+    private func teamOpsRound(
+        local: LocalSnapshot,
+        document: ProfilesDocument
+    ) -> SavedViewWorkspaceModel.TeamOpsRound? {
         guard let active = document.profile(id: document.activeProfileID),
               let teamContext = active.teamContext else {
             return nil

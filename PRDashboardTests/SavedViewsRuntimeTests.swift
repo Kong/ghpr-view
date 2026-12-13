@@ -76,6 +76,52 @@ final class SavedViewsRuntimeTests: XCTestCase {
         )
     }
 
+    /// A complete pass over a PR GitHub neither approved nor asked a review for, and nobody reviewed:
+    /// the one shape where `allowReadyWithoutReview` is the only thing standing between the PR and
+    /// `.ready`. Every other fixture is approved, which makes the rule invisible.
+    private func unreviewedOutcome(number: Int = 42) -> MonitorSnapshotOutcome {
+        let header = MonitorHeaderSnapshot(
+            state: .open, isDraft: false, title: "A PR",
+            url: URL(string: "https://github.com/Kong/kong/pull/\(number)"),
+            headOID: "sha1", baseRefName: "main", headRefName: "feature",
+            updatedAt: now, isArchived: false, mergeable: "MERGEABLE",
+            mergeStateStatus: "CLEAN", reviewDecision: nil, headRefOID: "sha1"
+        )
+        let observation = MonitorPRObservation(
+            prNodeID: "PR_\(number)",
+            reference: PullRequestReference(owner: "Kong", repo: "kong", number: number),
+            observations: MonitorSourceKind.allCases.map { source -> MonitorSourceObservation in
+                var payload = MonitorSourcePayload()
+                switch source {
+                case .header:
+                    payload.header = header
+                case .reviews:
+                    payload.reviews = []
+                    payload.latestOpinionatedReviews = []
+                case .reviewThreads:
+                    payload.reviewThreads = []
+                case .reviewRequests:
+                    payload.reviewRequests = MonitorReviewRequestSnapshot(requests: [], events: [])
+                case .conversationComments:
+                    payload.conversationComments = []
+                default:
+                    break
+                }
+                return MonitorSourceObservation(
+                    source: source, isComplete: true, incompleteReason: nil,
+                    payload: payload, observedAt: now
+                )
+            },
+            capturedHeadOID: "sha1",
+            capturedAt: now
+        )
+        return MonitorSnapshotOutcome(
+            observations: [observation],
+            captures: [capture(checks: [check("unit", conclusion: "SUCCESS")])],
+            deferralReason: nil
+        )
+    }
+
     private func pr(number: Int = 42, headOID: String? = "sha1", isDraft: Bool = false) -> MonitoredPR {
         MonitoredPR(
             prNodeID: "PR_\(number)",
@@ -591,5 +637,70 @@ final class SavedViewsRuntimeTests: XCTestCase {
 
         XCTAssertEqual(evaluation.generatedAt, now)
         XCTAssertNil(evaluation.views.first?.lastSyncedAt, "nothing was synced, and the field says so")
+    }
+
+    // MARK: - Views use the profile's defaults (Codex #38: Views vs Team Ops disagreed)
+
+    /// The production disagreement this closes: the same PR, evaluated by Team Ops under the
+    /// profile's `allowReadyWithoutReview`, and by a view that set nothing. The view must inherit the
+    /// profile's rule — an unreviewed PR is `.ready` here exactly as Team Ops calls it — or the app
+    /// shows one verdict in the panel and another in the Team Ops panel for the same pull request.
+    func testAViewFallBackToProfileDefaultsAgreesWithTeamOpsOnTheSamePR() async throws {
+        let subject = SavedViewsRuntime()
+        await subject.record(outcome: unreviewedOutcome(), prs: [pr()], at: now)
+        let profile = Profile(
+            id: "team-kong", name: "Kong", kind: .team,
+            views: [view(id: BuiltinViews.authoredID, rules: ViewBlockerRules())],
+            defaultBlockerRules: BlockerRules(allowReadyWithoutReview: true)
+        )
+
+        let evaluation = subject.evaluation(
+            views: profile.views, snapshot: localSnapshot(authored: [row()]),
+            viewer: ViewerContext(login: "viewer"),
+            profileRules: profile.defaultBlockerRules,
+            now: now, calendar: Calendar(identifier: .gregorian)
+        )
+        let stage = evaluation.views.first?.prs.first?.stageRaw
+        XCTAssertEqual(stage, PRStage.ready.rawValue,
+                       "the view left the rule unset, so the profile's `allowReadyWithoutReview` applies")
+
+        // Team Ops evaluates the same PR through the same rules; the two surfaces must agree: it is
+        // ready, not blocked.
+        let mapped = try XCTUnwrap(subject.snapshots(headers: [row()]).snapshots[identifier])
+        let teamOps = TeamOpsAggregator.summary(TeamOpsInput(
+            profileID: profile.id,
+            teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")]),
+            allPRs: [mapped],
+            visiblePRIDs: [PRKey(mapped)],
+            visibleMembershipKnown: true,
+            rules: profile.defaultBlockerRules,
+            syncOutcome: .notAttempted,
+            now: now,
+            calendar: Calendar(identifier: .gregorian)
+        ))
+        XCTAssertEqual(teamOps.cards.blocked.number, 0, "Team Ops does not consider it blocked either")
+        XCTAssertEqual(teamOps.cards.readyToMerge.number, 1, "and it counts it as ready")
+    }
+
+    /// The complement: an explicit view override still wins over the profile. A view that says
+    /// "require a review even if the profile does not" must stay `.inReview`, proving the fallback
+    /// is a fallback and not a substitution.
+    func testAnExplicitViewOverrideBeatsTheStricterProfileDefault() async {
+        let subject = SavedViewsRuntime()
+        await subject.record(outcome: unreviewedOutcome(), prs: [pr()], at: now)
+        let profileRules = BlockerRules(allowReadyWithoutReview: true)
+        let strict = view(id: BuiltinViews.authoredID,
+                          rules: ViewBlockerRules(allowReadyWithoutReview: false))
+
+        let evaluation = subject.evaluation(
+            views: [strict], snapshot: localSnapshot(authored: [row()]),
+            viewer: ViewerContext(login: "viewer"),
+            profileRules: profileRules,
+            now: now, calendar: Calendar(identifier: .gregorian)
+        )
+        let stage = evaluation.views.first?.prs.first?.stageRaw
+        XCTAssertNotEqual(stage, PRStage.ready.rawValue,
+                          "the view set `allowReadyWithoutReview: false`, which overrides the profile")
+        XCTAssertEqual(stage, PRStage.inReview.rawValue)
     }
 }

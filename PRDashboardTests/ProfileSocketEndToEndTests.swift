@@ -85,7 +85,7 @@ final class ProfileSocketEndToEndTests: XCTestCase {
                 switch ProfilesService.scopedViews(request, store: store) {
                 case .refused(let refusal):
                     return refusal
-                case .views(let views):
+                case .views(let views, _):
                     let service = SavedViewsService(
                         evaluate: {
                             SavedViewsBridge.evaluation(
