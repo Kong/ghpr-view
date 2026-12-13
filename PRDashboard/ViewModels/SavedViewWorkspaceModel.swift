@@ -104,6 +104,15 @@ final class SavedViewWorkspaceModel: ObservableObject {
     /// Select a view for the workspace in the active profile.
     func selectWorkspace(_ viewID: String?) { coordinator.selectWorkspace(viewID) }
 
+    /// The view a *plain* open — menubar "Activity", the digest — should land on, without writing a
+    /// selection: the view the active profile was already showing, resolved against this catalog,
+    /// else the first offered one. Reuses `workspaceSelection`'s resolution (pinned-first, fallback
+    /// for a missing id) so a plain open and the panel agree, and so it never overwrites what a
+    /// profile remembered.
+    func activitySelectionTarget() -> String? {
+        workspaceSelection.viewID ?? switcherItems().first?.viewID
+    }
+
     /// Open a row in the third column.
     func open(_ ref: SavedViewRowRef, in viewID: String) {
         openRow[viewID] = ref

@@ -212,6 +212,44 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
         XCTAssertEqual(model.workspaceSelection.fallback, .selectedViewMissing("beta"))
     }
 
+    /// A *plain* open (menubar "Activity", the digest) lands on the view the profile was already on
+    /// and must leave the stored choice alone; only a *named* request persists. This pins the
+    /// regression where opening Activity with "the first offered view" wrote over every profile's
+    /// remembered workspace selection.
+    func testAPlainOpenFollowsTheRememberedSelectionWhileANamedRequestPersists() {
+        let controller = SavedViewUIStateController(
+            store: SavedViewUIStateStore(directory: directory),
+            profileID: "profile-a"
+        )
+        controller.load()
+        let coordinator = SavedViewsUICoordinator(controller: controller)
+        let model = SavedViewWorkspaceModel(coordinator: coordinator)
+
+        coordinator.update(
+            views: [definition("alpha"), definition("beta")],
+            evaluation: round([evaluation("alpha", prs: []), evaluation("beta", prs: [])]),
+            load: .received
+        )
+        // A named request (the socket's `.workspace(viewID)`, a menu item) persists.
+        model.selectWorkspace("beta")
+        XCTAssertEqual(model.workspaceSelection.storedViewID, "beta")
+
+        // A plain open targets the remembered view — not the first offered one ("alpha") — and,
+        // because it does not call `selectWorkspace`, it leaves the stored choice untouched.
+        XCTAssertEqual(model.activitySelectionTarget(), "beta", "plain open shows the view the profile was on")
+        XCTAssertEqual(model.workspaceSelection.storedViewID, "beta", "plain open does not rewrite the choice")
+
+        // When the remembered view is gone, a plain open still lands on a view it can draw, but the
+        // stored id stays so the choice comes back with the catalog.
+        coordinator.update(
+            views: [definition("alpha")],
+            evaluation: round([evaluation("alpha", prs: [])]),
+            load: .received
+        )
+        XCTAssertEqual(model.activitySelectionTarget(), "alpha", "plain open falls back to a visible view")
+        XCTAssertEqual(model.workspaceSelection.storedViewID, "beta", "the fallback is not written over the choice")
+    }
+
     private func evaluation(_ id: String, prs: [Int], blockersAt: Set<Int> = [],
                             membershipKnown: Bool = true, incompleteSources: [String] = []) -> SavedViewEvaluation {
         SavedViewEvaluation(

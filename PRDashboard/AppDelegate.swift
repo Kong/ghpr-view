@@ -693,22 +693,24 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The workspace window: three columns over one round of evaluation, retargeted rather than
     /// stacked when another view is asked for.
-    private func openSavedViewsWorkspace(viewID: String) {
+    private func openSavedViewsWorkspace(viewID: String, persist: Bool = true) {
         promoteDockIcon()
         SavedViewsWorkspaceWindow.show(
             viewID: viewID,
             model: savedViewsContext.workspace,
             reusing: &savedViewsWorkspaceWindow,
-            delegate: self
+            delegate: self,
+            persist: persist
         )
     }
 
     private func openWorkspaceForActivity() {
         // Menubar "Activity" and the digest notification now open the Workspace instead of a
-        // standalone activity timeline window. Picks the first offered view; the exact
-        // last-selected / profile `All` resolution lands with the Profile types (#45).
-        guard let viewID = savedViewsContext.workspace.switcherItems().first?.viewID else { return }
-        openSavedViewsWorkspace(viewID: viewID)
+        // standalone activity timeline window. A plain open lands on the view the active profile was
+        // already on (resolved, else the first offered one) and does not record a selection, so it
+        // never overwrites what a profile remembered — only a named request persists.
+        guard let viewID = savedViewsContext.workspace.activitySelectionTarget() else { return }
+        openSavedViewsWorkspace(viewID: viewID, persist: false)
     }
 
     private func openActivityWindow(digestBatchID: String? = nil) {
