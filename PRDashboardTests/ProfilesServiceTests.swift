@@ -27,12 +27,24 @@ final class ProfilesServiceTests: XCTestCase {
         ProfileStore(directory: directory, clock: { self.now })
     }
 
+    /// The socket's team facts with an explicit completeness answer. Tests name it instead of
+    /// relying on a default: "empty" and "not collected" are the two states this fix separates.
+    private func collection(
+        _ pullRequests: [PRSnapshot] = [],
+        openSetComplete: Bool
+    ) -> ProfilesService.TeamOpsCollection {
+        ProfilesService.TeamOpsCollection(
+            pullRequests: pullRequests,
+            openSetComplete: openSetComplete
+        )
+    }
+
     private func respond(_ request: LocalAPIRequest, store: ProfileStore) -> LocalAPIResponse {
         ProfilesService.respond(
             to: request,
             command: LocalAPICommand(rawValue: request.command) ?? .ping,
             store: store,
-            prs: { [] },
+            prs: { self.collection(openSetComplete: true) },
             now: now
         )
     }
@@ -166,7 +178,7 @@ final class ProfilesServiceTests: XCTestCase {
             to: request,
             command: LocalAPICommand(rawValue: request.command) ?? .ping,
             store: store,
-            prs: { [] },
+            prs: { self.collection(openSetComplete: true) },
             now: now,
             onProfileSwitched: reported
         )
@@ -302,7 +314,7 @@ final class ProfilesServiceTests: XCTestCase {
             to: LocalAPIRequest(command: .teamLoad, profileID: "personal-default"),
             command: .teamLoad,
             store: store,
-            prs: { [] },
+            prs: { self.collection(openSetComplete: true) },
             now: now
         )
         XCTAssertFalse(response.ok)
@@ -317,7 +329,7 @@ final class ProfilesServiceTests: XCTestCase {
             to: LocalAPIRequest(command: .teamBottlenecks, profileID: "team-kong"),
             command: .teamBottlenecks,
             store: store,
-            prs: { [] },
+            prs: { self.collection(openSetComplete: true) },
             now: now
         )
         XCTAssertTrue(response.ok, response.error?.message ?? "")
@@ -329,6 +341,45 @@ final class ProfilesServiceTests: XCTestCase {
         XCTAssertTrue(team.markdown.contains("## Cards"), team.markdown)
         XCTAssertTrue(team.markdown.contains("- active: 0"), team.markdown)
         XCTAssertTrue(team.markdown.contains("median review wait: —"), team.markdown)
+    }
+
+    /// Before the first complete PR collection, an empty array means "not read", not "no PRs".
+    /// Reporting zeros there would say the team has nothing blocked, which is the most
+    /// convincing possible lie on this screen.
+    func testTeamOpsRefusesBeforeACompleteCollectionInsteadOfReportingZeroes() throws {
+        let store = store()
+        _ = try seed(document(), store: store)
+
+        let response = ProfilesService.respond(
+            to: LocalAPIRequest(command: .teamLoad, profileID: "team-kong"),
+            command: .teamLoad,
+            store: store,
+            prs: { self.collection(openSetComplete: false) },
+            now: now
+        )
+
+        XCTAssertFalse(response.ok)
+        XCTAssertEqual(response.error?.code, LocalAPIErrorCode.dataUnavailable.rawValue)
+        XCTAssertNil(response.team, "an uncollected pass must not produce a team payload")
+    }
+
+    /// Completeness is a property of the pass, not of how many PRs happened to arrive: a partial
+    /// pass with some rows is still not a complete open set.
+    func testTeamOpsRefusesAPartialCollectionEvenWhenItCarriesPRs() throws {
+        let store = store()
+        _ = try seed(document(), store: store)
+
+        let response = ProfilesService.respond(
+            to: LocalAPIRequest(command: .teamLoad, profileID: "team-kong"),
+            command: .teamLoad,
+            store: store,
+            prs: { self.collection([PRSnapshot(repo: "kong/kong", number: 1)], openSetComplete: false) },
+            now: now
+        )
+
+        XCTAssertFalse(response.ok)
+        XCTAssertEqual(response.error?.code, LocalAPIErrorCode.dataUnavailable.rawValue)
+        XCTAssertNil(response.team)
     }
 
     // MARK: - Team Ops reflects the committed sync state
@@ -359,7 +410,7 @@ final class ProfilesServiceTests: XCTestCase {
             to: LocalAPIRequest(command: .teamLoad, profileID: "team-kong"),
             command: .teamLoad,
             store: store,
-            prs: { [] },
+            prs: { self.collection(openSetComplete: true) },
             now: now
         )
         XCTAssertTrue(response.ok, response.error?.message ?? "")
@@ -455,7 +506,7 @@ final class ProfilesServiceTests: XCTestCase {
                 to: LocalAPIRequest(command: command),
                 command: command,
                 store: store,
-                prs: { [] },
+                prs: { self.collection(openSetComplete: true) },
                 now: now
             )
             XCTAssertFalse(response.ok)
@@ -469,7 +520,7 @@ final class ProfilesServiceTests: XCTestCase {
             to: LocalAPIRequest(command: .snapshot),
             command: .snapshot,
             store: store(),
-            prs: { [] },
+            prs: { self.collection(openSetComplete: true) },
             now: now
         )
         XCTAssertFalse(response.ok)

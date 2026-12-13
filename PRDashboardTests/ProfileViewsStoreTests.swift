@@ -62,6 +62,60 @@ final class ProfileViewsStoreTests: XCTestCase {
         XCTAssertEqual(views(store, "profile-b").map(\.id), ["view-b"])
     }
 
+    // MARK: - A document that could not be read is a problem, not an empty catalog
+
+    /// Codex review on PR #38: this adapter used to answer `problem: nil` over whatever
+    /// `ProfileStore` reported. A damaged `profiles.json` then reached the caller as a successful
+    /// empty catalog — authoritative, because the bytes are still revisioned — which prunes the
+    /// active profile's filters, pins and scroll anchors. Restoring the file does not restore those.
+    func testAnUnreadableDocumentIsReportedRatherThanAnsweredAsAnEmptyCatalog() throws {
+        try Data("not json".utf8).write(to: directory.appendingPathComponent(ProfilesDocument.fileName))
+
+        let snapshot = ProfileViewsStore(store: profileStore(), profileID: { nil }).snapshot()
+
+        XCTAssertEqual(snapshot.load.problem, .unreadable(backupURL: nil))
+        XCTAssertFalse(snapshot.load.diagnostics.isEmpty, "the reason travels with the problem")
+        XCTAssertNotEqual(snapshot.revision, 0, "the bytes that failed to decode are still what a write compares")
+        XCTAssertTrue(snapshot.load.document.views.isEmpty)
+    }
+
+    /// A newer schema decodes as far as this build understands it and stays read-only through this
+    /// seam too: Settings must not offer a write the store would refuse anyway.
+    func testANewerSchemaStaysReadOnlyThroughTheViewsSeam() throws {
+        var document = ProfilesDocument(profiles: [Profile(id: "p", name: "P", kind: .personal)])
+        document.schemaVersion = ProfilesDocument.currentVersion + 1
+        document.profiles[0].views = [search(id: "view-p")]
+        try ProfilesCodec.encode(document).write(to: directory.appendingPathComponent(ProfilesDocument.fileName))
+
+        let load = ProfileViewsStore(store: profileStore(), profileID: { "p" }).load()
+
+        XCTAssertEqual(load.problem, .unsupportedVersion(found: ProfilesDocument.currentVersion + 1))
+        XCTAssertTrue(load.isReadOnly)
+        XCTAssertEqual(load.document.views.map(\.id), ["view-p"], "what this build understands is still shown")
+    }
+
+    /// The opposite mistake: `ProfileStore` also reports benign repairs (an over-pinned profile is
+    /// trimmed in memory). Those are not an incomplete read, and carrying them through would turn
+    /// off pruning for good, because the caller treats any diagnostic as "cannot tell what was
+    /// deleted".
+    func testABenignRepairDoesNotLookLikeAnIncompleteRead() throws {
+        var pinned: [SavedViewDefinition] = []
+        for index in 1...(Profile.maxPinnedViews + 1) {
+            var view = search(id: "pinned-\(index)")
+            view.display.pinned = true
+            pinned.append(view)
+        }
+        var document = ProfilesDocument(profiles: [Profile(id: "p", name: "P", kind: .personal)])
+        document.profiles[0].views = pinned
+        try ProfilesCodec.encode(document).write(to: directory.appendingPathComponent(ProfilesDocument.fileName))
+
+        let snapshot = ProfileViewsStore(store: profileStore(), profileID: { "p" }).snapshot()
+
+        XCTAssertNil(snapshot.load.problem)
+        XCTAssertTrue(snapshot.load.diagnostics.isEmpty, "a repair is not a read failure")
+        XCTAssertEqual(snapshot.load.document.views.count, pinned.count, "the file's views are all still there")
+    }
+
     // MARK: - Write side: one profile only, under CAS
 
     func testEditWritesOnlyTheTargetProfile() throws {

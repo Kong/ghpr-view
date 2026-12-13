@@ -107,7 +107,7 @@ final class ProfileSocketEndToEndTests: XCTestCase {
             profilesProvider: { request, command in
                 ProfilesService.respond(
                     to: request, command: command, store: store,
-                    prs: { [] },
+                    prs: { ProfilesService.TeamOpsCollection(pullRequests: [], openSetComplete: true) },
                     now: self.now
                 )
             },
@@ -395,14 +395,14 @@ final class ProfileSocketEndToEndTests: XCTestCase {
                     return .failure(code: .dataUnavailable, message: "No app in this test.")
                 }
                 return ProfilesService.respond(
-                    to: request, command: command, store: app.profileStore, prs: { [] }, now: self.now,
+                    to: request, command: command, store: app.profileStore, prs: { ProfilesService.TeamOpsCollection(pullRequests: [], openSetComplete: true) }, now: self.now,
                     onProfileSwitched: { _ in app.activateSavedViewsProfile() }
                 )
             },
             profilesProvider: { [weak app] request, command in
                 guard let app else { return .failure(code: .dataUnavailable, message: "No app.") }
                 return ProfilesService.respond(
-                    to: request, command: command, store: app.profileStore, prs: { [] }, now: self.now,
+                    to: request, command: command, store: app.profileStore, prs: { ProfilesService.TeamOpsCollection(pullRequests: [], openSetComplete: true) }, now: self.now,
                     onProfileSwitched: { _ in app.activateSavedViewsProfile() }
                 )
             },
@@ -445,14 +445,12 @@ final class ProfileSocketEndToEndTests: XCTestCase {
         XCTAssertTrue(backToA.ok, backToA.error?.message ?? "")
         XCTAssertEqual(app.profilePill.activeProfileID, "profile-a", "and back")
         XCTAssertNotEqual(context.profileActivation.generation, whileOnFirstA.generation)
+        XCTAssertNil(shownRows(context), "Returning to A clears B's rows before A refreshes")
 
         // The first A's round arrives now. Same profile id, older activation.
         context.refresh(evaluation: round([evaluation("alpha", prs: [9])]), ticket: whileOnFirstA)
         XCTAssertEqual(context.discardedRounds, 1, "exactly one, not at least one")
-        XCTAssertEqual(
-            shownRows(context), [2],
-            "B's round is still the current one: only the stale A round was dropped"
-        )
+        XCTAssertNil(shownRows(context), "The discarded A round cannot repopulate the cleared rows")
 
         // And the gate is not "always discard": a round of the activation running now is accepted.
         context.refresh(evaluation: round([evaluation("alpha", prs: [3])]))
@@ -515,14 +513,14 @@ final class ProfileSocketEndToEndTests: XCTestCase {
                     return .failure(code: .dataUnavailable, message: "No app in this test.")
                 }
                 return ProfilesService.respond(
-                    to: request, command: command, store: app.profileStore, prs: { [] }, now: self.now,
+                    to: request, command: command, store: app.profileStore, prs: { ProfilesService.TeamOpsCollection(pullRequests: [], openSetComplete: true) }, now: self.now,
                     onProfileSwitched: { _ in app.activateSavedViewsProfile() }
                 )
             },
             profilesProvider: { [weak app] request, command in
                 guard let app else { return .failure(code: .dataUnavailable, message: "No app.") }
                 return ProfilesService.respond(
-                    to: request, command: command, store: app.profileStore, prs: { [] }, now: self.now,
+                    to: request, command: command, store: app.profileStore, prs: { ProfilesService.TeamOpsCollection(pullRequests: [], openSetComplete: true) }, now: self.now,
                     onProfileSwitched: { _ in app.activateSavedViewsProfile() }
                 )
             },
@@ -573,6 +571,7 @@ final class ProfileSocketEndToEndTests: XCTestCase {
         XCTAssertEqual(app.profilePill.activeProfileID, "team-a", "and back")
         XCTAssertNotEqual(context.profileActivation.generation, whileOnFirstA.generation)
         XCTAssertFalse(context.workspace.hasTeamOps, "the return to A starts with no Team Ops of its own")
+        XCTAssertNil(shownRows(context), "Returning to A clears B's rows before A refreshes")
 
         // The first A's round arrives now, carrying Team Ops. Same profile id, older activation, so
         // both the rows and the Team Ops are dropped whole -- it cannot resurrect its numbers.
@@ -580,7 +579,7 @@ final class ProfileSocketEndToEndTests: XCTestCase {
         context.refresh(evaluation: round([evaluation("alpha", prs: [9])]),
                         ticket: whileOnFirstA, teamOps: teamOpsRound("team-a", asOf: lateA))
         XCTAssertEqual(context.discardedRounds, 1, "exactly one, not at least one")
-        XCTAssertEqual(shownRows(context), [2], "B's round is still the current one")
+        XCTAssertNil(shownRows(context), "The discarded A round cannot repopulate the cleared rows")
         XCTAssertFalse(context.workspace.hasTeamOps,
                        "the discarded A round did not publish its Team Ops")
         XCTAssertNil(context.workspace.teamOps(for: "alpha"),

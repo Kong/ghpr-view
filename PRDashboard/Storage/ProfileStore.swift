@@ -7,7 +7,16 @@ import Foundation
 enum ProfileJSONValue: Equatable, Sendable {
     case null
     case bool(Bool)
-    case number(Double)
+    /// Whole numbers are kept whole. `NSNumber` also answers yes to `as? Bool` for JSON `0`, `1`
+    /// and `1.0`, so the Boolean test below must be the Core Foundation one; and `doubleValue`
+    /// silently rounds integers past 2^53, which is a change to a value this build promised to
+    /// keep.
+    case integer(Int64)
+    case unsignedInteger(UInt64)
+    case double(Double)
+    /// A decimal literal with more significant digits than a `Double` can hold arrives as
+    /// `NSDecimalNumber`; `doubleValue` would round it, so its own `Decimal` is carried instead.
+    case decimal(Decimal)
     case string(String)
     case array([ProfileJSONValue])
     case object([String: ProfileJSONValue])
@@ -15,8 +24,16 @@ enum ProfileJSONValue: Equatable, Sendable {
     init?(any value: Any) {
         switch value {
         case is NSNull: self = .null
-        case let value as Bool: self = .bool(value)
-        case let value as NSNumber: self = .number(value.doubleValue)
+        case let number as NSNumber where CFGetTypeID(number as CFTypeRef) == CFBooleanGetTypeID():
+            self = .bool(number.boolValue)
+        case let number as NSDecimalNumber:
+            self = .decimal(number.decimalValue)
+        case let number as NSNumber:
+            switch String(cString: number.objCType) {
+            case "q": self = .integer(number.int64Value)
+            case "Q": self = .unsignedInteger(number.uint64Value)
+            default: self = .double(number.doubleValue)
+            }
         case let value as String: self = .string(value)
         case let value as [Any]:
             let converted = value.compactMap(ProfileJSONValue.init(any:))
@@ -38,7 +55,10 @@ enum ProfileJSONValue: Equatable, Sendable {
         switch self {
         case .null: return NSNull()
         case .bool(let value): return value
-        case .number(let value): return value
+        case .integer(let value): return value
+        case .unsignedInteger(let value): return value
+        case .double(let value): return value
+        case .decimal(let value): return value
         case .string(let value): return value
         case .array(let values): return values.map(\.anyValue)
         case .object(let values): return values.mapValues(\.anyValue)
@@ -321,7 +341,12 @@ final class ProfileStore {
             id: ProfilesDocument.defaultProfileID,
             name: "个人日常",
             kind: .personal,
-            views: legacy.document?.views ?? BuiltinViews.normalized([]),
+            // The v1 reader always normalized on the way in (`SavedViewsStore.buildLoad`), so a
+            // legacy file that omits a built-in still showed every built-in. Copying the raw
+            // decode here would make the upgrade drop them until some later save restored them;
+            // `normalized` is a pure function of the file and the fixed definitions, so it keeps
+            // migration deterministic.
+            views: BuiltinViews.normalized(legacy.document?.views ?? []),
             badgePolicy: legacy.document?.badgePolicy,
             createdAt: stamp,
             updatedAt: stamp

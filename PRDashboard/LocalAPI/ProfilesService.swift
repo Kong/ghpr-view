@@ -9,13 +9,30 @@ import Foundation
 
 enum ProfilesService {
 
+    /// The PR facts a team report can describe, plus whether the pass that produced them read the
+    /// whole open set. The two travel together because they are one observation: a separate
+    /// "complete?" read could answer about a different pass than the PRs it accompanies.
+    ///
+    /// An empty array alone cannot distinguish "this team has no open PRs" from "nothing has been
+    /// collected yet". The first supports a report of zeros; the second must not be turned into
+    /// one, because "blocked 0" reads as good news.
+    struct TeamOpsCollection: Equatable, Sendable {
+        var pullRequests: [PRSnapshot]
+        var openSetComplete: Bool
+
+        init(pullRequests: [PRSnapshot], openSetComplete: Bool) {
+            self.pullRequests = pullRequests
+            self.openSetComplete = openSetComplete
+        }
+    }
+
     /// `profiles_list` and `profile_use`. `now` is a parameter rather than a clock read so the
     /// roster decision below is reproducible in a test.
     static func respond(
         to request: LocalAPIRequest,
         command: LocalAPICommand,
         store: ProfileStore,
-        prs: () -> [PRSnapshot],
+        prs: () -> TeamOpsCollection,
         calendar: Calendar = .current,
         now: Date = Date(),
         // Called with the new active profile after a `profile_use` that actually changed it.
@@ -32,7 +49,7 @@ enum ProfilesService {
             return use(request, store: store, now: now, onProfileSwitched: onProfileSwitched)
 
         case .teamLoad, .teamBottlenecks:
-            return team(request, store: store, prs: prs(), calendar: calendar, now: now)
+            return team(request, store: store, collection: prs(), calendar: calendar, now: now)
 
         case .ping, .snapshot, .pr, .importReview, .viewsList, .viewQuery, .milestoneSummary,
              .prsSearch, .viewDigest:
@@ -91,7 +108,7 @@ enum ProfilesService {
     private static func team(
         _ request: LocalAPIRequest,
         store: ProfileStore,
-        prs: [PRSnapshot],
+        collection: TeamOpsCollection,
         calendar: Calendar,
         now: Date
     ) -> LocalAPIResponse {
@@ -110,6 +127,16 @@ enum ProfilesService {
                 message: "Profile '\(profile.id)' has no team roster, so Team Ops has nothing to report."
             )
         }
+        // A pass that did not read the whole open set cannot say how many PRs are active, blocked
+        // or ready: an empty array there is "not collected", not "none". Refuse the report rather
+        // than let the aggregator turn it into zeros.
+        guard collection.openSetComplete else {
+            return .failure(
+                code: .dataUnavailable,
+                message: "No complete open-PR collection has finished for profile '\(profile.id)' yet, so Team Ops cannot report counts."
+            )
+        }
+        let prs = collection.pullRequests
         let input = TeamOpsInput(
             profileID: profile.id,
             teamContext: teamContext,

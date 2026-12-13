@@ -285,6 +285,24 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: viewsURL), originalBytes, "views.json is never rewritten")
     }
 
+    /// The v1 reader normalized on the way in, so a legacy file that omits a built-in still showed
+    /// every built-in. Migration must keep that: before the fix, `{"version":1,"views":[]}` was
+    /// copied raw and the upgrade made the built-ins vanish until a later save put them back.
+    func testMigrationRestoresBuiltInViewsTheLegacyFileOmitted() throws {
+        try Data(#"{"version":1,"views":[]}"#.utf8).write(to: viewsURL)
+
+        let store = store()
+        let snapshot = store.snapshot()
+        let views = try XCTUnwrap(snapshot.document.profiles.first).views
+
+        XCTAssertEqual(
+            views.map(\.id),
+            BuiltinViews.orderedIDs,
+            "a valid legacy catalog that omits the built-ins is normalized before adoption"
+        )
+        XCTAssertTrue(views.allSatisfy(\.isBuiltin))
+    }
+
     func testProfileWritesTakeTheLegacyLockFileRatherThanTheirOwn() throws {
         let store = store()
         let snapshot = store.snapshot()
@@ -405,6 +423,80 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertTrue(json.contains("futureTopLevel"), "a top-level key from a newer build is not dropped")
         XCTAssertTrue(json.contains("futureProfileKey"), "nor a profile-level key")
         XCTAssertTrue(json.contains("Renamed"), "and the real edit still lands")
+    }
+
+    /// Unknown keys are kept for a newer build, so their values must survive unchanged too.
+    ///
+    /// JSON `0`, `1` and `1.0` all arrive as `NSNumber`, which also answers yes to an `as? Bool`
+    /// cast; and `doubleValue` rounds integers past 2^53. Before the fix the rewrite turned the
+    /// numbers into booleans and shifted a large integer. The assertions decode the rewritten
+    /// file and check the JSON value types, not just that the keys are present.
+    func testUnknownJSONValuesKeepTheirTypeAndPrecisionThroughARewrite() throws {
+        let json = """
+        {
+          "schemaVersion" : 2,
+          "activeProfileID" : "kept",
+          "futureNumbers" : {
+            "zero" : 0,
+            "one" : 1,
+            "onePointZero" : 1.0,
+            "big" : 9007199254740993,
+            "huge" : 18446744073709551615,
+            "precise" : 0.12345678901234567890123456789,
+            "fraction" : 2.5,
+            "truth" : true
+          },
+          "profiles" : [
+            {
+              "id" : "kept",
+              "name" : "Kept",
+              "kind" : "personal",
+              "views" : [],
+              "defaultBlockerRules" : {
+                "staleHours" : 48, "unassignedReviewHours" : 24, "treatDraftAsBlocked" : false,
+                "excludeWeekendsForStaleness" : true, "ignoreBotOnlyThreads" : true,
+                "treatOptionalCIFailureAsBlocked" : false, "allowReadyWithoutReview" : false
+              },
+              "notificationMode" : "normal",
+              "inactiveBehavior" : { "polling" : "suspend", "badge" : "exclude", "notifications" : "mute" }
+            }
+          ]
+        }
+        """
+        try Data(json.utf8).write(to: profilesURL)
+
+        let store = store()
+        let snapshot = store.snapshot()
+        var renamed = snapshot.document
+        renamed.profiles[0].name = "Renamed"
+        _ = try store.applyProfiles(renamed, expectedRevision: snapshot.revision)
+
+        let rewritten = try XCTUnwrap(try JSONSerialization.jsonObject(with: try XCTUnwrap(fileBytes())) as? [String: Any])
+        let numbers = try XCTUnwrap(rewritten["futureNumbers"] as? [String: Any])
+
+        func number(_ key: String) throws -> NSNumber {
+            try XCTUnwrap(numbers[key] as? NSNumber, "\(key) is no longer a number")
+        }
+        func isBoolean(_ key: String) throws -> Bool {
+            let value = try XCTUnwrap(numbers[key] as? NSNumber)
+            return CFGetTypeID(value as CFTypeRef) == CFBooleanGetTypeID()
+        }
+
+        XCTAssertFalse(try isBoolean("zero"), "0 stays a number")
+        XCTAssertFalse(try isBoolean("one"), "1 stays a number")
+        XCTAssertEqual(try number("zero").int64Value, 0)
+        XCTAssertEqual(try number("one").int64Value, 1)
+        XCTAssertEqual(try number("onePointZero").doubleValue, 1.0)
+        XCTAssertFalse(try isBoolean("onePointZero"), "1.0 stays a number")
+        XCTAssertEqual(try number("big").int64Value, 9_007_199_254_740_993, "integers past 2^53 keep every digit")
+        XCTAssertEqual(try number("huge").uint64Value, UInt64.max)
+        XCTAssertEqual(
+            try number("precise").decimalValue,
+            Decimal(string: "0.12345678901234567890123456789"),
+            "a decimal literal keeps the digits a Double cannot hold"
+        )
+        XCTAssertEqual(try number("fraction").doubleValue, 2.5)
+        XCTAssertTrue(try isBoolean("truth"), "a real boolean is still a boolean")
     }
 
     func testAFileWithoutUnknownFieldsKeepsThePlainEncoding() throws {
