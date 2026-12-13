@@ -804,6 +804,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             ),
         ])
+        // The contract's `focus_mute` is a *delivery* preference of the active profile, read when a
+        // digest is about to go out: activation, import and a socket switch all change which profile
+        // is active, and reading the committed document here means none of them needs its own
+        // wiring. Read from the store, not from a value captured at configuration time, so a switch
+        // takes effect on the next digest without rebuilding the channels. No active profile (or no
+        // store yet) reads as `normal`: a missing profile must not silently mute someone.
+        prManager.activityMonitor.setNotificationModeProvider { [weak self] in
+            guard let document = self?.profileStore.snapshot().document,
+                  let active = document.profile(id: document.activeProfileID) else {
+                return .normal
+            }
+            return active.notificationMode
+        }
     }
 
     private func openSettingsWindow(viewModel: PRListViewModel, tab: SettingsTab) {

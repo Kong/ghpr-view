@@ -1360,6 +1360,11 @@ final class PRActivityMonitor: ObservableObject {
     private let clock: () -> Date
     private var configuration: Configuration
     private var isMuted: (PullRequestReference) -> Bool
+    /// The active profile's `notificationMode`, read at delivery time rather than pushed in: the
+    /// profile that owns the setting changes on activation, import and a socket switch, and a value
+    /// copied in at each of those points is one more thing that can be missed. Collection never
+    /// consults this — `focus_mute` silences delivery, it does not stop the monitor.
+    private var notificationMode: () -> NotificationMode = { .normal }
 
     private var acquisition: MonitorAcquisitionProviding?
     private var channels: [PRActivityDigestChannel] = []
@@ -1398,6 +1403,12 @@ final class PRActivityMonitor: ObservableObject {
 
     func setMutedProvider(_ provider: @escaping (PullRequestReference) -> Bool) {
         self.isMuted = provider
+    }
+
+    /// Where delivery reads the active profile's `notificationMode`. Called on every digest attempt,
+    /// so a profile switch needs no second wiring point.
+    func setNotificationModeProvider(_ provider: @escaping () -> NotificationMode) {
+        self.notificationMode = provider
     }
 
     /// Applies a configuration change. Returns true when the observation timer must be
@@ -1907,7 +1918,11 @@ final class PRActivityMonitor: ObservableObject {
     // MARK: Digest
 
     private func deliverDueDigest(generation passGeneration: Int) {
-        guard configuration.notificationsEnabled, let state else { return }
+        // Two independent reasons not to send, kept on one line because they are one decision:
+        // the app-wide switch, and the active profile's `notificationMode`. `focus_mute` silences
+        // *delivery* only — the pass that got here has already observed, recorded events and
+        // committed state, so collection keeps running and unmuting resumes on the next digest.
+        guard configuration.notificationsEnabled, notificationMode() == .normal, let state else { return }
         let now = clock()
         let windowElapsed = state.digest.lastAutoDigestAt.map { now.timeIntervalSince($0) >= Self.digestWindow } ?? true
         let available = channels.filter(\.isAvailable)
