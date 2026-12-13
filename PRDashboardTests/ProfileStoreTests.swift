@@ -730,15 +730,21 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertTrue(imported.isValidName, "generated name: \(imported.name) (\(imported.name.count)) must stay ≤ \(Profile.nameLengthRange.upperBound)")
         XCTAssertLessThanOrEqual(imported.name.count, Profile.nameLengthRange.upperBound)
 
-        // And it keeps working on repeated imports: every generated id stays valid and distinct.
+        // And it keeps working on repeated imports: every generated id stays valid and distinct,
+        // sitting exactly at the limit. Ten more imports cross the one-digit → two-digit suffix
+        // width (`-imported-9` → `-imported-10`), which shrinks the budget by one more character —
+        // the per-attempt recomputation must absorb that without ever overshooting.
         var seen: Set<String> = [first.importedID, second.importedID]
-        for _ in 0..<5 {
+        for _ in 0..<10 {
             let next = try store.importProfile(package)
             XCTAssertTrue(seen.insert(next.importedID).inserted, "ids stay distinct: \(next.importedID)")
             let profile = try XCTUnwrap(next.snapshot.document.profile(id: next.importedID))
             XCTAssertTrue(profile.isValidIdentifier, "generated id stays valid: \(profile.id)")
             XCTAssertTrue(profile.isValidName, "generated name stays valid: \(profile.name)")
+            XCTAssertEqual(profile.id.count, Profile.maxIdentifierLength, "generated id fills the limit exactly: \(profile.id)")
+            XCTAssertEqual(profile.name.count, Profile.nameLengthRange.upperBound, "generated name fills the limit exactly: \(profile.name)")
         }
+        XCTAssertTrue(seen.contains { $0.hasSuffix("-imported-10") }, "the two-digit suffix width was exercised")
     }
 
     func testImportedProfileIsMutedAndContributesNoBadge() throws {
