@@ -1033,7 +1033,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             : .failed(context.lastLoad?.problem.map(String.init(describing:)) ?? "views.json could not be read")
         // Team Ops travels with the round: `refresh` publishes it only if this round is presented,
         // so a discarded round cannot replace the window's numbers after the fact.
-        let teamOps = teamOpsRound(local: local, document: document)
+        let teamOps = teamOpsRound(local: local, document: document, openSetComplete: openSetComplete)
         // One index for the round: both surfaces query the same table.
         context.refresh(
             evaluation: evaluation,
@@ -1075,7 +1075,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// it builds a summary. Nil for a personal profile, which has no roster to report on.
     private func teamOpsRound(
         local: LocalSnapshot,
-        document: ProfilesDocument
+        document: ProfilesDocument,
+        openSetComplete: Bool
     ) -> SavedViewWorkspaceModel.TeamOpsRound? {
         guard let active = document.profile(id: document.activeProfileID),
               let teamContext = active.teamContext else {
@@ -1089,6 +1090,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             profileID: active.id,
             teamContext: teamContext,
             allPRs: allPRs,
+            // Whether this pass actually completed the open set. The workspace withholds the
+            // team-wide load and recommendations until it has; an empty pre-collection `allPRs`
+            // is "not collected", not "the team has nothing open".
+            openSetComplete: openSetComplete,
             rules: active.defaultBlockerRules,
             // The roster state this round started with, not a fetch it is about to do: the fetch
             // runs after the publish and cannot describe this round (§3.3 / CoreBadger).

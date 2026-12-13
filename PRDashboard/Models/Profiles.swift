@@ -687,6 +687,18 @@ struct TeamOpsInput: Equatable, Sendable {
     var teamContext: TeamContext
     /// Every PR this team profile covers, deduped by `PRKey`.
     var allPRs: [PRSnapshot]
+    /// Whether `allPRs` is the **complete** open set for this pass, or merely the empty array a
+    /// round carries before the first successful collection finished.
+    ///
+    /// These are not the same statement: a team profile opened before its first collection has no
+    /// PRs yet, and reading that empty array as "the team has nothing open" turns "we have not
+    /// looked" into "everybody is free" — zero review load and living recommendations for an
+    /// unread collection. The socket service refuses a report unless the pass completed; the
+    /// workspace passes this through so the team-wide load can withhold its numbers the same way.
+    ///
+    /// Deliberately has no default, for the same reason as `visibleMembershipKnown`: a caller that
+    /// forgets it would compile and quietly claim the open set is known.
+    var openSetComplete: Bool
     /// The filter's hit set. Cards and standup buckets follow it; the tables do not.
     var visiblePRIDs: Set<PRKey>
     /// Whether `visiblePRIDs` is a **fact** about this view, or merely the empty set that an
@@ -720,6 +732,7 @@ struct TeamOpsInput: Equatable, Sendable {
         profileID: String,
         teamContext: TeamContext,
         allPRs: [PRSnapshot],
+        openSetComplete: Bool,
         visiblePRIDs: Set<PRKey>,
         visibleMembershipKnown: Bool,
         rules: BlockerRules = BlockerRules(),
@@ -730,6 +743,7 @@ struct TeamOpsInput: Equatable, Sendable {
         self.profileID = profileID
         self.teamContext = teamContext
         self.allPRs = allPRs
+        self.openSetComplete = openSetComplete
         self.visiblePRIDs = visiblePRIDs
         self.visibleMembershipKnown = visibleMembershipKnown
         self.rules = rules

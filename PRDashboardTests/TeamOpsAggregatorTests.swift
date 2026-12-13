@@ -12,6 +12,7 @@ final class TeamOpsAggregatorTests: XCTestCase {
         _ prs: [PRSnapshot],
         visible: Set<PRKey>? = nil,
         membershipKnown: Bool = true,
+        collectionComplete: Bool = true,
         members: [String] = ["alice", "bob", "carol"],
         memberOverrides: [String: MemberOverride] = [:],
         ciThreshold: Int = 3,
@@ -26,6 +27,7 @@ final class TeamOpsAggregatorTests: XCTestCase {
                 ciCommonCauseThreshold: ciThreshold
             ),
             allPRs: prs,
+            openSetComplete: collectionComplete,
             visiblePRIDs: visible ?? Set(prs.map(PRKey.init)),
             visibleMembershipKnown: membershipKnown,
             rules: rules,
@@ -272,6 +274,57 @@ final class TeamOpsAggregatorTests: XCTestCase {
 
         let recommended = summary.reviewLoad.filter(\.isRecommended).map(\.login)
         XCTAssertEqual(recommended, ["alice", "carol"], "bob is busy with work the filter is hiding")
+    }
+
+    // MARK: - The open set was not collected yet
+    //
+    // "Not collected" and "collected, and the team is empty" look identical in `allPRs` (both are
+    // `[]`) but mean opposite things for a team-wide count: one is "we have not looked", the other
+    // is "nobody is busy". The flag must be the collection outcome, never `allPRs.isEmpty`.
+
+    func testBeforeAnyCollectionReviewLoadAndBottlenecksAreUnknownNotZero() {
+        let summary = TeamOpsAggregator.summary(
+            input([], collectionComplete: false, members: ["alice", "bob", "carol"])
+        )
+        XCTAssertFalse(summary.reviewLoad.isEmpty)
+        XCTAssertTrue(summary.reviewLoad.allSatisfy(\.isUnknown), "an empty pre-collection set is 'not collected', not 'nobody busy'")
+        XCTAssertTrue(summary.reviewLoad.allSatisfy { !$0.isRecommended }, "nobody is picked before the set is collected")
+        XCTAssertFalse(summary.scope.bottlenecksAreFullSet, "the bottleneck table is not the full set yet")
+        XCTAssertFalse(summary.scope.ciCommonCauseIsFullSet)
+    }
+
+    func testACollectedEmptyTeamReportsZeroAndMayPick() {
+        let summary = TeamOpsAggregator.summary(
+            input([], collectionComplete: true, members: ["alice", "bob", "carol"])
+        )
+        XCTAssertTrue(summary.reviewLoad.allSatisfy { !$0.isUnknown }, "a collected empty team is a real zero")
+        XCTAssertTrue(summary.reviewLoad.allSatisfy { $0.openReviews == 0 })
+        XCTAssertFalse(summary.reviewLoad.filter(\.isRecommended).isEmpty, "a known-empty team can still say who has room")
+        XCTAssertTrue(summary.scope.bottlenecksAreFullSet)
+        XCTAssertTrue(summary.scope.ciCommonCauseIsFullSet)
+        XCTAssertTrue(summary.bottlenecks.isEmpty, "and 'no blockers' is a true statement here")
+    }
+
+    func testACollectedNonEmptyTeamIsUnchangedByTheCompletenessFlag() {
+        let fixture = (1...3).map { pr($0, reviewers: ["bob"]) }
+        let explicit = TeamOpsAggregator.summary(input(fixture, collectionComplete: true, members: ["alice", "bob", "carol"]))
+        let assumed = TeamOpsAggregator.summary(input(fixture, members: ["alice", "bob", "carol"]))
+        XCTAssertEqual(explicit, assumed, "with a complete set the flag changes nothing")
+        XCTAssertTrue(explicit.scope.bottlenecksAreFullSet)
+        XCTAssertEqual(explicit.reviewLoad.first { $0.login == "bob" }?.openReviews, 3)
+    }
+
+    func testUnknownViewMembershipWithACompleteCollectionStillShowsTheTeamTables() {
+        // The team tables are team-wide facts: an unread *view* blanks only the cards and standup.
+        let fixture = (1...3).map { pr($0, reviewers: ["bob"]) }
+        let summary = TeamOpsAggregator.summary(
+            input(fixture, visible: [], membershipKnown: false, collectionComplete: true, members: ["alice", "bob", "carol"])
+        )
+        XCTAssertEqual(summary.cards.blocked, .incomplete)
+        XCTAssertEqual(summary.cards.active, .incomplete)
+        XCTAssertTrue(summary.standupBuckets.isUnknown)
+        XCTAssertFalse(summary.reviewLoad.allSatisfy(\.isUnknown), "the team tables stay numeric when the full set is known")
+        XCTAssertEqual(summary.reviewLoad.first { $0.login == "bob" }?.openReviews, 3)
     }
 
     // MARK: - A review source that was not collected

@@ -141,6 +141,9 @@ enum ProfilesService {
             profileID: profile.id,
             teamContext: teamContext,
             allPRs: prs,
+            // The guard above refuses a pass that did not collect the whole open set, so by here it
+            // is complete: an empty `prs` means "this team has nothing open", not "not collected".
+            openSetComplete: true,
             // A socket read carries no filter: every PR in the pass is in scope, and saying
             // "all of them" is the only honest reading of an absent filter.
             visiblePRIDs: Set(prs.map(PRKey.init)),

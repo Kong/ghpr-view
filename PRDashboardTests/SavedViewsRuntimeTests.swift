@@ -671,6 +671,7 @@ final class SavedViewsRuntimeTests: XCTestCase {
             profileID: profile.id,
             teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")]),
             allPRs: [mapped],
+            openSetComplete: true,
             visiblePRIDs: [PRKey(mapped)],
             visibleMembershipKnown: true,
             rules: profile.defaultBlockerRules,

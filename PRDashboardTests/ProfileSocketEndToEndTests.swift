@@ -603,6 +603,7 @@ final class ProfileSocketEndToEndTests: XCTestCase {
             profileID: profileID,
             teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")]),
             allPRs: prs.map { PRSnapshot(repo: "kong/kong", number: $0) },
+            openSetComplete: true,
             rules: BlockerRules(),
             syncOutcome: .notAttempted,
             now: asOf,

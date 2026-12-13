@@ -33,7 +33,7 @@ struct TeamOpsView: View {
                 if !summary.degradedMembers.isEmpty {
                     degradedBanner(summary.degradedMembers)
                 }
-                bottleneckRadar(summary.bottlenecks)
+                bottleneckRadar(summary.bottlenecks, isFullSet: summary.scope.bottlenecksAreFullSet)
                 reviewLoad(summary.reviewLoad)
                 standupWalk(summary.standupBuckets)
             }
@@ -78,12 +78,16 @@ struct TeamOpsView: View {
 
     // MARK: - Bottleneck radar
 
-    private func bottleneckRadar(_ rows: [BottleneckRow]) -> some View {
+    private func bottleneckRadar(_ rows: [BottleneckRow], isFullSet: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Bottleneck radar")
                 .font(.headline)
             if rows.isEmpty {
-                empty("No blockers across the team.")
+                // Empty is "no blockers" only when the open set was actually collected; before that
+                // it is "we have not looked", which must not read as a clean team.
+                empty(isFullSet
+                    ? "No blockers across the team."
+                    : "Blockers are unknown until the first full collection finishes.")
             } else {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     HStack(spacing: 8) {

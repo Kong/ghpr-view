@@ -59,7 +59,17 @@ enum TeamOpsAggregator {
             degradedMembers: degradedMembers(members: members, allPRs: allPRs),
             asOf: input.now,
             incompleteSources: incomplete,
-            scope: .teamOps
+            // The team-wide tables are the full set only once the collection has completed. Before
+            // that the bottlenecks and CI banners are "unknown", not "none": an empty array would
+            // otherwise render as "No blockers across the team." — a positive claim about a pass
+            // that never finished. `reviewLoad` carries the same fact per member (`isUnknown`).
+            scope: Scope(
+                cardsFollowFilter: true,
+                standupFollowsFilter: true,
+                reviewLoadIsFullSet: true,
+                bottlenecksAreFullSet: input.openSetComplete,
+                ciCommonCauseIsFullSet: input.openSetComplete
+            )
         )
     }
 
@@ -161,13 +171,22 @@ enum TeamOpsAggregator {
         // is outstanding again, finding ②), so a missing review history cannot change `open`; it
         // only affects which members count as involved, handled in `degradedMembers`.
         //
-        // Only open PRs are counted below, so only their gaps can change a count.
-        let openIncomplete = allPRs.contains {
+        // Only open PRs are counted below, so only their gaps can change a count. There are two
+        // independent reasons `open` is unknown rather than zero, kept as two conditions on
+        // purpose — a future fix to one must not silently change the other:
+        //   1. the whole open set was never collected: an empty `allPRs` before the first pass is
+        //      "not collected", not "nobody is busy";
+        //   2. the set was collected but its `.reviewRequests` source did not read.
+        let openSetUnread = !input.openSetComplete
+        let openRequestsUnread = allPRs.contains {
             $0.state == .open && $0.incompleteSources.contains(.reviewRequests)
         }
 
         var loads: [MemberLoad] = judged.map { member in
-            if openIncomplete {
+            if openSetUnread {
+                return MemberLoad(login: member.login, displayName: member.displayName, isUnknown: true)
+            }
+            if openRequestsUnread {
                 return MemberLoad(login: member.login, displayName: member.displayName, isUnknown: true)
             }
             // A member's own SLA wins over the team threshold; the team default is the fallback.
@@ -216,8 +235,9 @@ enum TeamOpsAggregator {
         }
 
         // A table of unknowns has nothing to rank: marking the first three "recommended" would be
-        // the exact false claim the unknown state exists to prevent.
-        guard !openIncomplete else { return loads }
+        // the exact false claim the unknown state exists to prevent. Either reason withholds the pick.
+        guard !openSetUnread else { return loads }
+        guard !openRequestsUnread else { return loads }
 
         // Deterministic order: busiest last so "who has room" reads top-down, ties by login.
         loads.sort { lhs, rhs in

@@ -43,6 +43,10 @@ final class SavedViewWorkspaceModel: ObservableObject {
         var profileID: String
         var teamContext: TeamContext
         var allPRs: [PRSnapshot]
+        /// Whether `allPRs` is the complete open set for this round, or the empty array before the
+        /// first collection finished. Carried through so the team-wide load can withhold its counts
+        /// until the set is known (an empty pre-collection set is not "nobody is busy").
+        var openSetComplete: Bool
         var rules: BlockerRules
         /// What the round says about the roster. Passed in, never read from the environment here.
         var syncOutcome: TeamSyncOutcome
@@ -70,6 +74,7 @@ final class SavedViewWorkspaceModel: ObservableObject {
             profileID: round.profileID,
             teamContext: round.teamContext,
             allPRs: round.allPRs,
+            openSetComplete: round.openSetComplete,
             visiblePRIDs: visible,
             // An empty hit set is only a fact about the view when the view has rows to show. An
             // unread view (not yet evaluated, loading, failed, membership unknown) hands over the
