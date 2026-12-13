@@ -837,17 +837,22 @@ final class TeamOpsAggregatorTests: XCTestCase {
         XCTAssertEqual(summary.cards.blocked, .incomplete)
     }
 
-    func testRestoringTheBlockerSourceRecoversTheRealBlockedCount() {
-        // Same PR once the timeline is read: a genuine blocked PR (stale, unassigned) and a review
-        // wait beside it. The card recovers the actual blocked count, not zero.
-        let fixture = [
-            pr(1),
-            pr(2, reviewers: ["bob"], reviewStartedHoursAgo: 10),
-        ]
+    func testRestoringTheUnreadTimelineRecoversTheRealBlockedCount() {
+        // The same two PRs before and after PR#1's timeline read. PR#1 is genuinely blocked
+        // (requested, nobody reviewed, wait past the threshold); PR#2 is a clean review wait short
+        // of the threshold and plays a part on both sides:
+        //  * gapped  — it has no gap, so `.incomplete` can only come from PR#1's unread timeline;
+        //              if the gate were removed the answer would be `.value(0)`, never `—`.
+        //  * restored — it guards against widening the blocker surface: counting all visible open
+        //              PRs (or "awaiting review") would yield 2 here, so `.value(1)` catches that.
+        // Only PR#1's `.timeline` changes between the two halves, so the transition is what is pinned.
+        let gapped = [pr(1, reviewers: ["alice"], incomplete: [.timeline]), pr(2, reviewers: ["bob"], reviewStartedHoursAgo: 10)]
+        // An unread timeline leaves `reviewStartAt` nil, so `unassignedReview` cannot even fire —
+        // removing the gate would print `0 blocked`, not `—`. The assertion has to be `.incomplete`.
+        XCTAssertEqual(TeamOpsAggregator.summary(input(gapped)).cards.blocked, .incomplete)
 
-        let summary = TeamOpsAggregator.summary(input(fixture))
-
-        XCTAssertEqual(summary.cards.blocked, .value(1), "one PR is genuinely blocked")
+        let restored = [pr(1, reviewers: ["alice"]), pr(2, reviewers: ["bob"], reviewStartedHoursAgo: 10)]
+        XCTAssertEqual(TeamOpsAggregator.summary(input(restored)).cards.blocked, .value(1), "exactly PR#1 is blocked")
     }
 
     func testAGapOnAFilteredOutOpenPRDoesNotBlankTheBlockedCard() {
