@@ -1696,6 +1696,9 @@ final class SettingsViewsModel: ObservableObject {
         editorIssues = []
         preview = nil
         previewUnavailable = false
+        // The previous draft's preview verdict does not carry over: this editor may be for a view
+        // whose profile is perfectly fine, and the notice says otherwise.
+        previewTargetMissing = false
         editor = draft
     }
 
@@ -1704,6 +1707,7 @@ final class SettingsViewsModel: ObservableObject {
         editorIssues = []
         preview = nil
         previewUnavailable = false
+        previewTargetMissing = false
         // A cancelled template drop must not leave a slot waiting: otherwise the next unrelated
         // new or edited view would land in the slot this one gave up.
         pendingSlot = nil

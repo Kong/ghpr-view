@@ -429,6 +429,34 @@ final class ProfileViewsStoreTests: XCTestCase {
         XCTAssertFalse(model.previewUnavailable, "this build can preview; the profile is what is missing")
     }
 
+    /// The notice is about one draft's target, so it must not outlive that draft. Opening or
+    /// cancelling the editor for another view would otherwise show "this view's profile is gone"
+    /// about a profile that is perfectly present.
+    @MainActor
+    func testTheMissingTargetNoticeDoesNotFollowTheEditorToTheNextDraft() throws {
+        try seedTwoProfiles()
+        let store = profileStore()
+        let model = SettingsViewsModel(
+            store: ProfileViewsStore(store: store, profileID: { "profile-a" }),
+            previewProvider: { _, _ in nil }
+        )
+        model.beginEdit("view-a")
+        var deleted = store.snapshot().document
+        deleted.profiles.removeAll { $0.id == "profile-a" }
+        deleted.activeProfileID = "profile-b"
+        _ = try store.applyProfiles(deleted, expectedRevision: store.snapshot().revision)
+        model.requestPreview()
+        XCTAssertTrue(model.previewTargetMissing, "precondition: the target is reported missing")
+
+        model.cancelEditing()
+        XCTAssertFalse(
+            model.previewTargetMissing,
+            "cancelling the draft must drop its notice, or the next editor starts with a lie on screen"
+        )
+        model.beginNewView(kind: .search)
+        XCTAssertFalse(model.previewTargetMissing, "opening another draft starts from a clean state")
+    }
+
     // MARK: - The switch action (ProfileSwitch)
 
     func testSwitchCommitsTheChoiceAndActivates() throws {
