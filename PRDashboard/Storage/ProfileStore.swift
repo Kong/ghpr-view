@@ -202,13 +202,18 @@ final class ProfileStore {
         case .missing:
             // No file yet: the profile list is whatever migration derives, but nothing is
             // written. Browsing must never create files (§2.6).
-            let migrated = migrationCandidate(legacy: readLegacyUnlocked())
+            let legacy = readLegacyUnlocked()
+            let migrated = migrationCandidate(legacy: legacy)
+            // A legacy `views.json` from a newer build is readable but not trustworthy: migrating it
+            // would drop the fields this build cannot decode on the first save. Keep the person able
+            // to look, but refuse every write so the original file survives for a compatible build.
+            let unsupported = legacy.unsupportedVersion
             return ProfilesSnapshot(
                 document: migrated.document,
-                problem: nil,
+                problem: unsupported.map { .unsupportedVersion(found: $0) },
                 diagnostics: migrated.diagnostics,
                 revision: 0,
-                isReadOnly: false
+                isReadOnly: unsupported != nil
             )
 
         case .failed(let reason):
@@ -287,6 +292,10 @@ final class ProfileStore {
         var data: Data?
         var modifiedAt: Date?
         var document: SavedViewsDocument?
+        /// Set when `views.json` declares a version this build does not understand. The document is
+        /// then **not** adopted: migrating a partially understood file would materialise a profile
+        /// missing fields this build cannot decode, and a later read would ignore the original.
+        var unsupportedVersion: Int?
         var diagnostics: [SavedViewsDiagnostic] = []
     }
 
@@ -299,8 +308,21 @@ final class ProfileStore {
 
         if let data = state.data {
             if let decoded = try? SavedViewsDecoder.decode(data) {
-                state.document = decoded.document
-                state.diagnostics = decoded.diagnostics
+                if decoded.document.version > SavedViewsDocument.currentVersion {
+                    // A newer build wrote this. The v1 reader (`SavedViewsStore.buildLoad`) refused
+                    // to adopt it and ran read-only; migration must keep that guard, or the first
+                    // save writes a `profiles.json` without the fields this build cannot decode and
+                    // the original catalog is never read again.
+                    state.unsupportedVersion = decoded.document.version
+                    state.diagnostics = decoded.diagnostics + [
+                        SavedViewsDiagnostic(
+                            "views.json uses version \(decoded.document.version) but this build supports \(SavedViewsDocument.currentVersion); running read-only."
+                        )
+                    ]
+                } else {
+                    state.document = decoded.document
+                    state.diagnostics = decoded.diagnostics
+                }
             } else {
                 state.diagnostics = [SavedViewsDiagnostic("views.json could not be decoded; built-in views are used")]
             }

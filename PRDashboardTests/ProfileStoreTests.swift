@@ -330,6 +330,72 @@ final class ProfileStoreTests: XCTestCase {
         }
     }
 
+    // MARK: - Legacy views.json from a newer build keeps the version guard (§2.6)
+
+    /// Only a newer `views.json` and no `profiles.json`: the legacy reader refused this and ran
+    /// read-only, so migration must too. Adopting the partially understood document would let the
+    /// first save materialise a `profiles.json` without the fields this build cannot decode, and the
+    /// original catalog would never be read again.
+    func testANewerLegacyViewsFileIsReadOnlyAndRefusesTheFirstWrite() throws {
+        try Data(#"{"version":2,"views":[]}"#.utf8).write(to: viewsURL)
+        let originalBytes = try Data(contentsOf: viewsURL)
+
+        let store = store()
+        let snapshot = store.snapshot()
+
+        // Read is still possible: built-in views + a diagnostic, but every write refuses.
+        XCTAssertTrue(snapshot.isReadOnly, "a newer views.json must not be adopted as writable")
+        XCTAssertEqual(snapshot.problem, .unsupportedVersion(found: 2))
+        XCTAssertEqual(
+            snapshot.document.profiles.first?.views.map(\.id), BuiltinViews.orderedIDs,
+            "the undecodable file is not adopted; built-ins stand in, exactly as the v1 reader did"
+        )
+
+        // The first-materialisation entry points both refuse, and neither touches the legacy file.
+        XCTAssertThrowsError(
+            try store.applyProfiles(snapshot.document, expectedRevision: snapshot.revision)
+        ) { XCTAssertEqual($0 as? ProfilesStoreError, .readOnly) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: profilesURL.path),
+                       "a refused first write must not create profiles.json")
+        XCTAssertEqual(try Data(contentsOf: viewsURL), originalBytes,
+                       "the original views.json is preserved for a compatible build")
+    }
+
+    /// A compatible legacy file (version 1) still migrates to a writable profile and materialises
+    /// `profiles.json` normally — the guard must not catch up valid migrations.
+    func testALegacyViewsFileAtTheCurrentVersionStillMigrates() throws {
+        try Data(#"{"version":1,"views":[]}"#.utf8).write(to: viewsURL)
+
+        let store = store()
+        let snapshot = store.snapshot()
+        XCTAssertFalse(snapshot.isReadOnly)
+        XCTAssertNil(snapshot.problem)
+
+        _ = try store.applyProfiles(snapshot.document, expectedRevision: snapshot.revision)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: profilesURL.path),
+                      "a same-version legacy file migrates and writes normally")
+    }
+
+    /// Once migrated, reads come from `profiles.json` and the legacy guard no longer applies; a
+    /// later save is a normal write. This pins that the read-only state does not leak past migration.
+    func testAfterMigrationReadsUseProfilesFileAndWritesSucceed() throws {
+        try Data(#"{"version":1,"views":[]}"#.utf8).write(to: viewsURL)
+        let seed = store()
+        let first = seed.snapshot()
+        _ = try seed.applyProfiles(first.document, expectedRevision: first.revision)
+
+        let reopened = store()
+        let snapshot = reopened.snapshot()
+        XCTAssertFalse(snapshot.isReadOnly)
+        XCTAssertNil(snapshot.problem)
+        // A real change on the materialised file writes normally rather than hitting the legacy guard.
+        var changed = snapshot.document
+        changed.profiles[0].name = "Renamed after migration"
+        let saved = try reopened.applyProfiles(changed, expectedRevision: snapshot.revision)
+        XCTAssertEqual(saved.document.profiles[0].name, "Renamed after migration")
+        XCTAssertNotEqual(saved.revision, snapshot.revision, "a real change moves the content-hash revision")
+    }
+
     func testUnreadableFileIsReportedAndEveryWriteRefuses() throws {
         try Data("not json".utf8).write(to: profilesURL)
         let store = store()
