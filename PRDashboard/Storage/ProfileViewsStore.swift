@@ -40,8 +40,10 @@ protocol ViewsCatalogStore {
     /// preview shows membership and verdicts the saved view will not have. Answered from the same
     /// document, and by the same profile resolution, as the write path.
     ///
-    /// `nil` when the store knows no profiles (the legacy single-file store); the caller then falls
-    /// back to the active profile, which is the only thing that store's Save can reach either.
+    /// `nil` in two cases, which the caller must not conflate: a store that knows no profiles at all
+    /// (the legacy single-file store — the active profile is then the only one a Save can name, so
+    /// falling back to it is exact advice), and a pinned profile that has since been deleted (its
+    /// Save is refused with `unknownView`, so no preview can describe what saving would produce).
     var editingProfileDefaults: BlockerRules? { get }
 }
 
@@ -89,11 +91,9 @@ final class ProfileViewsStore: ViewsCatalogStore {
 
     /// The pinned profile's blocker defaults.
     ///
-    /// Resolved here rather than by the caller so the *pin* and the resolution are one thing: the
-    /// named case answers exactly (a profile since deleted yields `nil` — its Save is refused, so
-    /// there is no outcome to describe), and the unnamed case falls back exactly as the write path
-    /// does. `nil` reaches the preview provider, which keeps its own fallback for a build with no
-    /// profiles at all.
+    /// Resolved here rather than by the caller so the *pin* and the resolution are one thing: a
+    /// named target answers exactly (and a deleted one answers `nil` — the profile a Save would be
+    /// refused for), while the unnamed case falls back exactly as the write path does.
     var editingProfileDefaults: BlockerRules? {
         let document = store.snapshot().document
         if let namedID = profileID() {

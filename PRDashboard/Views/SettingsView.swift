@@ -1519,8 +1519,12 @@ final class SettingsViewsModel: ObservableObject {
     /// own store (`editingProfileDefaults`) rather than resolved by the provider from the active
     /// profile: the editor pins the profile it was opened for, and the person can switch the active
     /// profile while the draft is open. A provider that resolved the active profile itself would
-    /// preview a draft under one profile's rules while Save writes another's. `nil` only for a
-    /// store that knows no profiles; the provider keeps its own fallback for that case.
+    /// preview a draft under one profile's rules while Save writes another's.
+    ///
+    /// `nil` means the editor has no profile rules to offer — a store that knows no profiles, or a
+    /// pinned profile that has since been deleted — and the provider decides what to draw then (it
+    /// falls back to the active profile; for a deleted target no Save will follow, so the preview is
+    /// for reference only).
     typealias PreviewProvider = (SavedViewDefinition, BlockerRules?) -> SavedViewEvaluation?
 
     private let previewProvider: PreviewProvider?

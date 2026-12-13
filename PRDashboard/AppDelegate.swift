@@ -852,9 +852,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                         // The editor's own pinned profile, handed in by the editor, not the profile
                         // that happens to be active now: a draft opened under A keeps writing to A
                         // after a switch to B, so it must also be *judged* by A's defaults or the
-                        // preview would promise verdicts the saved view will not have. Nil only for
-                        // a store that knows no profiles (the legacy single file), which is the one
-                        // case where the active profile is the only thing a Save can reach.
+                        // preview would promise verdicts the saved view will not have.
+                        //
+                        // `nil` reaches here in two cases, and they do not mean the same thing:
+                        //  * the legacy single-file store knows no profiles — the active profile is
+                        //    then the only thing either side can name, so falling back to it is the
+                        //    same answer the Save will use;
+                        //  * the pinned profile has been deleted — its Save is refused (`unknownView`,
+                        //    and the page already labels it "(missing)"), so the preview is for
+                        //    reference only. We still draw one, under the active profile's rules,
+                        //    rather than show nothing; it cannot promise a saved result, because
+                        //    there will not be one.
                         profileRules: pinnedDefaults ?? self.activeProfileDefaults(),
                         openSetComplete: self.hasCompleteSavedViewsOpenSet(snapshot: local),
                         lastCollectionAt: self.prManager?.lastPublishedOpenPRRoundAt
