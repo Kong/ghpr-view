@@ -118,6 +118,18 @@ final class SavedViewsRuntimeTests: XCTestCase {
         return MonitorSnapshotOutcome(
             observations: [observation],
             captures: [capture(checks: [check("unit", conclusion: "SUCCESS")])],
+            // A complete pass asks the Ready-timeline query, so the fixture must say it did — an
+            // absent key is "this pass never asked", which leaves `timelineInspected == false` and
+            // makes the PR's stage undecidable. `readyForReviewAt: nil` with `isComplete: true` is
+            // "asked, no draft→ready event", so `.timeline` stays out of the gap set and the merge
+            // sources remain whole; `isComplete: true` is load-bearing, not decoration.
+            // `createdAt: now` is a second safeguard only: what keeps this fixture unblocked is the
+            // missing requested reviewer (`needsReview == false`, `BlockerEngine.swift:434-446`),
+            // so `unassignedReview` is never evaluated regardless of `createdAt`. If a future edit
+            // adds a reviewer here, the wait must stay under 24h or the assertion below becomes 1.
+            readyForReview: [identifier: MonitorReadyForReviewCapture(
+                readyForReviewAt: nil, createdAt: now, isComplete: true, reason: nil
+            )],
             deferralReason: nil
         )
     }
@@ -679,7 +691,9 @@ final class SavedViewsRuntimeTests: XCTestCase {
             now: now,
             calendar: Calendar(identifier: .gregorian)
         ))
-        XCTAssertEqual(teamOps.cards.blocked.number, 0, "Team Ops does not consider it blocked either")
+        // Compare the whole `CardCount`, not `.number`: if this ever goes undecidable the failure
+        // says `.incomplete` on the spot, instead of `nil` — which is what hid today's fixture gap.
+        XCTAssertEqual(teamOps.cards.blocked, .value(0), "Team Ops does not consider it blocked either")
         XCTAssertEqual(teamOps.cards.readyToMerge.number, 1, "and it counts it as ready")
     }
 
