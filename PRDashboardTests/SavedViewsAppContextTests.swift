@@ -145,6 +145,54 @@ final class SavedViewsAppContextTests: XCTestCase {
         XCTAssertEqual(context.coordinator.switcherItems(on: .menuBar).map(\.viewID), ["beta"])
     }
 
+    /// Codex review ①, at the level where it hurt. A damaged `profiles.json` used to reach this
+    /// context as an authoritative empty catalog — the bytes are revisioned, so the read looked
+    /// complete — and the panel's filter, pin order and scroll anchor for the active profile were
+    /// pruned for good. They now survive until a **clean** read says the view is gone.
+    func testADamagedProfilesFileDoesNotPruneTheProfilesUIState() throws {
+        let profiles = ProfileStore(directory: directory)
+        var document = ProfilesDocument(profiles: [Profile(id: "profile-a", name: "A", kind: .personal)])
+        document.profiles[0].views = [definition("alpha")]
+        document.activeProfileID = "profile-a"
+        try profiles.applyProfiles(document, expectedRevision: profiles.snapshot().revision)
+
+        let controller = SavedViewUIStateController(
+            store: SavedViewUIStateStore(directory: directory),
+            profileID: "profile-a"
+        )
+        controller.load()
+        let context = SavedViewsAppContext(
+            store: ProfileViewsStore(store: profiles, profileID: { profiles.snapshot().activeProfileID }),
+            controller: controller
+        )
+        context.reloadViews()
+
+        let ref = SavedViewRowRef(repository: "kong/kong", number: 7)
+        controller.setFilter(SavedViewQuickFilter(text: "keep"), for: "alpha")
+        controller.togglePin(ref, in: "alpha")
+        controller.setScrollAnchor(ref, for: "alpha")
+        controller.commitScrollAnchors()
+
+        try Data("not json".utf8).write(to: directory.appendingPathComponent(ProfilesDocument.fileName))
+        context.reloadViews()
+
+        XCTAssertEqual(context.lastLoad?.problem, .unreadable(backupURL: nil), "the read failure reaches the surfaces")
+        XCTAssertEqual(controller.filter(for: "alpha").text, "keep", "a damaged file says nothing about deletions")
+        XCTAssertTrue(controller.pinOrder(for: "alpha").contains(ref))
+        XCTAssertEqual(controller.scrollAnchor(for: "alpha"), ref)
+
+        // The contrast that keeps the guard from being blanket: a clean read that really omits the
+        // view still prunes it.
+        var withoutAlpha = document
+        withoutAlpha.profiles[0].views = []
+        try ProfilesCodec.encode(withoutAlpha).write(to: directory.appendingPathComponent(ProfilesDocument.fileName))
+        context.reloadViews()
+
+        XCTAssertNil(context.lastLoad?.problem)
+        XCTAssertEqual(controller.filter(for: "alpha"), SavedViewQuickFilter(), "a complete catalog may prune")
+        XCTAssertFalse(controller.pinOrder(for: "alpha").contains(ref))
+        XCTAssertNil(controller.scrollAnchor(for: "alpha"))
+    }
     func testActivatingTheProfileAlreadyActiveDoesNotInvalidateAStartedRound() {
         let context = freshnessContext()
         context.activateProfile("a", profileCount: 2, behaviors: [:])
