@@ -688,6 +688,59 @@ final class TeamOpsAggregatorTests: XCTestCase {
 
         XCTAssertEqual(summary.cards.active, .value(1))
     }
+
+    // MARK: - Which list Team Ops reads
+
+    func testTheTeamTablesReadThePublishedRoundNotTheLiveList() {
+        let published = PRList(
+            lastUpdated: Date(timeIntervalSince1970: 100),
+            pullRequests: [],
+            isLoading: false,
+            error: nil
+        )
+        let live = PRList(
+            lastUpdated: Date(timeIntervalSince1970: 200),
+            pullRequests: [],
+            isLoading: true,
+            error: nil
+        )
+        // A refresh repaints `live` with frames; the tables must keep reading the finished round.
+        XCTAssertEqual(
+            TeamOpsRoundSource.list(published: published, live: live).lastUpdated,
+            published.lastUpdated
+        )
+        // No round yet: the live list stands in (the completeness predicate then says "not complete").
+        XCTAssertEqual(
+            TeamOpsRoundSource.list(published: nil, live: live).lastUpdated,
+            live.lastUpdated
+        )
+    }
+
+    func testAFrameAddedIncompletePRWouldMakeLoadsUnknown() {
+        // Why the tables read the last complete round, not frames: an index frame can add a new PR
+        // whose review requests the pass has not read yet. Built into the team input, that one
+        // incomplete row makes the whole load table "unknown" (it could hide a new request), whereas
+        // the last complete round — which does not contain that PR yet — reports real counts.
+        let lastRound = [pr(7, reviewers: ["alice"])]
+        let frames = [pr(7, reviewers: ["alice"]), pr(8, reviewers: ["bob"], incomplete: [.reviewRequests])]
+
+        let fromRound = TeamOpsAggregator.summary(input(lastRound, collectionComplete: true))
+        XCTAssertEqual(fromRound.reviewLoad.first { $0.login == "alice" }?.isUnknown, false)
+        XCTAssertEqual(fromRound.reviewLoad.first { $0.login == "alice" }?.openReviews, 1)
+
+        let fromFrames = TeamOpsAggregator.summary(input(frames, collectionComplete: true))
+        XCTAssertTrue(
+            fromFrames.reviewLoad.allSatisfy(\.isUnknown),
+            "the frame-added PR's unread review requests make the whole table unknown"
+        )
+
+        // Once the pass completes and both PRs are published, PR#8's reviewer is counted for real.
+        let published = TeamOpsAggregator.summary(input(
+            [pr(7, reviewers: ["alice"]), pr(8, reviewers: ["bob"])],
+            collectionComplete: true
+        ))
+        XCTAssertEqual(published.reviewLoad.first { $0.login == "bob" }?.openReviews, 1)
+    }
 }
 
 private extension StandupBuckets {
@@ -724,8 +777,9 @@ final class TeamOpsRoundCompletenessTests: XCTestCase {
     }
 
     func testARefreshInProgressStillCountsAsComplete() {
-        // No `isLoading` input on purpose: while the next pass runs, the last complete pass stays in
-        // `prList`, so the numbers must stay rather than flicker to "unknown".
+        // No `isLoading` input on purpose: the team tables read the last *published* round, not the
+        // live list a refresh is repainting, so a refresh in progress leaves that round complete and
+        // the numbers stay rather than flicker to "unknown".
         XCTAssertTrue(TeamOpsRoundCompleteness.isComplete(
             publishedAt: Date(),
             publishedUsername: "alice",
@@ -791,5 +845,44 @@ final class TeamOpsRoundCompletenessTests: XCTestCase {
             publishedUsername: nil,
             auth: auth("alice")
         ))
+    }
+
+}
+
+/// The round is only invalidated when the collected set or how it is judged changes. A colour, a
+/// Slack template, a notification target — the common save — must not throw a complete round away.
+final class CollectionFingerprintTests: XCTestCase {
+    func testReorderingOrDuplicatingRepositoriesIsTheSameFingerprint() {
+        var a = Configuration.default
+        a.repositories = ["kong/a", "kong/b"]
+        var b = a
+        b.repositories = ["kong/b", "kong/a", "kong/a"]
+        XCTAssertEqual(PRManager.collectionFingerprint(a), PRManager.collectionFingerprint(b))
+    }
+
+    func testAFieldThatChangesTheSetOrItsJudgementChangesTheFingerprint() {
+        let base = PRManager.collectionFingerprint(Configuration.default)
+        func changed(_ mutate: (inout Configuration) -> Void) -> String {
+            var config = Configuration.default
+            mutate(&config)
+            return PRManager.collectionFingerprint(config)
+        }
+        XCTAssertNotEqual(base, changed { $0.repositories = ["kong/only"] })
+        XCTAssertNotEqual(base, changed { $0.showDrafts.toggle() })
+        XCTAssertNotEqual(base, changed { $0.minimumApprovalsForReadyToMerge += 1 })
+        XCTAssertNotEqual(base, changed { $0.ciStatusExcludeFilter = "flaky" })
+    }
+
+    func testAnOrdinarySettingSaveKeepsTheFingerprint() {
+        let base = PRManager.collectionFingerprint(Configuration.default)
+        func changed(_ mutate: (inout Configuration) -> Void) -> String {
+            var config = Configuration.default
+            mutate(&config)
+            return PRManager.collectionFingerprint(config)
+        }
+        XCTAssertEqual(base, changed { $0.slackMessageTemplate = "on it" })
+        XCTAssertEqual(base, changed { $0.notificationsEnabled.toggle() })
+        XCTAssertEqual(base, changed { $0.refreshInterval = 900 })
+        XCTAssertEqual(base, changed { $0.jiraServerURL = "https://example.atlassian.net" })
     }
 }

@@ -512,10 +512,11 @@ final class UpdateLogicTests: XCTestCase {
         XCTAssertTrue(manager.prList.isLoading, "the in-flight round is loading")
         XCTAssertTrue(manager.prList.error == nil)
 
-        // Change the configuration while the round sits at the cmux probe. The invalid interval keeps
-        // the follow-up `requestRefresh` from starting a second round, isolating the teardown of the
-        // first.
+        // Change a collection field (repositories) while the round sits at the cmux probe, so the new
+        // narrow fingerprint notices it. The invalid interval just keeps the follow-up
+        // `requestRefresh` from starting a second round, isolating the teardown of the first.
         var secondConfig = manager.configuration
+        secondConfig.repositories = ["owner/other-repo"]
         secondConfig.refreshInterval = 30
         manager.updateConfiguration(secondConfig)
 
@@ -537,6 +538,91 @@ final class UpdateLogicTests: XCTestCase {
         XCTAssertFalse(manager.prList.hasUsableData, "the cancelled round must not publish its data")
         XCTAssertNil(manager.lastPublishedOpenPRRoundAt, "the cancelled round must not stamp the new configuration")
         XCTAssertNil(manager.lastPublishedOpenPRRoundUsername)
+        withExtendedLifetime(manager) {}
+    }
+
+    /// A collection-neutral save (Slack template, notifications, Jira server…) must not interrupt an
+    /// in-flight refresh or drop a round. The invalidation keys on the collection fingerprint, not
+    /// whole-`Configuration` equality, so the common settings save leaves the running round alone.
+    @MainActor
+    func testAnOrdinarySettingsSaveLeavesTheInFlightRefreshRunning() async throws {
+        let defaults = UserDefaults.standard
+        let defaultsKeys = [
+            "PRDashboard.Configuration",
+            "PRDashboard.LastDirectMentionDiscoveryAt",
+            "PRDashboard.LastMentionedRefreshSucceededAt",
+            "PRDashboard.LastAuthoredMentionReferenceCoverageAt",
+            "PRDashboard.LastAuthoredMentionReferenceCoverageUsername",
+        ]
+        let savedDefaults = defaultsKeys.map { ($0, defaults.object(forKey: $0)) }
+        defer {
+            for (key, value) in savedDefaults {
+                if let value {
+                    defaults.set(value, forKey: key)
+                } else {
+                    defaults.removeObject(forKey: key)
+                }
+            }
+        }
+
+        let emptyIndex = """
+        {
+          "data": {
+            "search": { "nodes": [] },
+            "rateLimit": { "cost": 1, "remaining": 4999, "resetAt": "2026-01-02T01:00:00Z" }
+          }
+        }
+        """.data(using: .utf8)!
+        let session = makeMockGitHubGraphQLSession()
+        MockGitHubGraphQLURLProtocol.reset { request in
+            (Self.httpResponse(for: request, statusCode: 200), emptyIndex)
+        }
+        defer { MockGitHubGraphQLURLProtocol.reset() }
+
+        let provider = BlockingCmuxStatusProvider()
+        defer { provider.release() }
+        let oauthManager = GitHubOAuthManager(
+            loadPersistedAuthState: {
+                AuthState(accessToken: "test-token", username: "tester", authMethod: .pat)
+            },
+            invalidatePersistedAuthCache: {}
+        )
+        let apiClient = GitHubAPIClient(
+            token: "test-token",
+            graphQLEndpoint: "https://example.test/graphql",
+            session: session
+        )
+        let manager = PRManager(
+            apiClient: apiClient,
+            notificationManager: NotificationManager(useSystemNotificationCenter: false),
+            oauthManager: oauthManager,
+            cmuxStatusProvider: provider,
+            loadKeychainSecrets: false
+        )
+        var firstConfig = manager.configuration
+        firstConfig.openAtCmuxFirst = true
+        manager.updateConfiguration(firstConfig)
+        manager.refresh()
+
+        await waitForCondition(timeout: 10) { provider.isEntered }
+        XCTAssertTrue(manager.prList.isLoading, "the in-flight round is loading")
+
+        // An ordinary save: a Slack template change does not alter the collected set.
+        var ordinary = manager.configuration
+        ordinary.slackMessageTemplate = "On it — reviewing now."
+        manager.updateConfiguration(ordinary)
+
+        XCTAssertTrue(
+            manager.prList.isLoading,
+            "an ordinary save must not reset loading or cancel the in-flight round"
+        )
+        XCTAssertNil(manager.lastPublishedOpenPRRoundAt, "nothing has published yet")
+
+        provider.release()
+        await waitForCondition(timeout: 5) { provider.isFinished }
+        // The untouched round finishes and publishes normally.
+        await waitForCondition(timeout: 5) { manager.lastPublishedOpenPRRoundAt != nil }
+        XCTAssertEqual(manager.lastPublishedOpenPRRoundUsername, "tester")
         withExtendedLifetime(manager) {}
     }
 

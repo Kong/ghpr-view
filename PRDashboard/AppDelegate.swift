@@ -1037,8 +1037,23 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             : .failed(context.lastLoad?.problem.map(String.init(describing:)) ?? "views.json could not be read")
         // Team Ops travels with the round: `refresh` publishes it only if this round is presented,
         // so a discarded round cannot replace the window's numbers after the fact.
+        //
+        // The team-wide tables read the **last complete published round**, not the live `prList`:
+        // a refresh repaints `prList` with half-finished incremental frames (an index-only frame
+        // carries new PRs the pass has not observed yet), and those must never be reported as this
+        // round's complete set. The frame-driven list keeps serving the other surfaces; only the
+        // team tables switch source. With no published round yet, the source falls back to the live
+        // list, and `teamOpsOpenSetComplete` reports "not complete".
+        let teamOpsLocal = AppDelegate.makeLocalSnapshot(
+            oauthManager: oauthManager,
+            prManager: prManager,
+            prList: TeamOpsRoundSource.list(
+                published: prManager?.lastPublishedRound?.prList,
+                live: prList
+            )
+        )
         let teamOps = teamOpsRound(
-            local: local,
+            local: teamOpsLocal,
             document: document,
             openSetComplete: teamOpsOpenSetComplete(local: local)
         )
@@ -1206,7 +1221,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private static func makeLocalSnapshot(
         oauthManager: GitHubOAuthManager?,
-        prManager: PRManager?
+        prManager: PRManager?,
+        prList prListOverride: PRList? = nil
     ) -> LocalSnapshot {
         let refreshStatus: String
         let refreshError: String?
@@ -1228,7 +1244,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 buildVersion: appInfoValue("CFBundleVersion"),
                 bundleIdentifier: Bundle.main.bundleIdentifier ?? "unknown",
                 authState: oauthManager?.authState ?? .empty,
-                prList: prManager?.prList ?? .empty,
+                prList: prListOverride ?? prManager?.prList ?? .empty,
                 rateLimitInfo: prManager?.rateLimitInfo ?? .empty,
                 pinnedPRIdentifiers: prManager?.pinnedPRIdentifiers ?? [],
                 minimumApprovalsForReadyToMerge: prManager?.configuration.minimumApprovalsForReadyToMerge ??
