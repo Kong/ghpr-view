@@ -649,19 +649,45 @@ struct StandupBuckets: Equatable, Sendable {
     /// assigned**, not because the team had nothing in each bucket. Every surface must print `—`
     /// for the counts while this is true: "0 blocked" would read as good news.
     var isUnknown: Bool
+    /// Why the three verdict rows cannot be stated, when they cannot. Independent of `isUnknown`:
+    /// that one is about the view's membership, this one about a member's evidence. While this is
+    /// set the `Merged (24h)` count stays a real number — merging is decided by `state`, not by the
+    /// sources listed here.
+    var stageUnknownReason: StandupStageUnknownReason?
 
     init(
         mergedLast24h: [PRKey] = [],
         readyToMerge: [PRKey] = [],
         blocked: [PRKey] = [],
         inReview: [PRKey] = [],
-        isUnknown: Bool = false
+        isUnknown: Bool = false,
+        stageUnknownReason: StandupStageUnknownReason? = nil
     ) {
         self.mergedLast24h = mergedLast24h
         self.readyToMerge = readyToMerge
         self.blocked = blocked
         self.inReview = inReview
         self.isUnknown = isUnknown
+        self.stageUnknownReason = stageUnknownReason
+    }
+}
+
+/// The one sentence that explains a blank standup row, shared by the window and the text report so
+/// the two cannot drift apart.
+enum StandupStageUnknownReason: Equatable, Sendable {
+    /// Visible open pull requests whose stage could not be decided this pass. Counted, not inferred:
+    /// the snapshot cannot tell "this rotation skipped it" from "the read failed", and both are
+    /// simply "not read".
+    case verdictSourcesUnread(affectedCount: Int)
+
+    var message: String {
+        switch self {
+        case .verdictSourcesUnread(let affectedCount):
+            let noun = affectedCount == 1 ? "pull request" : "pull requests"
+            return "This pass did not read everything it needs to state these counts "
+                + "(\(affectedCount) open \(noun) in this view could not be judged), "
+                + "so they are unknown rather than zero."
+        }
     }
 }
 

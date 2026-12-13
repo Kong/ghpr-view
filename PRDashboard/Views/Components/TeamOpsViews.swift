@@ -158,9 +158,19 @@ struct TeamOpsView: View {
             // `isUnknown` is not "empty": the view's membership was never established, so there is
             // no bucket to be in and every count is `—` rather than a reassuring zero.
             bucketRow("Merged (24h)", buckets.mergedLast24h, isUnknown: buckets.isUnknown)
-            bucketRow("Ready to merge", buckets.readyToMerge, isUnknown: buckets.isUnknown)
-            bucketRow("Blocked", buckets.blocked, isUnknown: buckets.isUnknown)
-            bucketRow("In review", buckets.inReview, isUnknown: buckets.isUnknown)
+            // The three verdict rows also go blank when a visible open PR's merge-decision sources
+            // were not all read: its stage was a fold, not a finding. Merging is decided by `state`,
+            // so the first row keeps its number.
+            let verdictIsUnknown = buckets.isUnknown || buckets.stageUnknownReason != nil
+            bucketRow("Ready to merge", buckets.readyToMerge, isUnknown: verdictIsUnknown)
+            bucketRow("Blocked", buckets.blocked, isUnknown: verdictIsUnknown)
+            bucketRow("In review", buckets.inReview, isUnknown: verdictIsUnknown)
+            if let reason = buckets.stageUnknownReason, !buckets.isUnknown {
+                // The same sentence the text report prints, so the two surfaces cannot disagree.
+                Text(reason.message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 

@@ -764,6 +764,118 @@ final class TeamOpsAggregatorTests: XCTestCase {
         XCTAssertTrue(summary.standupBuckets.mergedLast24h.isEmpty)
     }
 
+    // A queued, approved PR is `ready` once GitHub has answered every merge-decision source. With a
+    // source missing the engine folds it into `.inReview`, so bucketing it would turn a guess into
+    // a count — the rows go `—` instead.
+    private func queuedApprovedPR(_ number: Int, incomplete: Set<SourceKind> = []) -> PRSnapshot {
+        var snapshot = pr(
+            number,
+            reviewers: ["alice"],
+            verdicts: ["alice": ReviewerVerdict(state: .approved)],
+            incomplete: incomplete
+        )
+        snapshot.inMergeQueue = true
+        return snapshot
+    }
+
+    private func standupSection(_ markdown: String) -> String {
+        markdown.components(separatedBy: "## Standup").last ?? ""
+    }
+
+    func testAVisibleOpenPRMissingItsCIReadBlanksTheVerdictRowsButNotTheMergedCount() {
+        let fixture = [queuedApprovedPR(1, incomplete: [.ci])]
+
+        let summary = TeamOpsAggregator.summary(input(fixture))
+        let buckets = summary.standupBuckets
+
+        XCTAssertEqual(buckets.stageUnknownReason, .verdictSourcesUnread(affectedCount: 1))
+        XCTAssertFalse(buckets.isUnknown, "the view's membership is known; one member's evidence is not")
+        XCTAssertTrue(buckets.readyToMerge.isEmpty, "a folded stage must never be counted as ready")
+        XCTAssertTrue(buckets.inReview.isEmpty)
+
+        let standup = standupSection(TeamOpsRenderer.markdown(summary))
+        XCTAssertTrue(standup.contains("- ready to merge: —"), standup)
+        XCTAssertTrue(standup.contains("- blocked: —"), standup)
+        XCTAssertTrue(standup.contains("- in review: —"), standup)
+        XCTAssertTrue(standup.contains("- merged (24h): 0"), "merging is decided by state and stays a number")
+        XCTAssertTrue(standup.contains("1 open pull request in this view could not be judged"), standup)
+    }
+
+    func testCompletingTheUnreadCIReadBringsTheVerdictRowsBack() {
+        XCTAssertNotNil(
+            TeamOpsAggregator.summary(input([queuedApprovedPR(1, incomplete: [.ci])])).standupBuckets.stageUnknownReason
+        )
+
+        let complete = TeamOpsAggregator.summary(input([queuedApprovedPR(1)]))
+
+        XCTAssertNil(complete.standupBuckets.stageUnknownReason)
+        XCTAssertEqual(complete.standupBuckets.readyToMerge.map(\.display), ["Kong/kong#1"])
+        let standup = standupSection(TeamOpsRenderer.markdown(complete))
+        XCTAssertFalse(standup.contains("- ready to merge: —"), standup)
+    }
+
+    func testAGapOnAFilteredOutPRDoesNotBlankTheVerdictRows() {
+        let visible = pr(1, reviewers: ["alice"])
+        let filteredAway = queuedApprovedPR(2, incomplete: [.ci])
+
+        let summary = TeamOpsAggregator.summary(input([visible, filteredAway], visible: [PRKey(visible)]))
+
+        XCTAssertNil(summary.standupBuckets.stageUnknownReason, "a PR nobody is looking at cannot blank the rows")
+    }
+
+    func testAMergedPRWithEverySourceMissingLeavesTheVerdictRowsNumbered() {
+        // Merged PRs are observed once and then only on rotation, so every source is missing. They
+        // are decided by `state`, not by those sources: blanking the rows would make the standup
+        // unknown forever for any team that merged something yesterday.
+        let merged = pr(1, state: .merged, mergedHoursAgo: 2, incomplete: Set(SourceKind.allCases))
+
+        let summary = TeamOpsAggregator.summary(input([merged]))
+
+        XCTAssertNil(summary.standupBuckets.stageUnknownReason)
+        XCTAssertEqual(summary.standupBuckets.mergedLast24h.count, 1)
+        let standup = standupSection(TeamOpsRenderer.markdown(summary))
+        XCTAssertTrue(standup.contains("- merged (24h): 1"), standup)
+        XCTAssertTrue(standup.contains("- ready to merge: 0"), standup)
+    }
+
+    func testAnOrdinaryRoundLeavesTheVerdictRowsNumbered() {
+        let fixture = [
+            queuedApprovedPR(1),
+            pr(2, reviewers: ["bob"], verdicts: ["bob": ReviewerVerdict(state: .changesRequested)]),
+        ]
+
+        let buckets = TeamOpsAggregator.summary(input(fixture)).standupBuckets
+
+        XCTAssertNil(buckets.stageUnknownReason)
+        XCTAssertEqual(buckets.readyToMerge.count, 1)
+        XCTAssertEqual(buckets.blocked.count, 1)
+        XCTAssertEqual(buckets.inReview.count, 0)
+    }
+
+    func testAVisibleOpenPRWhoseTimelineWasNeverAskedBlanksTheVerdictRows() {
+        // "Not asked" writes no `.timeline` gap, so the incompleteness set looks clean while
+        // `unassignedReview` still cannot be judged. The verdict is a guess either way.
+        var snapshot = pr(
+            1,
+            reviewers: ["alice"],
+            verdicts: ["alice": ReviewerVerdict(state: .approved)]
+        )
+        snapshot.timelineInspected = false
+
+        let summary = TeamOpsAggregator.summary(input([snapshot]))
+
+        XCTAssertEqual(summary.standupBuckets.stageUnknownReason, .verdictSourcesUnread(affectedCount: 1))
+        XCTAssertFalse(summary.standupBuckets.isUnknown)
+    }
+
+    func testAVisibleOpenPRMissingItsConversationReadBlanksTheVerdictRows() {
+        // Without conversation comments `lastHumanActivityAt` is nil, so the `stale` blocker is
+        // skipped and a long-idle PR would be counted as if it were fine.
+        let summary = TeamOpsAggregator.summary(input([queuedApprovedPR(1, incomplete: [.conversationComments])]))
+
+        XCTAssertEqual(summary.standupBuckets.stageUnknownReason, .verdictSourcesUnread(affectedCount: 1))
+    }
+
     // MARK: - Determinism
 
     func testSameInputProducesTheSameSummaryTwice() {

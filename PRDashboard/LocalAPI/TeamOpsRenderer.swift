@@ -83,10 +83,13 @@ enum TeamOpsRenderer {
         // the buckets were never filled, so the counts are `—` for the same reason the cards are.
         let standup = summary.standupBuckets
         let unknownStandup = TeamOpsCardFormat.placeholder
+        // The three verdict rows are blank when a visible open PR's merge-decision sources were not
+        // all read, even though the membership itself was known.
+        let verdictPlaceholder = standup.isUnknown || standup.stageUnknownReason != nil
         lines.append("- merged (24h): \(standup.isUnknown ? unknownStandup : "\(standup.mergedLast24h.count)")")
-        lines.append("- ready to merge: \(standup.isUnknown ? unknownStandup : "\(standup.readyToMerge.count)")")
-        lines.append("- blocked: \(standup.isUnknown ? unknownStandup : "\(standup.blocked.count)")")
-        lines.append("- in review: \(standup.isUnknown ? unknownStandup : "\(standup.inReview.count)")")
+        lines.append("- ready to merge: \(verdictPlaceholder ? unknownStandup : "\(standup.readyToMerge.count)")")
+        lines.append("- blocked: \(verdictPlaceholder ? unknownStandup : "\(standup.blocked.count)")")
+        lines.append("- in review: \(verdictPlaceholder ? unknownStandup : "\(standup.inReview.count)")")
 
         if standup.isUnknown {
             lines.append("")
@@ -95,6 +98,10 @@ enum TeamOpsRenderer {
                 "> The cards and the standup describe this view's filtered set, and that set was "
                     + "not established for this pass, so their numbers are unknown rather than zero."
             )
+        } else if let reason = standup.stageUnknownReason {
+            lines.append("")
+            // The window prints this same sentence; keeping one copy means they cannot drift.
+            lines.append("> \(reason.message)")
         }
 
         if !summary.degradedMembers.isEmpty {

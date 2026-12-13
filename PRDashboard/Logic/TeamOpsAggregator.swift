@@ -349,6 +349,14 @@ enum TeamOpsAggregator {
         // carried as such rather than drawn as four zeroes.
         guard membershipKnown else { return StandupBuckets(isUnknown: true) }
         var buckets = StandupBuckets()
+        // Visible open PRs whose stage this pass cannot decide. They are left out of the three
+        // verdict buckets — the engine folded their guess into one of them — and the count is what
+        // the explanation reports. Merged and closed PRs are judged by `state`, not by these
+        // sources, so they never appear here.
+        let unjudgeable = visibleAssessments.filter { $0.pr.state == .open && !$0.pr.stageIsDecidable }
+        if !unjudgeable.isEmpty {
+            buckets.stageUnknownReason = .verdictSourcesUnread(affectedCount: unjudgeable.count)
+        }
         let mergedByKey = Dictionary(
             allPRs.map { (PRKey($0), $0.mergedAt) },
             uniquingKeysWith: { first, _ in first }
@@ -356,6 +364,10 @@ enum TeamOpsAggregator {
 
         for assessed in visibleAssessments {
             let key = PRKey(assessed.pr)
+            // Bucketing one of these would turn a fold into a count: the engine keeps a stale
+            // blocker list or reports `.inReview` when a source that can change the verdict was
+            // not read. The row is blank instead, and `stageUnknownReason` says why.
+            if assessed.pr.state == .open && !assessed.pr.stageIsDecidable { continue }
             switch assessed.assessment.stage {
             case .merged:
                 // `mergedAt == nil` on a merged PR means the time is unknown: skipping the bucket is

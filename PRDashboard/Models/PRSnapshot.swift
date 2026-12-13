@@ -242,6 +242,21 @@ struct PRSnapshot: Equatable, Codable, Sendable {
         !incompleteSources.isDisjoint(with: Self.mergeDecisionSources)
     }
 
+    /// Sources that can produce or hide a blocker verdict, not just the merge verdict. Two sit
+    /// outside the merge decision: an unread `.timeline` leaves `reviewStartAt` nil, so
+    /// `unassignedReview` is skipped; an unread `.conversationComments` leaves
+    /// `lastHumanActivityAt` nil, so `stale` is skipped. Both are "we under-reported", not "no
+    /// blocker", so a verdict that rests on them cannot be stated.
+    static let stageDecisionSources: Set<SourceKind> = mergeDecisionSources
+        .union([.timeline, .conversationComments])
+
+    /// Whether this PR's blocker verdict can be concluded at all. `timelineInspected == false` is
+    /// "this pass did not ask", which writes no `.timeline` gap but leaves the same blind spot, so
+    /// it is folded in here once instead of being re-remembered by every caller.
+    var stageIsDecidable: Bool {
+        timelineInspected && incompleteSources.isDisjoint(with: Self.stageDecisionSources)
+    }
+
     func isAuthor(_ login: String) -> Bool {
         guard let authorLogin else { return false }
         return authorLogin.caseInsensitiveCompare(login) == .orderedSame
