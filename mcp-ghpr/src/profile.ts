@@ -242,7 +242,7 @@ export function scanExactRevisions(text: string): ExactRevision[] {
         i = k + 1;
       } else {
         // A string value under a `revision` key means the producer already chose a string form; the
-        // MCP rejects that rather than guess (see `resolveExactRevision`).
+        // MCP records it and still checks it is a plain decimal below, rather than trusting it.
         if (top().kind === "object" && top().key === "revision") {
           found.push({ path: currentPath("revision"), digits: value });
         }
@@ -265,44 +265,6 @@ export function scanExactRevisions(text: string): ExactRevision[] {
     i += 1;
   }
   return found;
-}
-
-/**
- * Resolves the single exact revision a response carries, or throws a clear refusal.
- *
- * Exactly one revision is expected on these responses (`profiles_list`, `profile_use`, `team_*`), and
- * it must sit at one of `EXACT_REVISION_PATHS`. Zero, more than one, a non-decimal token, or an
- * unexpected path all mean the MCP cannot state the revision the app would accept — so it fails
- * rather than fall back to a rounded number that would silently break every write.
- */
-export function resolveExactRevision(text: string): string {
-  const found = scanExactRevisions(text);
-  if (found.length === 0) {
-    throw new ProfileToolError(
-      "The PRDashboard response did not include a revision, so this request cannot be prepared safely.",
-      "invalid_response",
-    );
-  }
-  if (found.length > 1) {
-    throw new ProfileToolError(
-      `The PRDashboard response carried ${found.length} revisions; refusing to guess which one to use.`,
-      "invalid_response",
-    );
-  }
-  const [only] = found;
-  if (!EXACT_REVISION_PATHS.has(only.path)) {
-    throw new ProfileToolError(
-      "The PRDashboard response put a revision at an unexpected place; this MCP does not know how to read it safely.",
-      "invalid_response",
-    );
-  }
-  if (!/^\d+$/.test(only.digits)) {
-    throw new ProfileToolError(
-      "The PRDashboard reported a revision that is not a plain decimal integer.",
-      "invalid_response",
-    );
-  }
-  return only.digits;
 }
 
 /**

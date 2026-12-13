@@ -346,6 +346,196 @@ final class ProfileSocketEndToEndTests: XCTestCase {
         XCTAssertTrue(run.stdout.contains("Now using team-kong"), run.stdout)
     }
 
+    // MARK: - MCP → CLI: one exact revision across the language boundary
+
+    /// `2^53 + 1` is the first integer a JSON number cannot hold, and every FNV1a revision above
+    /// `2^53` is just as unreachable. The seed is nudged until the file's own hash clears it, so the
+    /// test exercises a real revision of this store rather than a hand-written constant.
+    private static let firstUnrepresentable: UInt64 = (1 << 53) + 1
+
+    private func seedRevisionPastJSONNumbers() throws -> UInt64 {
+        var attempt = 0
+        while true {
+            let current = try revision()
+            if current >= Self.firstUnrepresentable { return current }
+            var document = store.snapshot().document
+            // Any change to the stored bytes moves the hash; the name is the cheapest one that
+            // keeps every other field (and every other test's fixture) intact.
+            document.profiles[0].name = "Personal \(attempt)"
+            _ = try store.applyProfiles(document, expectedRevision: current)
+            attempt += 1
+            XCTAssertLessThan(attempt, 64, "the file hash never cleared 2^53 in 64 tries")
+            if attempt >= 64 { return current }
+        }
+    }
+
+    private var repositoryRoot: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+    }
+
+    /// The shipped MCP server. `mcp-ghpr/dist` is a build product: `make build-mcp`.
+    private var mcpEntry: URL {
+        repositoryRoot.appendingPathComponent("mcp-ghpr/dist/index.js")
+    }
+
+    /// The app is launched by Finder, so its PATH rarely holds `node`; look where a shell would.
+    private var nodeExecutable: URL? {
+        var candidates: [URL] = []
+        let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        candidates += path.split(separator: ":").map {
+            URL(fileURLWithPath: String($0)).appendingPathComponent("node")
+        }
+        candidates += [
+            URL(fileURLWithPath: "/opt/homebrew/bin/node"),
+            URL(fileURLWithPath: "/usr/local/bin/node"),
+            URL(fileURLWithPath: NSHomeDirectory() + "/.volta/bin/node")
+        ]
+        let nvm = URL(fileURLWithPath: NSHomeDirectory() + "/.nvm/versions/node")
+        if let versions = try? FileManager.default.contentsOfDirectory(at: nvm, includingPropertiesForKeys: nil) {
+            candidates += versions.sorted { $0.path > $1.path }
+                .map { $0.appendingPathComponent("bin/node") }
+        }
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
+
+    /// Runs one `list_profiles` call through the real MCP process and hands back its printed text.
+    ///
+    /// This is the language boundary the rounding bug lived on: the app writes a bare 64-bit JSON
+    /// number, Node's `JSON.parse` rounds it, and whatever the tool prints is what a model would use
+    /// for the next write. Nothing here stubs the parser or the socket.
+    private func mcpListProfilesText(node: URL) throws -> String {
+        let initialize = """
+        {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"e2e","version":"0"}}}
+        """
+        let initialized = #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+        let call = #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_profiles","arguments":{}}}"#
+        let result = try runProcess(
+            node,
+            [mcpEntry.path],
+            environment: [
+                "GHPR_SOCKET_PATH": socketURL.path,
+                "HOME": NSHomeDirectory(),
+                "PATH": ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
+            ],
+            standardInput: [initialize, initialized, call].joined(separator: "\n") + "\n"
+        )
+        XCTAssertEqual(result.status, 0, result.stderr)
+        let messages = result.stdout
+            .split(separator: "\n")
+            .compactMap { line -> [String: Any]? in
+                guard let data = line.data(using: .utf8) else { return nil }
+                return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            }
+        let answer = try XCTUnwrap(
+            messages.first { ($0["id"] as? Int) == 2 },
+            "no answer to list_profiles; got \(result.stdout) \(result.stderr)"
+        )
+        let payload = try XCTUnwrap(answer["result"] as? [String: Any], "\(answer)")
+        XCTAssertNil(payload["isError"], "\(answer)")
+        let content = try XCTUnwrap(payload["content"] as? [[String: Any]])
+        return try XCTUnwrap(content.first?["text"] as? String)
+    }
+
+    /// The child runs on a background queue while this thread keeps the run loop turning, because the
+    /// socket server answers on the main actor (same reason `send` does).
+    private func runProcess(
+        _ executable: URL,
+        _ arguments: [String],
+        environment: [String: String],
+        standardInput: String
+    ) throws -> (status: Int32, stdout: String, stderr: String) {
+        var result: (Int32, String, String)?
+        DispatchQueue.global().async {
+            let process = Process()
+            process.executableURL = executable
+            process.arguments = arguments
+            process.environment = environment
+            let out = Pipe(), err = Pipe(), input = Pipe()
+            process.standardOutput = out
+            process.standardError = err
+            process.standardInput = input
+            do {
+                try process.run()
+            } catch {
+                result = (-1, "", "\(error)")
+                return
+            }
+            input.fileHandleForWriting.write(Data(standardInput.utf8))
+            input.fileHandleForWriting.closeFile()
+            // Both pipes drain at once: reading one to EOF first deadlocks once the child fills the
+            // other.
+            let group = DispatchGroup()
+            var stdout = Data(), stderr = Data()
+            group.enter()
+            DispatchQueue.global().async { stdout = out.fileHandleForReading.readDataToEndOfFile(); group.leave() }
+            group.enter()
+            DispatchQueue.global().async { stderr = err.fileHandleForReading.readDataToEndOfFile(); group.leave() }
+            if group.wait(timeout: .now() + 60) != .success { process.terminate() }
+            process.waitUntilExit()
+            group.wait()
+            result = (
+                process.terminationStatus,
+                String(decoding: stdout, as: UTF8.self),
+                String(decoding: stderr, as: UTF8.self)
+            )
+        }
+        let deadline = Date().addingTimeInterval(70)
+        while result == nil && Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        }
+        let finished = try XCTUnwrap(result, "the MCP process did not finish within 70s")
+        return (finished.0, finished.1, finished.2)
+    }
+
+    /// The whole chain Jonathan asked for, with nothing stubbed on either side of the boundary: the
+    /// revision the store really holds (> 2^53) → the real MCP process's `list_profiles` text → that
+    /// exact string, verbatim, as `profile use --revision` → the write lands and moves the file.
+    ///
+    /// The CLI half runs `GHPRCLI.run` in-process rather than the `ghpr` binary: the `ghpr` scheme
+    /// does not compile on this tree (its source phase omits `ProfileStore.swift`, `PRSnapshot.swift`
+    /// and `TeamOpsAggregator.swift` while including `ProfilesService.swift`) — a pre-existing target
+    /// membership defect, unrelated to this change. `GHPRCLI.run` is the same argument parser, the
+    /// same request builder and the same socket client the binary calls.
+    func testTheMCPPrintsARevisionTheCLIAcceptsByCAS() throws {
+        let node = try XCTUnwrap(nodeExecutable, "node is not installed where a shell would find it")
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: mcpEntry.path),
+            "the MCP server is not built at \(mcpEntry.path); run `make build-mcp`"
+        )
+
+        let exact = try seedRevisionPastJSONNumbers()
+        XCTAssertGreaterThanOrEqual(exact, Self.firstUnrepresentable)
+        // What `JSON.parse` alone would have produced: a proof that this test is not asserting a
+        // value a plain number could already hold.
+        let rounded = UInt64(Double(exact))
+        XCTAssertNotEqual(rounded, exact, "the seeded revision must be one a JSON number cannot hold")
+
+        let printed = try mcpListProfilesText(node: node)
+        XCTAssertTrue(
+            printed.contains("revision \(exact)"),
+            "the MCP must print every digit, not \(rounded): \(printed)"
+        )
+
+        // The printed header is the only thing a model has to work with; take the digits back out of
+        // it and hand them over exactly as printed.
+        let digits = try XCTUnwrap(
+            printed.split(separator: "\n").first
+                .map { line -> String in
+                    let parts = line.components(separatedBy: " · ")
+                    return parts[0].replacingOccurrences(of: "revision ", with: "")
+                },
+            printed
+        )
+        XCTAssertEqual(digits, "\(exact)", "the header carries the exact revision: \(printed)")
+
+        let run = try runCLI(["profile", "use", "team-kong", "--revision", digits])
+        XCTAssertEqual(run.code, GHPRCLIExitCode.success.rawValue, run.stderr)
+        XCTAssertEqual(try activeProfile(), "team-kong", "the CAS-switch landed")
+        XCTAssertNotEqual(try revision(), exact, "and it really wrote: the file revision moved")
+    }
+
     // MARK: - §3.3 over a real socket: A → B → A
 
     /// The process-internal path the other suites can only approximate: a real socket `profile_use`
