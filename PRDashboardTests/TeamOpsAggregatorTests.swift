@@ -11,6 +11,7 @@ final class TeamOpsAggregatorTests: XCTestCase {
     private func input(
         _ prs: [PRSnapshot],
         visible: Set<PRKey>? = nil,
+        membershipKnown: Bool = true,
         members: [String] = ["alice", "bob", "carol"],
         ciThreshold: Int = 3,
         rules: BlockerRules = BlockerRules()
@@ -24,6 +25,7 @@ final class TeamOpsAggregatorTests: XCTestCase {
             ),
             allPRs: prs,
             visiblePRIDs: visible ?? Set(prs.map(PRKey.init)),
+            visibleMembershipKnown: membershipKnown,
             rules: rules,
             // Explicit, not a default: a caller must state what the sync did, so "forgot to pass
             // it" cannot masquerade as "no sync was attempted".
@@ -162,6 +164,58 @@ final class TeamOpsAggregatorTests: XCTestCase {
         XCTAssertEqual(bob?.openReviews, 3)
     }
 
+    // MARK: - An unread view is not an empty one (Codex review, PR #38)
+
+    /// The workspace hands the aggregator the same empty hit set for "this view filtered everything
+    /// out" and "this view was never read". Only `visibleMembershipKnown` tells them apart, and an
+    /// unread view must not turn into `0 blocked` — the most reassuring lie on the screen.
+    func testAnUnknownViewMembershipBlanksTheCardsAndStandupButNotTheTeamTables() {
+        let fixture = (1...3).map { pr($0, reviewers: ["bob"]) }
+
+        let summary = TeamOpsAggregator.summary(
+            input(fixture, visible: [], membershipKnown: false, members: ["alice", "bob"])
+        )
+
+        XCTAssertEqual(summary.cards.active, .incomplete)
+        XCTAssertEqual(summary.cards.blocked, .incomplete)
+        XCTAssertEqual(summary.cards.readyToMerge, .incomplete)
+        XCTAssertEqual(summary.cards.medianReviewWait, .incomplete)
+        XCTAssertTrue(summary.standupBuckets.isUnknown, "empty lists here mean 'no bucket', not 'nothing today'")
+        XCTAssertEqual(summary.standupBuckets.bucketsTotal, 0)
+        // The team-wide tables never read the filter, so an unknown view cannot take them away.
+        XCTAssertEqual(summary.reviewLoad.first { $0.login == "bob" }?.openReviews, 3)
+        XCTAssertTrue(summary.incompleteSources.isEmpty, "an unknown filter is not a source gap")
+    }
+
+    /// The opposite mistake: a view that really filtered everything out is known to be empty, and
+    /// `0` is then the truth. `noSamples` for the median is the existing answer, not `0h`.
+    func testAKnownEmptyViewStillReportsZeroAndNoSamples() {
+        let fixture = (1...3).map { pr($0, reviewers: ["bob"]) }
+
+        let summary = TeamOpsAggregator.summary(input(fixture, visible: [], membershipKnown: true))
+
+        XCTAssertEqual(summary.cards.active, .value(0))
+        XCTAssertEqual(summary.cards.blocked, .value(0))
+        XCTAssertEqual(summary.cards.readyToMerge, .value(0))
+        XCTAssertEqual(summary.cards.medianReviewWait, .noSamples)
+        XCTAssertFalse(summary.standupBuckets.isUnknown)
+        XCTAssertEqual(summary.standupBuckets.bucketsTotal, 0)
+    }
+
+    /// A view whose rows arrived with a gap is still drawn from those rows: that is a lower bound
+    /// the person can act on, and the card's own source gate says which number is unknown. This is
+    /// deliberately different from an unknown filter set, which supports no number at all.
+    func testAGappedButKnownViewStillShowsTheLowerBoundOfItsRows() {
+        let fixture = [pr(1, reviewers: ["bob"], incomplete: [.ci])]
+        let visible = Set([PRKey(fixture[0])])
+
+        let summary = TeamOpsAggregator.summary(input(fixture, visible: visible, membershipKnown: true))
+
+        XCTAssertEqual(summary.cards.active, .value(1), "the row exists, so the count is a fact")
+        XCTAssertEqual(summary.cards.blocked, .incomplete, "the merge verdict is not known for it")
+        XCTAssertFalse(summary.standupBuckets.isUnknown, "the membership is known; only a source is missing")
+    }
+
     func testReviewLoadRecommendsTheLeastBusyMembersUsingTheFullSet() {
         // Five open reviews for bob meets the "busy" threshold; the filter hides four of them.
         let fixture = (1...5).map { pr($0, reviewers: ["bob"]) }
@@ -274,6 +328,27 @@ final class TeamOpsAggregatorTests: XCTestCase {
         XCTAssertFalse(markdown.contains("0 open"))
         XCTAssertTrue(markdown.contains("@alice: — open, — overdue"))
         XCTAssertFalse(markdown.contains("recommended"))
+    }
+
+    /// The report has to say the same thing the window does: an unread view is `—`, never four
+    /// zeroes, and the reason sits under the numbers instead of being left to the reader.
+    func testTheRenderedReportPrintsAnUnknownViewScopeAsADashNotZero() {
+        let fixture = [pr(1, reviewers: ["alice"])]
+
+        let markdown = TeamOpsRenderer.markdown(
+            TeamOpsAggregator.summary(input(fixture, visible: [], membershipKnown: false, members: ["alice"]))
+        )
+
+        XCTAssertTrue(markdown.contains("- active: —"))
+        XCTAssertTrue(markdown.contains("- blocked: —"))
+        XCTAssertTrue(markdown.contains("- ready to merge: —"))
+        XCTAssertTrue(markdown.contains("- median review wait: —"))
+        XCTAssertTrue(markdown.contains("- merged (24h): —"), "the standup uses the same placeholder")
+        XCTAssertTrue(markdown.contains("- in review: —"))
+        XCTAssertFalse(markdown.contains("- active: 0"))
+        XCTAssertTrue(markdown.contains("not established for this pass"),
+                      "`—` needs its reason, or it reads as nothing to report")
+        XCTAssertTrue(markdown.contains("@alice: 1 open"), "the team-wide table is untouched")
     }
 
     func testTheRenderedReportPrintsOnlyTheUnknownOverdueAsADash() {

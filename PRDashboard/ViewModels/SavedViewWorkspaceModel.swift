@@ -70,6 +70,11 @@ final class SavedViewWorkspaceModel: ObservableObject {
             teamContext: round.teamContext,
             allPRs: round.allPRs,
             visiblePRIDs: visible,
+            // An empty hit set is only a fact about the view when the view has rows to show. An
+            // unread view (not yet evaluated, loading, failed, membership unknown) hands over the
+            // same empty set, and the aggregator must not turn that into `0 blocked`. The phase is
+            // the only thing that distinguishes the two, so it is answered here and nowhere else.
+            visibleMembershipKnown: columns.phase.rowsAreMeaningful,
             rules: round.rules,
             syncOutcome: round.syncOutcome,
             now: round.now,

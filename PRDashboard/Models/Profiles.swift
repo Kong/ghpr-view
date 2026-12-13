@@ -641,17 +641,23 @@ struct StandupBuckets: Equatable, Sendable {
     var readyToMerge: [PRKey]
     var blocked: [PRKey]
     var inReview: [PRKey]
+    /// The view's membership was not known, so the four lists are empty **because nothing could be
+    /// assigned**, not because the team had nothing in each bucket. Every surface must print `—`
+    /// for the counts while this is true: "0 blocked" would read as good news.
+    var isUnknown: Bool
 
     init(
         mergedLast24h: [PRKey] = [],
         readyToMerge: [PRKey] = [],
         blocked: [PRKey] = [],
-        inReview: [PRKey] = []
+        inReview: [PRKey] = [],
+        isUnknown: Bool = false
     ) {
         self.mergedLast24h = mergedLast24h
         self.readyToMerge = readyToMerge
         self.blocked = blocked
         self.inReview = inReview
+        self.isUnknown = isUnknown
     }
 }
 
@@ -679,6 +685,18 @@ struct TeamOpsInput: Equatable, Sendable {
     var allPRs: [PRSnapshot]
     /// The filter's hit set. Cards and standup buckets follow it; the tables do not.
     var visiblePRIDs: Set<PRKey>
+    /// Whether `visiblePRIDs` is a **fact** about this view, or merely the empty set that an
+    /// unread view hands over.
+    ///
+    /// The two are not the same statement: a view whose membership was never established
+    /// (`.notYetEvaluated`, `.loading`, `.failed`, `.membershipUnknown`) has no rows, and reading
+    /// that as "this view is empty" turns "we have not looked" into "nothing is blocked" — the
+    /// most reassuring lie on the screen. The workspace answers this from
+    /// `SavedViewPhase.rowsAreMeaningful` and nowhere else, so the two places cannot drift.
+    ///
+    /// Deliberately has no default, for the same reason as `syncOutcome`: a caller that forgets it
+    /// would compile and quietly claim the filter set is known.
+    var visibleMembershipKnown: Bool
     var rules: BlockerRules
     /// What happened to the team-roster sync in this pass. Passed in rather than observed, so the
     /// roster precedence stays a pure function of the input.
@@ -699,6 +717,7 @@ struct TeamOpsInput: Equatable, Sendable {
         teamContext: TeamContext,
         allPRs: [PRSnapshot],
         visiblePRIDs: Set<PRKey>,
+        visibleMembershipKnown: Bool,
         rules: BlockerRules = BlockerRules(),
         syncOutcome: TeamSyncOutcome,
         now: Date,
@@ -708,6 +727,7 @@ struct TeamOpsInput: Equatable, Sendable {
         self.teamContext = teamContext
         self.allPRs = allPRs
         self.visiblePRIDs = visiblePRIDs
+        self.visibleMembershipKnown = visibleMembershipKnown
         self.rules = rules
         self.syncOutcome = syncOutcome
         self.now = now

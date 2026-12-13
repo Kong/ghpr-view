@@ -151,26 +151,33 @@ struct TeamOpsView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Standup walk")
                 .font(.headline)
-            bucketRow("Merged (24h)", buckets.mergedLast24h)
-            bucketRow("Ready to merge", buckets.readyToMerge)
-            bucketRow("Blocked", buckets.blocked)
-            bucketRow("In review", buckets.inReview)
+            // `isUnknown` is not "empty": the view's membership was never established, so there is
+            // no bucket to be in and every count is `—` rather than a reassuring zero.
+            bucketRow("Merged (24h)", buckets.mergedLast24h, isUnknown: buckets.isUnknown)
+            bucketRow("Ready to merge", buckets.readyToMerge, isUnknown: buckets.isUnknown)
+            bucketRow("Blocked", buckets.blocked, isUnknown: buckets.isUnknown)
+            bucketRow("In review", buckets.inReview, isUnknown: buckets.isUnknown)
         }
     }
 
-    private func bucketRow(_ title: String, _ keys: [PRKey]) -> some View {
+    private func bucketRow(_ title: String, _ keys: [PRKey], isUnknown: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(title)
                 .font(.callout)
                 .frame(width: 130, alignment: .leading)
-            Text("\(keys.count)")
+            Text(isUnknown ? TeamOpsCardFormat.placeholder : "\(keys.count)")
                 .font(.callout.monospacedDigit())
-            Text(keys.map(\.display).joined(separator: ", "))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .foregroundStyle(isUnknown ? .secondary : .primary)
+            if !isUnknown {
+                Text(keys.map(\.display).joined(separator: ", "))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
             Spacer()
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(isUnknown ? TeamOpsCardFormat.placeholder : "\(keys.count)")
     }
 
     // MARK: - Small helpers

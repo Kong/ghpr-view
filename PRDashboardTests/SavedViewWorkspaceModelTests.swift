@@ -64,6 +64,78 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
                        "only the view's row counts as active; #2 is outside this view's hit set")
     }
 
+    /// Codex review on PR #38: the four phases that draw no rows hand the same empty hit set to the
+    /// aggregator as a genuinely empty view. Reading them as "nothing is blocked" is a false
+    /// reassurance, so the cards and standup must be `—` — while the team-wide tables stay.
+    func testTeamOpsOfAnUnreadViewIsUnknownRatherThanZero() {
+        let (model, coordinator, _) = makeModel()
+        model.setTeamOpsRound(SavedViewWorkspaceModel.TeamOpsRound(
+            profileID: "team",
+            teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")]),
+            allPRs: [PRSnapshot(repo: "kong/kong", number: 1)],
+            rules: BlockerRules(),
+            syncOutcome: .notAttempted,
+            now: Date(timeIntervalSince1970: 1_700_000_000),
+            calendar: Calendar(identifier: .gregorian)
+        ))
+
+        let phases: [(String, SavedViewLoadState, Bool)] = [
+            ("not yet evaluated", .notYetRequested, true),
+            ("loading", .loading, true),
+            ("failed", .failed("boom"), true),
+            ("membership unknown", .received, false),
+        ]
+        for (name, load, membershipKnown) in phases {
+            coordinator.update(
+                views: [definition("alpha")],
+                evaluation: round([evaluation("alpha", prs: [], membershipKnown: membershipKnown)]),
+                load: load
+            )
+
+            let summary = model.teamOps(for: "alpha")
+            XCTAssertNotNil(summary, name)
+            XCTAssertEqual(TeamOpsCardFormat.text(summary?.cards.active ?? .value(0)), "—", name)
+            XCTAssertEqual(TeamOpsCardFormat.text(summary?.cards.blocked ?? .value(0)), "—", name)
+            XCTAssertEqual(summary?.standupBuckets.isUnknown, true, name)
+            XCTAssertEqual(summary?.reviewLoad.map(\.login), ["alice"],
+                           "\(name): the team-wide table does not depend on the view's rows")
+        }
+    }
+
+    /// The other side of the same coin: a view that really matched nothing is known to be empty,
+    /// so `0` is the answer — and a view whose rows arrived with a gap keeps the rows it has.
+    func testTeamOpsOfAKnownEmptyOrGappedViewStillHasNumbers() {
+        let (model, coordinator, _) = makeModel()
+        model.setTeamOpsRound(SavedViewWorkspaceModel.TeamOpsRound(
+            profileID: "team",
+            teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")]),
+            allPRs: [PRSnapshot(repo: "kong/kong", number: 1)],
+            rules: BlockerRules(),
+            syncOutcome: .notAttempted,
+            now: Date(timeIntervalSince1970: 1_700_000_000),
+            calendar: Calendar(identifier: .gregorian)
+        ))
+
+        coordinator.update(
+            views: [definition("alpha")],
+            evaluation: round([evaluation("alpha", prs: [])]),
+            load: .received
+        )
+        let knownEmpty = model.teamOps(for: "alpha")
+        XCTAssertEqual(TeamOpsCardFormat.text(knownEmpty?.cards.active ?? .incomplete), "0")
+        XCTAssertEqual(knownEmpty?.standupBuckets.isUnknown, false)
+
+        coordinator.update(
+            views: [definition("alpha")],
+            evaluation: round([evaluation("alpha", prs: [1], incompleteSources: ["ci"])]),
+            load: .received
+        )
+        let gapped = model.teamOps(for: "alpha")
+        XCTAssertEqual(TeamOpsCardFormat.text(gapped?.cards.active ?? .incomplete), "1",
+                       "the row is there; its count is a fact even when another source is missing")
+        XCTAssertEqual(gapped?.standupBuckets.isUnknown, false)
+    }
+
     private func evaluation(_ id: String, prs: [Int], blockersAt: Set<Int> = [],
                             membershipKnown: Bool = true, incompleteSources: [String] = []) -> SavedViewEvaluation {
         SavedViewEvaluation(

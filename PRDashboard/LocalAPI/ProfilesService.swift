@@ -144,6 +144,9 @@ enum ProfilesService {
             // A socket read carries no filter: every PR in the pass is in scope, and saying
             // "all of them" is the only honest reading of an absent filter.
             visiblePRIDs: Set(prs.map(PRKey.init)),
+            // There is no filter to be unknown here: the guard above refuses a pass that did not
+            // collect the whole open set, so this set is exactly what the pass saw.
+            visibleMembershipKnown: true,
             rules: profile.defaultBlockerRules,
             // No fetch runs on this path: a list must not spend the person's network budget. What
             // it reports is what the cache's last write left behind, so a recorded failure makes

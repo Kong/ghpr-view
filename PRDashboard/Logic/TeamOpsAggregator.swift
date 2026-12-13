@@ -36,7 +36,12 @@ enum TeamOpsAggregator {
         let visibleIncomplete = visible.reduce(into: Set<SourceKind>()) { $0.formUnion($1.incompleteSources) }
 
         return TeamOpsSummary(
-            cards: cards(visible: visible, assessments: visibleAssessments, incomplete: visibleIncomplete),
+            cards: cards(
+                visible: visible,
+                assessments: visibleAssessments,
+                incomplete: visibleIncomplete,
+                membershipKnown: input.visibleMembershipKnown
+            ),
             bottlenecks: bottlenecks(allPRs: assessments, members: members, input: input),
             reviewLoad: reviewLoad(
                 allPRs: allPRs,
@@ -45,7 +50,12 @@ enum TeamOpsAggregator {
                 input: input
             ),
             ciCommonCause: ciCommonCause(allPRs: allPRs, threshold: input.teamContext.ciCommonCauseThreshold),
-            standupBuckets: standupBuckets(visibleAssessments: visibleAssessments, allPRs: visible, input: input),
+            standupBuckets: standupBuckets(
+                visibleAssessments: visibleAssessments,
+                allPRs: visible,
+                membershipKnown: input.visibleMembershipKnown,
+                input: input
+            ),
             degradedMembers: degradedMembers(members: members, allPRs: allPRs),
             asOf: input.now,
             incompleteSources: incomplete,
@@ -58,8 +68,25 @@ enum TeamOpsAggregator {
     private static func cards(
         visible: [PRSnapshot],
         assessments: [Assessed],
-        incomplete: Set<SourceKind>
+        incomplete: Set<SourceKind>,
+        membershipKnown: Bool
     ) -> Cards {
+        // The cards describe what the person is looking at, so they cannot be stated until that set
+        // is known. An unread view hands over an empty hit set; drawing `0` from it would report
+        // "nothing is blocked" about a filter nobody evaluated. All four are `—`: the median rests
+        // on the same rows.
+        guard membershipKnown else {
+            return Cards(
+                active: .incomplete,
+                blocked: .incomplete,
+                readyToMerge: .incomplete,
+                medianReviewWait: .incomplete
+            )
+        }
+        // A view whose *rows* arrived with missing sources is still drawn from those rows: what is
+        // on screen is the part that could be judged, and the card's own source gates below say so.
+        // That lower bound is deliberate (Jonathan, 2026-12-13) — unlike an unknown filter set,
+        // which supports no number at all.
         // "Active" is a statement about state, so the header source decides whether it can be said.
         let active: CardCount = incomplete.contains(.header)
             ? .incomplete
@@ -273,8 +300,13 @@ enum TeamOpsAggregator {
     private static func standupBuckets(
         visibleAssessments: [Assessed],
         allPRs: [PRSnapshot],
+        membershipKnown: Bool,
         input: TeamOpsInput
     ) -> StandupBuckets {
+        // Empty lists here would read as "nothing merged / nothing blocked today". When the view's
+        // membership is unknown there is no bucket to be in, which is a different statement and is
+        // carried as such rather than drawn as four zeroes.
+        guard membershipKnown else { return StandupBuckets(isUnknown: true) }
         var buckets = StandupBuckets()
         let mergedByKey = Dictionary(
             allPRs.map { (PRKey($0), $0.mergedAt) },
