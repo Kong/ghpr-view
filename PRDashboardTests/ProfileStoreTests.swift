@@ -704,6 +704,43 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertEqual(Set(second.snapshot.document.profiles.map(\.name)).count, 4, "names stay distinct too")
     }
 
+    /// A collision suffix must leave room within the id (64) and name (48) limits, or `mutate()`
+    /// rejects the whole import: re-importing a valid maximum-length profile used to fail only
+    /// because `-imported` pushed the id past 64 and ` (2)` pushed the name past 48.
+    func testReimportingAMaximumLengthProfileKeepsGeneratedIdsAndNamesValid() throws {
+        let store = try seededStore()
+        let longestID = "a" + String(repeating: "b", count: Profile.maxIdentifierLength - 1)
+        let longestName = String(repeating: "N", count: Profile.nameLengthRange.upperBound)
+        let source = Profile(id: longestID, name: longestName, kind: .personal)
+        XCTAssertTrue(source.isValidIdentifier, "the fixture id is exactly at the limit")
+        XCTAssertTrue(source.isValidName, "the fixture name is exactly at the limit")
+
+        let package = try package(for: source)
+
+        let first = try store.importProfile(package)
+        XCTAssertEqual(first.importedID, longestID, "a free id is kept as-is")
+
+        // The same package again: both the id and the name collide, so both gain a suffix.
+        let second = try store.importProfile(package)
+        let imported = try XCTUnwrap(second.snapshot.document.profile(id: second.importedID))
+        XCTAssertNotEqual(imported.id, longestID)
+        XCTAssertTrue(imported.isValidIdentifier, "generated id: \(imported.id) (\(imported.id.count)) must stay ≤ \(Profile.maxIdentifierLength)")
+        XCTAssertLessThanOrEqual(imported.id.count, Profile.maxIdentifierLength)
+        XCTAssertNotEqual(imported.name, longestName)
+        XCTAssertTrue(imported.isValidName, "generated name: \(imported.name) (\(imported.name.count)) must stay ≤ \(Profile.nameLengthRange.upperBound)")
+        XCTAssertLessThanOrEqual(imported.name.count, Profile.nameLengthRange.upperBound)
+
+        // And it keeps working on repeated imports: every generated id stays valid and distinct.
+        var seen: Set<String> = [first.importedID, second.importedID]
+        for _ in 0..<5 {
+            let next = try store.importProfile(package)
+            XCTAssertTrue(seen.insert(next.importedID).inserted, "ids stay distinct: \(next.importedID)")
+            let profile = try XCTUnwrap(next.snapshot.document.profile(id: next.importedID))
+            XCTAssertTrue(profile.isValidIdentifier, "generated id stays valid: \(profile.id)")
+            XCTAssertTrue(profile.isValidName, "generated name stays valid: \(profile.name)")
+        }
+    }
+
     func testImportedProfileIsMutedAndContributesNoBadge() throws {
         let store = try seededStore()
         var document = store.snapshot().document

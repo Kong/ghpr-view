@@ -174,6 +174,10 @@ struct TeamContext: Equatable, Codable, Sendable {
 struct Profile: Equatable, Codable, Sendable {
     /// Same shape as a view id: lower-case, no spaces, stable across imports.
     static let idPattern = "^[a-z0-9][a-z0-9-_]{1,63}$"
+    /// The total length the identifier pattern above permits: one required leading character plus at
+    /// most 63 more. Collision suffixes (`-imported`, `-imported-3`, …) must leave room within this,
+    /// or the generated id fails `isValidIdentifier` and the whole import is rejected.
+    static let maxIdentifierLength = 64
     static let nameLengthRange = 1...48
     static let maxPinnedViews = 3
 
