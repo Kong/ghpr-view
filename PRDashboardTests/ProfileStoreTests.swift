@@ -379,10 +379,14 @@ final class ProfileStoreTests: XCTestCase {
     /// A newer file whose body this build cannot fully decode must still be caught by its declared
     /// version. Otherwise a structural change in a future `views.json` would fail decode, fall into
     /// the writable repair path, and re-trigger the same data-loss migration the guard exists for.
-    func testANewerLegacyFileThatFailsFullDecodeIsStillReadOnly() throws {
-        // `version: 2` (future) and `views` is not an array: full decode throws, but the version is
-        // legible on its own and is enough to refuse.
+    func testANewerLegacyFileWhoseBodyWillNotDecodeIsStillReadOnly() throws {
+        // `version: 2` (future) and `views` is not an array. The tolerant decoder does **not** throw
+        // here — it degrades the body to a diagnostic and the version stays legible — so the file
+        // reaches the `version > currentVersion` check and is refused. Asserting the *specific*
+        // `.unsupportedVersion(2)` problem (not merely "read-only") separates this path from the
+        // corrupt-recovery path, where the version would be unknowable and the problem `.unreadable`.
         try Data(#"{"version":2,"views":"not-an-array"}"#.utf8).write(to: viewsURL)
+        let originalBytes = try Data(contentsOf: viewsURL)
 
         let snapshot = store().snapshot()
 
@@ -392,6 +396,8 @@ final class ProfileStoreTests: XCTestCase {
             XCTAssertEqual($0 as? ProfilesStoreError, .readOnly)
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: profilesURL.path))
+        XCTAssertEqual(try Data(contentsOf: viewsURL), originalBytes,
+                       "a refused first write preserves the original views.json")
     }
 
     /// Once migrated, reads come from `profiles.json` and the legacy guard no longer applies; a
