@@ -799,6 +799,99 @@ final class TeamOpsAggregatorTests: XCTestCase {
         XCTAssertEqual(summary.cards.readyToMerge, .incomplete)
     }
 
+    // MARK: - The Blocked card is a blocker verdict, not just a merge verdict (Codex r4905011794)
+    //
+    // `blocked` counts blockers, so a gap in any source that can *hide* one — not only the merge
+    // sources — makes the count a guess. The radar and standup already judge this per PR through
+    // `stageIsDecidable`; the Blocked card must agree with them instead of printing a confident `0`.
+    // Ready stays on the merge-source gate: that convergence is a logged follow-up, not this fix.
+
+    func testAVisibleOpenPRWhoseTimelineGappedBlanksTheBlockedCard() {
+        // `.timeline` is not a merge source, so the old merge-only gate let a number through — but
+        // an unread timeline drops `reviewStartAt`, which hides `unassignedReview`.
+        let fixture = [pr(1, reviewers: ["alice"], incomplete: [.timeline])]
+
+        let summary = TeamOpsAggregator.summary(input(fixture))
+
+        XCTAssertEqual(summary.cards.blocked, .incomplete, "a blocker source is unread; '0 blocked' is not a fact")
+    }
+
+    func testAVisibleOpenPRWhoseTimelineWasNeverAskedBlanksTheBlockedCard() {
+        // The pass never asked for the timeline: no `.timeline` gap is written, so a set-based gate
+        // still looks complete. Only the per-PR `stageIsDecidable` catches this state — that is the
+        // shape this fix has to have, not a widened source set.
+        let fixture = [pr(1, reviewers: ["alice"], timelineNeverRequested: true)]
+
+        let summary = TeamOpsAggregator.summary(input(fixture))
+
+        XCTAssertTrue(summary.incompleteSources.isEmpty, "a never-requested read writes no gap")
+        XCTAssertEqual(summary.cards.blocked, .incomplete, "the stage is a guess even with an empty gap set")
+    }
+
+    func testAVisibleOpenPRMissingItsConversationReadBlanksTheBlockedCard() {
+        // An unread `.conversationComments` clears `lastHumanActivityAt`, which hides `stale`.
+        let fixture = [pr(1, reviewers: ["alice"], incomplete: [.conversationComments])]
+
+        let summary = TeamOpsAggregator.summary(input(fixture))
+
+        XCTAssertEqual(summary.cards.blocked, .incomplete)
+    }
+
+    func testRestoringTheBlockerSourceRecoversTheRealBlockedCount() {
+        // Same PR once the timeline is read: a genuine blocked PR (stale, unassigned) and a review
+        // wait beside it. The card recovers the actual blocked count, not zero.
+        let fixture = [
+            pr(1),
+            pr(2, reviewers: ["bob"], reviewStartedHoursAgo: 10),
+        ]
+
+        let summary = TeamOpsAggregator.summary(input(fixture))
+
+        XCTAssertEqual(summary.cards.blocked, .value(1), "one PR is genuinely blocked")
+    }
+
+    func testAGapOnAFilteredOutOpenPRDoesNotBlankTheBlockedCard() {
+        // The filtered-away gap is outside what the person is looking at, so it cannot take the
+        // number away. `blocked` judges the visible open set, never the team-wide one.
+        let hidden = pr(2, reviewers: ["bob"], incomplete: [.timeline])
+        let shown = pr(1)
+        let visible = Set([PRKey(shown)])
+
+        let summary = TeamOpsAggregator.summary(input([shown, hidden], visible: visible))
+
+        XCTAssertEqual(summary.cards.blocked, .value(1), "only the visible open PR counts")
+        XCTAssertEqual(summary.incompleteSources, [.timeline], "the team-wide gap is still reported separately")
+    }
+
+    func testAGapOnAMergedOrClosedPRDoesNotBlankTheBlockedCard() {
+        // Merged/closed PRs short-circuit in the engine and are not re-observed each pass, so they
+        // legitimately carry no timeline and every source reads as missing. Without `state == .open`
+        // the card would be pinned to `—` forever; it must stay numeric.
+        let fixture = [
+            pr(1),
+            pr(2, state: .merged, mergedHoursAgo: 2, incomplete: [.ci, .timeline]),
+            pr(3, state: .closed, incomplete: [.timeline]),
+        ]
+
+        let summary = TeamOpsAggregator.summary(input(fixture))
+
+        XCTAssertEqual(summary.cards.blocked, .value(1), "only the open PR can be blocked")
+    }
+
+    func testAGapThatBlanksBlockedStillLeavesReadyNumeric() {
+        // Scope lock: only Blocked moved. A ready PR whose merge sources are complete keeps its
+        // number even while a missing timeline blanks Blocked. If this ever goes `—`, the shared
+        // gate was replaced wholesale instead of split.
+        var queued = pr(1, reviewers: ["alice"], timelineNeverRequested: true)
+        queued.inMergeQueue = true
+        queued.reviewDecision = .approved
+
+        let summary = TeamOpsAggregator.summary(input([queued]))
+
+        XCTAssertEqual(summary.cards.blocked, .incomplete, "the timeline was never asked, so Blocked is unknown")
+        XCTAssertEqual(summary.cards.readyToMerge, .value(1), "Ready still gates on the merge sources only")
+    }
+
     // MARK: - CI common cause
 
     func testSharedFailingCheckBecomesOneBannerRowAboveTheThreshold() {

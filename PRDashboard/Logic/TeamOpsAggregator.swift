@@ -113,14 +113,23 @@ enum TeamOpsAggregator {
             ? .incomplete
             : .value(visible.filter { $0.state == .open }.count)
 
-        // Blocked and ready both rest on the merge verdict, so every source that can change it
-        // gates them. A number here would be the most convincing lie on the screen: "阻塞 0" reads
-        // as good news.
-        let mergeDecisionIncomplete = !incomplete.isDisjoint(with: PRSnapshot.mergeDecisionSources)
-        let blocked: CardCount = mergeDecisionIncomplete
+        // Blocked reports blockers on open PRs only, so its evidence is judged per PR on the
+        // visible **open** set with the same verdict the radar and the standup use. A gap in any
+        // source that can hide a blocker (not just the merge sources) — or a timeline this pass
+        // never asked for — leaves that PR's stage a guess, and "阻塞 0" would read as good news.
+        // Merged/closed PRs short-circuit in the engine and are not re-observed each pass, so they
+        // legitimately have no timeline: `state == .open` keeps them from pinning the card to `—`.
+        // Blocked now shares the standup's per-PR verdict; Ready still gates on the merge-source
+        // set until the cards/median follow-up lands (KongPilot's review log). That asymmetry is
+        // deliberate — do not "fix" one side into the other without that follow-up.
+        let blockedIsUnknown = visible.contains { $0.state == .open && !$0.stageIsDecidable }
+        let blocked: CardCount = blockedIsUnknown
             ? .incomplete
             : .value(assessments.filter { $0.assessment.stage == .blocked }.count)
-        let ready: CardCount = mergeDecisionIncomplete
+        // Ready keeps the merge-source gate (deliberately not in this change's scope). A number
+        // here would be the most convincing lie on the screen: "ready 0" reads as good news.
+        let readyMergeSourcesIncomplete = !incomplete.isDisjoint(with: PRSnapshot.mergeDecisionSources)
+        let ready: CardCount = readyMergeSourcesIncomplete
             ? .incomplete
             : .value(assessments.filter { $0.assessment.stage == .ready }.count)
 
