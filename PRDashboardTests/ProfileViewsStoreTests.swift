@@ -448,13 +448,24 @@ final class ProfileViewsStoreTests: XCTestCase {
         model.requestPreview()
         XCTAssertTrue(model.previewTargetMissing, "precondition: the target is reported missing")
 
+        // Opening a fresh draft straight from the missing state must clear the notice on its own:
+        // no cancel in between, so this path exercises beginEditing's reset rather than cancelEditing's.
+        model.beginNewView(kind: .search)
+        XCTAssertFalse(
+            model.previewTargetMissing,
+            "opening another draft starts from a clean state, even when the last draft's target was missing"
+        )
+
+        // Re-enter the missing state from the new draft, then cancel it: cancelEditing must also drop it.
+        model.editor?.name = "Another"
+        model.editor?.query = "is:pr"
+        model.requestPreview()
+        XCTAssertTrue(model.previewTargetMissing, "precondition: the pinned profile is still missing")
         model.cancelEditing()
         XCTAssertFalse(
             model.previewTargetMissing,
             "cancelling the draft must drop its notice, or the next editor starts with a lie on screen"
         )
-        model.beginNewView(kind: .search)
-        XCTAssertFalse(model.previewTargetMissing, "opening another draft starts from a clean state")
     }
 
     // MARK: - The switch action (ProfileSwitch)
