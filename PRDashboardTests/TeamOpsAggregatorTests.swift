@@ -147,6 +147,51 @@ final class TeamOpsAggregatorTests: XCTestCase {
         XCTAssertEqual(summary.cards.medianReviewWait, .incomplete)
     }
 
+    // MARK: - A completeness fallback is not a review wait
+
+    // The three cases below pin the exact bug: `BlockerEngine` folds a PR with a merge-decision
+    // source gap down to `.inReview`, so a failed CI read on an approved, queued PR can silently
+    // join the median's sample set and move it to a confident-but-wrong number.
+
+    func testAnApprovedQueuedPRWithFailedCIIsNotAMedianSampleButBlanksTheMedian() {
+        // Approved + queued + CI read failed: the engine would have said `.ready`, but the gap forces
+        // `.inReview`. Its "wait" is a completeness fallback, so the median must not be a number —
+        // the old code counted this as a 12h review wait.
+        var queued = pr(1, reviewers: ["alice"], reviewStartedHoursAgo: 12, incomplete: [.ci])
+        queued.inMergeQueue = true
+        queued.reviewDecision = .approved
+
+        let summary = TeamOpsAggregator.summary(input([queued], members: ["alice"]))
+
+        XCTAssertEqual(summary.cards.medianReviewWait, .incomplete,
+                       "a failed CI read must not become a confident median")
+    }
+
+    func testAnApprovedQueuedPRWithCompleteSourcesIsNotASampleEither() {
+        // Same PR, sources complete: it is genuinely `.ready` and never a review-wait sample, so it
+        // cannot move the median. The other PR's 10h wait is the only sample.
+        var queued = pr(1, reviewers: ["alice"], reviewStartedHoursAgo: 12)
+        queued.inMergeQueue = true
+        queued.reviewDecision = .approved
+        let waiting = pr(2, reviewers: ["bob"], reviewStartedHoursAgo: 10)
+
+        let summary = TeamOpsAggregator.summary(input([queued, waiting], members: ["alice", "bob"]))
+
+        XCTAssertEqual(summary.cards.medianReviewWait, .hours(10),
+                       "the queued PR is ready, not a 12h wait; only the real wait counts")
+    }
+
+    func testAGapOnlyInANonMergeSourceKeepsTheSample() {
+        // Genuinely in review (requested, not approved) with only `.conversationComments` missing —
+        // a non-merge source. The stage is certain, so this stays a sample and the median is a fact.
+        let fixture = [pr(1, reviewers: ["alice"], reviewStartedHoursAgo: 6, incomplete: [.conversationComments])]
+
+        let summary = TeamOpsAggregator.summary(input(fixture, members: ["alice"]))
+
+        XCTAssertEqual(summary.cards.medianReviewWait, .hours(6),
+                       "a non-merge gap leaves the stage certain, so the sample is kept")
+    }
+
     // MARK: - #15: the filter boundary
 
     func testCardsFollowTheFilterWhileTablesStayTeamWide() {

@@ -113,6 +113,18 @@ enum TeamOpsAggregator {
 
     private static func medianReviewWait(assessments: [Assessed], incomplete: Set<SourceKind>) -> MedianHours {
         guard !incomplete.contains(.timeline) else { return .incomplete }
+        // The sample set is "PRs genuinely waiting for review", but `BlockerEngine` folds a PR whose
+        // merge-decision sources are incomplete down to `.inReview` (it cannot claim `.ready`). Such a
+        // PR may already be approved and queued — its `.inReview` is a completeness fallback, not a
+        // wait — so including it would let a failed CI read move the median. Judge this **per PR**:
+        // a gap in the merge-decision sources makes that one PR's stage unknowable, so the median is
+        // `.incomplete` rather than a confident number over a sample set a collection failure chose.
+        // A gap only in a non-merge source (`.conversationComments` and the like) leaves the stage
+        // certain, so the sample is kept.
+        let unjudgeableSample = assessments.contains { assessed in
+            assessed.assessment.stage == .inReview && assessed.pr.dataIncomplete
+        }
+        guard !unjudgeableSample else { return .incomplete }
         let waits = assessments.compactMap { assessed -> TimeInterval? in
             guard assessed.assessment.stage == .inReview, let start = assessed.pr.reviewStartAt else { return nil }
             return max(0, assessed.now.timeIntervalSince(start))
