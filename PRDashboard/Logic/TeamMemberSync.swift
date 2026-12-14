@@ -53,13 +53,27 @@ enum TeamMemberSync {
     }
 
     enum RecordResult: Equatable {
-        case written
+        /// The roster was written, at this revision.
+        ///
+        /// The revision comes from the write transaction itself, never from a read of the file
+        /// afterwards: another writer can land between the two, and a caller that adopted such a
+        /// read would take someone else's change as its own baseline. (`mutate` returns the
+        /// snapshot built from the bytes it wrote, under the same lock it wrote them with.)
+        case written(revision: UInt64)
         /// The roster, its timestamp and the absence of a failure were already exactly this;
         /// nothing was written.
         case unchanged
         /// The file moved under us, or the profile now points at a different team. The answer is
         /// not ours to write, so the caller must not report success.
         case superseded
+
+        /// The revision this write produced, when it produced one. The page adopts exactly this and
+        /// never a revision it read for itself: a read after the write can already carry somebody
+        /// else's change, and adopting it would take their roster as this page's baseline.
+        var writtenRevision: UInt64? {
+            if case .written(let revision) = self { return revision }
+            return nil
+        }
     }
 
     /// Records a fetched roster.
@@ -122,8 +136,8 @@ enum TeamMemberSync {
             context.githubTeam = next
             document.profiles[index].teamContext = context
             do {
-                try store.applyProfiles(document, expectedRevision: snapshot.revision)
-                return .written
+                let written = try store.applyProfiles(document, expectedRevision: snapshot.revision)
+                return Self.recorded(written, writing: document, from: snapshot.revision)
             } catch let error as ProfilesStoreError {
                 // A revision conflict is the one failure worth one more look; anything else is the
                 // caller's answer.
@@ -171,14 +185,48 @@ enum TeamMemberSync {
             context.githubTeam = cache
             document.profiles[index].teamContext = context
             do {
-                try store.applyProfiles(document, expectedRevision: snapshot.revision)
-                return .written
+                let written = try store.applyProfiles(document, expectedRevision: snapshot.revision)
+                return Self.recorded(written, writing: document, from: snapshot.revision)
             } catch let error as ProfilesStoreError {
                 guard case .revisionConflict = error else { throw error }
             }
         }
         return .superseded
     }
+
+    /// The answer both writers give: the revision of the transaction that just ran.
+    ///
+    /// One helper, because the two call sites must never disagree about what "written" means. The
+    /// store either wrote these bytes — its returned revision is theirs — or found the document
+    /// already equal and left the file alone, in which case the revision is the one we started
+    /// from. Either way the caller may adopt it: both are the file as it stood at the write.
+    private static func recorded(
+        _ written: ProfilesSnapshot,
+        writing document: ProfilesDocument,
+        from revision: UInt64
+    ) -> RecordResult {
+        #if DEBUG
+        assert(Self.sameContent(written.document, document) || written.revision == revision,
+               "a written roster must carry the document it wrote, or leave the file where it was")
+        #endif
+        return .written(revision: written.revision)
+    }
+
+    #if DEBUG
+    /// The store's own idea of equality: the timestamps it stamps are not part of what a write
+    /// means, so a document that only gained an `updatedAt` is still the document that was handed in.
+    private static func sameContent(_ lhs: ProfilesDocument, _ rhs: ProfilesDocument) -> Bool {
+        func withoutTimestamps(_ document: ProfilesDocument) -> ProfilesDocument {
+            var copy = document
+            for index in copy.profiles.indices {
+                copy.profiles[index].createdAt = nil
+                copy.profiles[index].updatedAt = nil
+            }
+            return copy
+        }
+        return withoutTimestamps(lhs) == withoutTimestamps(rhs)
+    }
+    #endif
 
     enum RecordError: Error, Equatable {
         case emptyRoster

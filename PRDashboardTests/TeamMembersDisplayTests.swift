@@ -412,7 +412,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
         var seen: TeamRosterRequest?
         model.refresher = { request in
             seen = request
-            return .success(2)
+            return .success(TeamRosterRefreshOutcome(memberCount: 2, revision: nil))
         }
 
         await model.refresh()
@@ -439,7 +439,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
             // The human switches profile while the fetch is out.
             let store = self.store()
             _ = try? store.use(profileID: "team-b", expectedRevision: store.snapshot().revision)
-            return .success(5)
+            return .success(TeamRosterRefreshOutcome(memberCount: 5, revision: nil))
         }
 
         await model.refresh()
@@ -454,7 +454,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
         var called = false
         model.refresher = { _ in
             called = true
-            return .success(1)
+            return .success(TeamRosterRefreshOutcome(memberCount: 1, revision: nil))
         }
 
         await model.refresh()
@@ -468,7 +468,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
         var called = false
         model.refresher = { _ in
             called = true
-            return .success(1)
+            return .success(TeamRosterRefreshOutcome(memberCount: 1, revision: nil))
         }
 
         await model.refresh()
@@ -486,7 +486,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
         var seen: TeamRosterRequest?
         model.refresher = { request in
             seen = request
-            return .success(1)
+            return .success(TeamRosterRefreshOutcome(memberCount: 1, revision: nil))
         }
 
         await model.refresh()
@@ -550,7 +550,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
             store: store,
             profileID: "team"
         )
-        XCTAssertEqual(recorded, .written)
+        XCTAssertNotNil(recorded.writtenRevision, "the failure was recorded")
 
         let reopened = self.model()
         XCTAssertTrue(reopened.syncSummary.hasPrefix("Last attempt failed"),
@@ -560,4 +560,313 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
                        "the roster falls back to the hand-written list, as a recorded failure means")
         XCTAssertFalse(reopened.display?.notes.isEmpty ?? true, "the reason travels with the roster too")
     }
+
+    // MARK: - The draft is written onto the file it was read from, and only onto that
+
+    private func members(of profileID: String) -> [String]? {
+        store().snapshot().document.profiles.first { $0.id == profileID }?.teamContext?.members.map(\.login)
+    }
+
+    /// The save is pinned to the revision the page loaded. Without that it takes a fresh snapshot,
+    /// writes the older draft onto it, and quietly puts back a roster somebody else had already
+    /// changed — the compare-and-swap does not notice, because it compares against the newer file.
+    func testADraftOlderThanTheFileIsRefusedAndDiscardLoadsWhatIsThere() throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .manual,
+            members: [TeamMemberEntry(login: "ann")]
+        ))], active: "team")
+        let model = model()
+        XCTAssertTrue(model.addMember("carol"))
+
+        // Another writer — a second window, the socket — changes the roster after the page opened.
+        let store = self.store()
+        var document = store.snapshot().document
+        document.profiles[0].teamContext?.members = [
+            TeamMemberEntry(login: "ann"), TeamMemberEntry(login: "bob")
+        ]
+        _ = try store.applyProfiles(document, expectedRevision: store.snapshot().revision)
+
+        XCTAssertFalse(model.save(), "the draft describes an older file")
+        XCTAssertEqual(model.message?.contains("updated elsewhere"), true, "the page says what happened")
+        XCTAssertEqual(model.message?.contains("Reopen"), false, "and does not send the person away from their edits")
+        XCTAssertEqual(model.draft?.members, ["ann", "carol"], "the draft survives the refusal")
+        XCTAssertTrue(model.hasChanges, "and is still unsaved")
+        XCTAssertEqual(members(of: "team"), ["ann", "bob"], "the file keeps what the other writer wrote")
+
+        // Discard is the way out: it drops the draft and reads the file, so the page works again.
+        model.discard()
+        XCTAssertEqual(model.draft?.members, ["ann", "bob"], "discard loads what the file now holds")
+        XCTAssertFalse(model.hasChanges)
+        XCTAssertNil(model.message, "and takes the stale warning with it")
+
+        XCTAssertTrue(model.addMember("eve"))
+        XCTAssertTrue(model.save(), "a fresh edit saves against the version the page now shows")
+        XCTAssertEqual(members(of: "team"), ["ann", "bob", "eve"])
+    }
+
+    /// Discard reloads the currently active profile; the title, draft and later save must all name
+    /// the same profile, rather than showing one while writing the other.
+    func testDiscardAfterAnActiveProfileSwitchLoadsAndSavesThatProfile() throws {
+        try seed([
+            profile(id: "team-a", name: "Gateway", context: TeamContext(
+                memberSource: .manual,
+                members: [TeamMemberEntry(login: "ann")]
+            )),
+            profile(id: "team-b", name: "Payments", context: TeamContext(
+                memberSource: .manual,
+                members: [TeamMemberEntry(login: "bob")]
+            ))
+        ], active: "team-a")
+        let model = model()
+        XCTAssertTrue(model.addMember("carol"))
+
+        let store = self.store()
+        _ = try store.use(profileID: "team-b", expectedRevision: store.snapshot().revision)
+        model.discard()
+
+        XCTAssertEqual(model.profileName, "Payments")
+        XCTAssertEqual(model.draft?.members, ["bob"])
+        XCTAssertFalse(model.hasChanges)
+        XCTAssertTrue(model.addMember("dave"))
+        XCTAssertTrue(model.save())
+        XCTAssertEqual(members(of: "team-a"), ["ann"], "the page did not keep writing the old profile")
+        XCTAssertEqual(members(of: "team-b"), ["bob", "dave"], "it saved the profile shown by the page")
+    }
+
+    /// "Sync now" writes the team cache and nothing else, so it must leave the editor alone — and
+    /// the page's own write must not make the next save look stale.
+    func testASyncKeepsUnsavedEditsAndTheDraftCanStillBeSaved() async throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .githubTeam,
+            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+        ))], active: "team")
+        let model = model()
+        XCTAssertTrue(model.addMember("carol"))
+        model.setSLA(12, for: "carol")
+
+        model.refresher = { request in
+            let recorded = try? TeamMemberSync.record(
+                logins: ["ann", "bob"],
+                org: request.org,
+                slug: request.slug,
+                at: self.now,
+                store: self.store(),
+                profileID: request.profileID,
+                expectedRevision: request.revision,
+                expectedActiveProfileID: request.profileID
+            )
+            return .success(TeamRosterRefreshOutcome(
+                memberCount: 2,
+                revision: recorded?.writtenRevision
+            ))
+        }
+
+        await model.refresh()
+
+        XCTAssertEqual(model.message, "Synced 2 members.")
+        XCTAssertEqual(model.draft?.members, ["carol"], "the edit made before the sync is still there")
+        XCTAssertEqual(model.draft?.slaHours["carol"], 12)
+        XCTAssertTrue(model.hasChanges, "and is still unsaved")
+        XCTAssertEqual(model.display?.rows.map(\.login), ["ann", "bob"], "the roster on screen is the synced one")
+
+        XCTAssertTrue(model.save(), "the page's own sync moved the base, so this draft is not stale")
+        let context = store().snapshot().document.profiles.first { $0.id == "team" }?.teamContext
+        XCTAssertEqual(context?.members.map(\.login), ["carol"])
+        XCTAssertEqual(context?.memberOverrides["carol"]?.slaHours, 12)
+        XCTAssertEqual(context?.githubTeam?.logins, ["ann", "bob"], "saving keeps the roster the sync brought")
+    }
+
+    /// The base moves onto the revision the write transaction produced, never onto a revision read
+    /// afterwards: a write that lands in between has to stay a conflict, or it would be accepted.
+    func testAWriteThatLandsAfterTheSyncsOwnWriteStillRefusesTheDraft() async throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .githubTeam,
+            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+        ))], active: "team")
+        let model = model()
+        XCTAssertTrue(model.addMember("carol"))
+
+        model.refresher = { request in
+            let store = self.store()
+            let recorded = try? TeamMemberSync.record(
+                logins: ["ann"],
+                org: request.org,
+                slug: request.slug,
+                at: self.now,
+                store: store,
+                profileID: request.profileID,
+                expectedRevision: request.revision,
+                expectedActiveProfileID: request.profileID
+            )
+            // Someone writes before the page even sees the answer.
+            var document = store.snapshot().document
+            document.profiles[0].teamContext?.members = [TeamMemberEntry(login: "dave")]
+            _ = try? store.applyProfiles(document, expectedRevision: store.snapshot().revision)
+            return .success(TeamRosterRefreshOutcome(
+                memberCount: 1,
+                revision: recorded?.writtenRevision
+            ))
+        }
+
+        await model.refresh()
+
+        XCTAssertFalse(model.save(), "the file has moved past the revision the sync wrote")
+        XCTAssertEqual(model.message?.contains("updated elsewhere"), true)
+        XCTAssertEqual(model.draft?.members, ["carol"], "the draft survives")
+        XCTAssertTrue(model.hasChanges)
+        XCTAssertEqual(members(of: "team"), ["dave"], "and the other writer's roster is untouched")
+    }
+
+    /// A failure that still recorded itself (`lastFailure`) wrote the file. The page has to move
+    /// with it, or the person is told their next save is stale and sent off to lose their edits.
+    func testAFailureThatRecordedItselfStillLetsTheDraftBeSaved() async throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .githubTeam,
+            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+        ))], active: "team")
+        let model = model()
+        XCTAssertTrue(model.addMember("carol"))
+
+        model.refresher = { request in
+            let recorded = try? TeamMemberSync.recordFailure(
+                reason: "could not read the team: rate limited",
+                org: request.org,
+                slug: request.slug,
+                at: self.now,
+                store: self.store(),
+                profileID: request.profileID,
+                expectedRevision: request.revision,
+                expectedActiveProfileID: request.profileID
+            )
+            return .failure(TeamRosterRefreshFailure(
+                "Could not read the team: rate limited",
+                revision: recorded?.writtenRevision
+            ))
+        }
+
+        await model.refresh()
+
+        XCTAssertEqual(model.message, "Could not read the team: rate limited", "the answer is still a failure")
+        XCTAssertTrue(model.save(), "but the recorded failure moved the file, and the page moved with it")
+        XCTAssertEqual(members(of: "team"), ["carol"])
+    }
+
+    /// The other half: a failure the store refused to record — the profile does not name that team —
+    /// wrote nothing, so the base stays put and the save still works.
+    func testAFailureTheTeamGuardRefusedLeavesTheSaveBaseAlone() async throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .githubTeam,
+            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+        ))], active: "team")
+        let model = model()
+        XCTAssertTrue(model.addMember("carol"))
+
+        model.refresher = { request in
+            let recorded = try? TeamMemberSync.recordFailure(
+                reason: "could not read the team",
+                org: "Other",
+                slug: "team",
+                at: self.now,
+                store: self.store(),
+                profileID: request.profileID,
+                expectedRevision: request.revision,
+                expectedActiveProfileID: request.profileID
+            )
+            XCTAssertEqual(recorded, .superseded, "the guard refuses a team the profile does not name")
+            return .failure(TeamRosterRefreshFailure(
+                "Could not read the team",
+                revision: recorded?.writtenRevision
+            ))
+        }
+
+        await model.refresh()
+
+        XCTAssertTrue(model.save(), "nothing was written, so the page's base is still the file's")
+        XCTAssertEqual(members(of: "team"), ["carol"])
+    }
+
+    /// Edits typed while the read is out are the ones this whole path exists to keep.
+    func testEditsMadeWhileTheReadIsOutSurviveTheAnswer() async throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .githubTeam,
+            members: [TeamMemberEntry(login: "ann")],
+            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+        ))], active: "team")
+        let model = model()
+        let started = expectation(description: "the read is out")
+        let gate = ResumeGate()
+        model.refresher = { _ in
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                gate.resume = { continuation.resume() }
+                started.fulfill()
+            }
+            return .success(TeamRosterRefreshOutcome(memberCount: 1, revision: nil))
+        }
+
+        let running = Task { await model.refresh() }
+        await fulfillment(of: [started], timeout: 5)
+        await MainActor.run { model.setSLA(7, for: "ann") }
+        gate.resume?()
+        await running.value
+
+        XCTAssertEqual(model.draft?.slaHours["ann"], 7, "an edit made while the read was out is not lost")
+        XCTAssertTrue(model.hasChanges)
+    }
+
+    /// A discard while an answer is on its way reads the file, which can be newer than the revision
+    /// the answer was produced against. That answer must not put the base back where it was.
+    func testAnAnswerThatArrivesAfterADiscardDoesNotPutTheBaseBack() async throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .githubTeam,
+            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+        ))], active: "team")
+        let model = model()
+        XCTAssertTrue(model.addMember("carol"))
+
+        let started = expectation(description: "the sync was written, the answer is held")
+        let gate = ResumeGate()
+        model.refresher = { request in
+            let store = self.store()
+            let recorded = try? TeamMemberSync.record(
+                logins: ["ann"],
+                org: request.org,
+                slug: request.slug,
+                at: self.now,
+                store: store,
+                profileID: request.profileID,
+                expectedRevision: request.revision,
+                expectedActiveProfileID: request.profileID
+            )
+            // Someone else writes after the sync landed but before the page hears about it.
+            var document = store.snapshot().document
+            document.profiles[0].teamContext?.members = [TeamMemberEntry(login: "dave")]
+            _ = try? store.applyProfiles(document, expectedRevision: store.snapshot().revision)
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                gate.resume = { continuation.resume() }
+                started.fulfill()
+            }
+            return .success(TeamRosterRefreshOutcome(
+                memberCount: 1,
+                revision: recorded?.writtenRevision
+            ))
+        }
+
+        let running = Task { await model.refresh() }
+        await fulfillment(of: [started], timeout: 5)
+        // The person gives up on the edits and loads the file as it stands.
+        await MainActor.run { model.discard() }
+        gate.resume?()
+        await running.value
+
+        XCTAssertEqual(model.draft?.members, ["dave"], "the page shows what the file holds")
+        XCTAssertFalse(model.hasChanges)
+        XCTAssertTrue(model.addMember("eve"))
+        XCTAssertTrue(model.save(), "the base was not rolled back to the sync's revision")
+        XCTAssertEqual(members(of: "team"), ["dave", "eve"])
+    }
+}
+
+/// Holds an async answer open until the test lets it go.
+private final class ResumeGate {
+    var resume: (() -> Void)?
 }

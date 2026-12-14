@@ -922,15 +922,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                             expectedActiveProfileID: request.profileID
                         )
                         switch recorded {
-                        case .written, .unchanged:
-                            return .success(logins.count)
+                        case .written(let revision):
+                            return .success(TeamRosterRefreshOutcome(
+                                memberCount: logins.count,
+                                revision: revision
+                            ))
+                        case .unchanged:
+                            // Nothing was written, so there is no newer revision to hand the page:
+                            // it keeps the one its draft was read at.
+                            return .success(TeamRosterRefreshOutcome(memberCount: logins.count, revision: nil))
                         case .superseded:
                             return .failure(TeamRosterRefreshFailure("The team configuration changed while the read was out; nothing was written."))
                         }
                     } catch TeamMemberSync.RecordError.emptyRoster {
                         // An empty answer is a failure to get a roster, so it is recorded as one:
                         // the page says why now, and says it again when it is reopened.
-                        try? TeamMemberSync.recordFailure(
+                        let recorded = try? TeamMemberSync.recordFailure(
                             reason: "the team returned no members",
                             org: request.org,
                             slug: request.slug,
@@ -940,12 +947,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                             expectedRevision: request.revision,
                             expectedActiveProfileID: request.profileID
                         )
-                        return .failure(TeamRosterRefreshFailure("The team returned no members; the previous roster was kept."))
+                        return .failure(TeamRosterRefreshFailure(
+                            "The team returned no members; the previous roster was kept.",
+                            revision: recorded?.writtenRevision
+                        ))
                     } catch {
                         let reason = "could not read the team: \(error.localizedDescription)"
                         // Recorded so the failure survives the page: reopening it must not look like
                         // a team that simply has no members, and the 24h backoff has to know.
-                        try? TeamMemberSync.recordFailure(
+                        let recorded = try? TeamMemberSync.recordFailure(
                             reason: reason,
                             org: request.org,
                             slug: request.slug,
@@ -955,7 +965,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                             expectedRevision: request.revision,
                             expectedActiveProfileID: request.profileID
                         )
-                        return .failure(TeamRosterRefreshFailure("Could not read the team: \(error.localizedDescription)"))
+                        return .failure(TeamRosterRefreshFailure(
+                            "Could not read the team: \(error.localizedDescription)",
+                            revision: recorded?.writtenRevision
+                        ))
                     }
                 }
             )

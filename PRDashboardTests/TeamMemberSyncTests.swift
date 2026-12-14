@@ -201,7 +201,7 @@ final class TeamMemberSyncTests: XCTestCase {
             profileID: "team-kong"
         )
 
-        XCTAssertEqual(result, .written)
+        XCTAssertNotNil(result.writtenRevision, "the answer was written")
         let written = try XCTUnwrap(cache(store))
         XCTAssertEqual(written.logins, ["alice", "bob"], "blank and padded logins are cleaned, not stored")
         XCTAssertEqual(written.lastSyncedAt, now)
@@ -282,7 +282,7 @@ final class TeamMemberSyncTests: XCTestCase {
             logins: ["alice"], org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
         )
 
-        XCTAssertEqual(result, .written)
+        XCTAssertNotNil(result.writtenRevision, "the answer was written")
         XCTAssertEqual(store.snapshot().document.profiles.count, 3)
         XCTAssertEqual(cache(store)?.logins, ["alice"])
     }
@@ -331,7 +331,7 @@ final class TeamMemberSyncTests: XCTestCase {
             expectedActiveProfileID: "team-kong"
         )
 
-        XCTAssertEqual(result, .written)
+        XCTAssertNotNil(result.writtenRevision, "the answer was written")
         XCTAssertEqual(cache(store)?.logins, ["alice"])
     }
 
@@ -390,7 +390,7 @@ final class TeamMemberSyncTests: XCTestCase {
             profileID: "team-kong"
         )
 
-        XCTAssertEqual(result, .written)
+        XCTAssertNotNil(result.writtenRevision, "the answer was written")
         let written = try XCTUnwrap(cache(store))
         XCTAssertEqual(written.logins, ["alice", "bob"], "a failure must not empty the roster")
         XCTAssertEqual(written.lastSyncedAt, syncedAt, "nor pretend it was refreshed")
@@ -508,7 +508,7 @@ final class TeamMemberSyncTests: XCTestCase {
             logins: ["alice", "dave"], org: "kong", slug: "gateway", at: later, store: store, profileID: "team-kong"
         )
 
-        XCTAssertEqual(result, .written)
+        XCTAssertNotNil(result.writtenRevision, "the answer was written")
         let recovered = try XCTUnwrap(cache(store))
         XCTAssertEqual(recovered.logins, ["alice", "dave"])
         XCTAssertNil(recovered.lastFailure, "a success clears the failure")

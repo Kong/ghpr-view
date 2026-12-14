@@ -139,7 +139,21 @@ struct TeamRosterDraft: Equatable {
 /// Why a roster read failed, in words the page can show.
 struct TeamRosterRefreshFailure: Error, Equatable {
     var message: String
-    init(_ message: String) { self.message = message }
+    /// The revision this attempt wrote, when it wrote one — a failure that still recorded itself
+    /// moved the file, and the page has to move with it or its next save looks stale.
+    var revision: UInt64?
+    init(_ message: String, revision: UInt64? = nil) {
+        self.message = message
+        self.revision = revision
+    }
+}
+
+/// What one "Sync now" came back with.
+struct TeamRosterRefreshOutcome: Equatable {
+    let memberCount: Int
+    /// The revision the write transaction produced, when this answer changed the file. Nil means
+    /// nothing was written, so there is no newer state for the editor to save against.
+    let revision: UInt64?
 }
 
 /// One "Sync now", frozen when the person clicked it.
@@ -155,7 +169,7 @@ struct TeamRosterRequest: Equatable {
     let revision: UInt64
 }
 
-typealias TeamRosterRefresher = (_ request: TeamRosterRequest) async -> Result<Int, TeamRosterRefreshFailure>
+typealias TeamRosterRefresher = (_ request: TeamRosterRequest) async -> Result<TeamRosterRefreshOutcome, TeamRosterRefreshFailure>
 
 @MainActor
 final class SettingsTeamMembersModel: ObservableObject {
@@ -170,6 +184,13 @@ final class SettingsTeamMembersModel: ObservableObject {
     @Published private(set) var draft: TeamRosterDraft?
     /// The state the draft was loaded from, for "are there unsaved edits".
     private var savedDraft: TeamRosterDraft?
+    /// The file this page's draft was read from.
+    ///
+    /// A save compares against it, not against the file as it stands at the moment of the click:
+    /// the draft describes *this* state, and writing it onto a later file would put an old roster
+    /// and old SLAs back over whatever changed in the meantime. Only the page itself may move it —
+    /// its own save, or a sync it asked for once the fields it edits are proven unchanged.
+    private var loadedRevision: UInt64 = 0
     /// The active profile the draft belongs to. A refresh answer for another profile is dropped.
     private var draftProfileID: String?
     @Published private(set) var isRefreshing = false
@@ -209,7 +230,28 @@ final class SettingsTeamMembersModel: ObservableObject {
     }
 
     func reload() {
-        let snapshot = store.snapshot()
+        loadCommittedState(store.snapshot(), adoptingDraft: true)
+    }
+
+    /// Re-reads the committed side, then moves this page's save base onto the revision the write
+    /// transaction produced — never onto a revision read afterwards.
+    ///
+    /// The request is pinned to `loadedRevision`, so the store only writes when the file still holds
+    /// exactly what this page read; the revision that comes back is therefore this page's own write
+    /// and nothing else. A re-read, by contrast, can already contain a write that landed after ours,
+    /// and adopting that would hand away the protection the next save needs.
+    ///
+    /// The draft — and with it every unsaved edit, made before the click or while the read was out —
+    /// is left exactly as the person left it: a sync writes the team cache, never the members or
+    /// their SLAs, so replacing the draft would only throw away edits the answer has nothing to say
+    /// about.
+    private func refreshCommittedState(adoptingRevision: UInt64?) {
+        loadCommittedState(store.snapshot(), adoptingDraft: false)
+        guard let adoptingRevision else { return }
+        loadedRevision = adoptingRevision
+    }
+
+    private func loadCommittedState(_ snapshot: ProfilesSnapshot, adoptingDraft: Bool) {
         problem = snapshot.diagnostics.map(\.message).first ?? snapshot.problem.map { String(describing: $0) }
         guard let active = snapshot.document.profile(id: snapshot.activeProfileID) else {
             profileName = nil
@@ -226,12 +268,8 @@ final class SettingsTeamMembersModel: ObservableObject {
             // A team profile that has never been configured still needs an editable draft: the
             // page is where the first configuration comes from.
             if active.kind == .team {
-                let empty = TeamRosterDraft(
-                    context: TeamContext(memberSource: .manual)
-                )
-                draft = empty
-                savedDraft = empty
-                draftProfileID = active.id
+                let empty = TeamRosterDraft(context: TeamContext(memberSource: .manual))
+                adopt(empty, profileID: active.id, revision: snapshot.revision, whenAdopting: adoptingDraft)
             } else {
                 draft = nil
                 savedDraft = nil
@@ -246,10 +284,23 @@ final class SettingsTeamMembersModel: ObservableObject {
             sync: TeamSyncOutcome.derive(lastFailure: cache?.lastFailure, lastSyncedAt: cache?.lastSyncedAt),
             now: now()
         ))
-        let loaded = TeamRosterDraft(context: context)
+        adopt(TeamRosterDraft(context: context), profileID: active.id, revision: snapshot.revision, whenAdopting: adoptingDraft)
+    }
+
+    /// Takes the file's draft as the page's base, unless the page is holding edits the person has
+    /// not saved. Unsaved edits always win over a re-read: the only thing a refresh may do to a
+    /// dirty page is hand it a newer revision to save against, and only once the fields it is
+    /// editing are proven to be the ones the draft was written from.
+    private func adopt(_ loaded: TeamRosterDraft, profileID: String, revision: UInt64, whenAdopting: Bool) {
+        guard whenAdopting || draftProfileID != profileID || draft == savedDraft else {
+            // The draft belongs to this profile and holds unsaved edits: not ours to replace.
+            draftProfileID = profileID
+            return
+        }
         draft = loaded
         savedDraft = loaded
-        draftProfileID = active.id
+        draftProfileID = profileID
+        loadedRevision = revision
     }
 
     private static func summary(cache: GitHubTeamCache?) -> String {
@@ -307,7 +358,10 @@ final class SettingsTeamMembersModel: ObservableObject {
     }
 
     func discard() {
-        draft = savedDraft
+        // Discard means "my changes go, the file's version stays" — so it has to read the file, not
+        // the copy this page loaded. After a conflict the loaded copy is the stale one, and a
+        // discard that restored it would leave the page refusing every save with no way back.
+        reload()
         message = nil
     }
 
@@ -352,6 +406,13 @@ final class SettingsTeamMembersModel: ObservableObject {
             return false
         }
         let snapshot = store.snapshot()
+        // The draft describes the file this page read. Anything written since then — another
+        // window, the socket, a sync — would be overwritten by this draft's older roster, and the
+        // compare-and-swap cannot see that because it would happily run against the newer file.
+        guard snapshot.revision == loadedRevision else {
+            message = "The team configuration was updated elsewhere while this page was open. Your edits are still here; Discard drops them and loads the latest configuration."
+            return false
+        }
         guard let index = snapshot.document.profiles.firstIndex(where: { $0.id == profileID }),
               snapshot.document.profiles[index].kind == .team else {
             message = "The profile this page edits no longer exists."
@@ -389,7 +450,11 @@ final class SettingsTeamMembersModel: ObservableObject {
         profile.teamContext = context
         document.profiles[index] = profile
         do {
-            _ = try store.applyProfiles(document, expectedRevision: snapshot.revision)
+            // Pinned to what this page loaded, not to the snapshot taken a moment ago: the store
+            // refuses anything else, which is how a draft that is older than the file is caught
+            // instead of quietly putting the old roster back over newer edits.
+            let written = try store.applyProfiles(document, expectedRevision: loadedRevision)
+            loadedRevision = written.revision
             message = "Saved."
             reload()
             savedDraft = draft
@@ -416,7 +481,7 @@ final class SettingsTeamMembersModel: ObservableObject {
                 }
             }.first ?? "The file was refused."
         case .revisionConflict:
-            return "The profiles file changed while this page was open. Reopen Settings and try again."
+            return "The team configuration was updated elsewhere while this page was open, so nothing was saved. Discard drops your edits and loads the latest configuration."
         case .readOnly:
             return "The profiles file is read-only."
         default:
@@ -440,6 +505,14 @@ final class SettingsTeamMembersModel: ObservableObject {
             message = problems[0]
             return
         }
+        // The read is for the team as it is saved: the answer is recorded against the team the
+        // file names, and a request built from a team nobody has saved yet would be refused by
+        // that check with a message about the configuration having changed, which is not what
+        // happened. Ask for the save instead, and leave the rest of the edits alone.
+        if let savedDraft, !Self.targetsTheSameTeam(draft, savedDraft) {
+            message = "Save these team settings first: Sync now reads the roster for the team as it is saved."
+            return
+        }
         // The request is frozen here, before the await: the profile, the team and the file the
         // page is showing are what this answer is about, and the write is refused if any of them
         // has moved by the time it comes back.
@@ -448,25 +521,51 @@ final class SettingsTeamMembersModel: ObservableObject {
             message = "The team on this page is no longer the active profile."
             return
         }
+        // The read is for the file this page loaded, the same one a save would write onto. If it
+        // has moved, the answer would be recorded against a state the page never showed.
+        guard snapshot.revision == loadedRevision else {
+            message = "The team configuration was updated elsewhere while this page was open. Your edits are still here; Discard drops them and loads the latest configuration."
+            return
+        }
         let request = TeamRosterRequest(
             profileID: profileID,
             org: draft.org.trimmingCharacters(in: .whitespacesAndNewlines),
             slug: draft.slug.trimmingCharacters(in: .whitespacesAndNewlines),
-            revision: snapshot.revision
+            revision: loadedRevision
         )
         isRefreshing = true
         defer { isRefreshing = false }
         let result = await refresher(request)
         guard store.snapshot().activeProfileID == profileID else { return }
+        // Past this point the page is still the page that asked, and still reading the same file: if
+        // a discard (which re-reads) or a save moved the base while the read was out, the answer
+        // belongs to a state nobody is looking at — the whole answer is dropped, its sentence and
+        // its status line included, not just the revision it would have moved.
+        guard loadedRevision == request.revision else { return }
         switch result {
-        case .success(let count):
-            message = count == 0
+        case .success(let answer):
+            message = answer.memberCount == 0
                 ? "The team returned no members; the previous roster and its failure were kept."
-                : "Synced \(count) member\(count == 1 ? "" : "s")."
+                : "Synced \(answer.memberCount) member\(answer.memberCount == 1 ? "" : "s")."
+            // The save base follows the write this answer made — the transaction's own revision, not
+            // anything read afterwards — so the person can go on and save what they were editing.
+            refreshCommittedState(adoptingRevision: answer.revision)
         case .failure(let reason):
             message = reason.message
+            // A failure that still recorded itself wrote the file, and the page has to move with it:
+            // a base left behind would refuse the person's next save as stale and send them off to
+            // reopen the page, which would lose the edits this whole path exists to keep. A failure
+            // that wrote nothing carries no revision and moves nothing.
+            refreshCommittedState(adoptingRevision: reason.revision)
         }
-        reload()
+    }
+
+    /// Whether both drafts would ask for the same roster: the same source and the same team.
+    private static func targetsTheSameTeam(_ lhs: TeamRosterDraft, _ rhs: TeamRosterDraft) -> Bool {
+        let trimmed = { (text: String) in text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return lhs.memberSource == rhs.memberSource
+            && trimmed(lhs.org) == trimmed(rhs.org)
+            && trimmed(lhs.slug) == trimmed(rhs.slug)
     }
 }
 
