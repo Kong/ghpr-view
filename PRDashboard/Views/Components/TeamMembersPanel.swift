@@ -255,6 +255,22 @@ final class SettingsTeamMembersModel: ObservableObject {
         }
     }
 
+    /// What entering this page does. A clean page is read again from the file, draft and base
+    /// together — that is what "open the page" means. A page holding unsaved edits keeps them: a tab
+    /// switch has nothing to say about the roster the person is in the middle of writing, so only
+    /// the committed side is drawn again.
+    ///
+    /// The trade-off is deliberate and follows the same rule as a sync answer: on a dirty page the
+    /// base stays where it was, so if the file moved underneath, the next save is refused as stale
+    /// and Discard is the way to the file's version.
+    func revisit() {
+        guard hasChanges else {
+            reload()
+            return
+        }
+        refreshCommittedState(in: store.snapshot(), adoptingRevision: nil)
+    }
+
     /// Re-reads the committed side, then moves this page's save base onto the revision the write
     /// transaction produced — never onto a revision read afterwards.
     ///

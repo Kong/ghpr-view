@@ -717,6 +717,63 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
         XCTAssertEqual(members(of: "team"), ["dave"], "and the other writer's roster is untouched")
     }
 
+    /// Coming back to the Team page is not a reason to lose work in progress: the page keeps the
+    /// draft and the base, and only redraws what the file holds. The trade-off is the same one a
+    /// sync answer makes — if the file moved while the edits were being typed, the next save is
+    /// refused as stale and Discard is the way out.
+    func testRevisitingTheTeamPageKeepsUnsavedEdits() throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .manual,
+            members: [TeamMemberEntry(login: "ann")]
+        ))], active: "team")
+        let model = model()
+        XCTAssertTrue(model.addMember("carol"))
+
+        model.revisit()
+
+        XCTAssertEqual(model.draft?.members, ["ann", "carol"], "a tab switch keeps what was typed")
+        XCTAssertTrue(model.hasChanges)
+
+        // Another writer moves the file while the page is open; the draft still wins, as its own.
+        let store = self.store()
+        var document = store.snapshot().document
+        document.profiles[0].teamContext?.members = [TeamMemberEntry(login: "dave")]
+        _ = try store.applyProfiles(document, expectedRevision: store.snapshot().revision)
+
+        model.revisit()
+
+        XCTAssertEqual(model.draft?.members, ["ann", "carol"], "still the edits, not the file")
+        XCTAssertEqual(model.display?.rows.map(\.login), ["dave"], "but the roster on screen is the file's")
+        XCTAssertFalse(model.save(), "the base did not follow the file, so the save is stale")
+        XCTAssertEqual(model.message, SettingsTeamMembersModel.staleDraftMessage)
+        XCTAssertEqual(members(of: "team"), ["dave"], "and the other writer's roster is untouched")
+    }
+
+    /// A clean page has nothing to protect, so coming back to it reads the file again — the way
+    /// opening the page does.
+    func testRevisitingACleanTeamPageReadsTheFileAgain() throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .manual,
+            members: [TeamMemberEntry(login: "ann")]
+        ))], active: "team")
+        let model = model()
+        XCTAssertFalse(model.hasChanges)
+
+        let store = self.store()
+        var document = store.snapshot().document
+        document.profiles[0].teamContext?.members = [TeamMemberEntry(login: "ann"), TeamMemberEntry(login: "bob")]
+        _ = try store.applyProfiles(document, expectedRevision: store.snapshot().revision)
+
+        model.revisit()
+
+        XCTAssertEqual(model.draft?.members, ["ann", "bob"], "a clean page shows the file as it is now")
+        XCTAssertEqual(model.display?.rows.map(\.login), ["ann", "bob"])
+        XCTAssertFalse(model.hasChanges)
+        XCTAssertTrue(model.addMember("eve"))
+        XCTAssertTrue(model.save(), "and the base came with the read, so the next save is not stale")
+        XCTAssertEqual(members(of: "team"), ["ann", "bob", "eve"])
+    }
+
     /// A clean page gets the same rule as a dirty one: a sync answer refreshes what the file holds,
     /// but the draft it was read from and the revision it is saved against stay where they were. A
     /// write that lands after the sync's own write is still a conflict — only a Discard loads it.

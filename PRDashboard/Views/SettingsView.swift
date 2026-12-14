@@ -599,7 +599,9 @@ struct SettingsContent: View {
                     showLeaveConfirmation = true
                 } else {
                     navigation.tab = tab
-                    if tab == .team { teamMembers.reload() }
+                    // Entering the Team page refreshes it without throwing away edits in progress:
+                    // the page itself decides between "read it again" and "keep what is typed".
+                    if tab == .team { teamMembers.revisit() }
                 }
             }
         )
@@ -708,7 +710,11 @@ struct SettingsContent: View {
             return
         }
         switch destination {
-        case .tab(let tab): navigation.tab = tab
+        case .tab(let tab):
+            navigation.tab = tab
+            // Same entry as the sidebar: leaving the Views page lands on Team the same way a click
+            // does, so it gets the same treatment rather than a stale roster.
+            if tab == .team { teamMembers.revisit() }
         case .close: actions.cancel()
         }
     }
