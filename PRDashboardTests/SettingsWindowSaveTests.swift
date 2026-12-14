@@ -63,11 +63,21 @@ final class SettingsWindowSaveTests: XCTestCase {
         SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { id }))
     }
 
-    /// The wiring `SettingsView.onAppear` installs: this window's two pages hand each other the
-    /// pair their own write saw. Nothing else advances a base.
+    /// The wiring the window installs, called exactly as `SettingsView.onAppear` does so the test
+    /// exercises the production function rather than a copy of it.
     private func wire(_ views: SettingsViewsModel, _ team: SettingsTeamMembersModel) {
-        team.onOwnWrite = { before, written in views.adoptOwnWrite(from: before, to: written) }
-        views.onOwnWrite = { before, written in team.adoptOwnWrite(from: before, to: written) }
+        SettingsWindowSave.installReceipts(views: views, team: team)
+    }
+
+    private func store(in directory: URL) -> ProfileStore {
+        ProfileStore(directory: directory, clock: { self.now })
+    }
+
+    private func freshDirectory(_ name: String) throws -> URL {
+        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("window-save-\(name)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
     }
 
     /// A committed, valid new view: the shortest way to a dirty catalog that would really save.
@@ -391,5 +401,123 @@ final class SettingsWindowSaveTests: XCTestCase {
         _ = try replaceRoster(store, with: ["zoe"])
         XCTAssertEqual(SettingsWindowSave(views: views, team: team).run(), .team)
         XCTAssertEqual(roundPushes, 1)
+    }
+
+    // MARK: - Two boundaries: landing page order, and one file per click
+
+    func testAStaleViewsDraftStopsOnViewsBeforeAnInvalidRoster() throws {
+        let store = store()
+        try seed(into: store)
+        let views = catalogModel(store)          // base at the seeded revision
+        dirtCatalog(views)                        // Views dirty and valid
+        let advanced = try replaceRoster(store, with: ["ann", "bob"])  // external write moves the file
+        let team = rosterModel(store)             // loaded at the new revision, so not stale itself
+        team.setOrg("")                           // a hybrid team needs an org: the roster is invalid
+        XCTAssertFalse(team.issues.isEmpty, "the roster has to be invalid for this case to mean anything")
+        wire(views, team)
+
+        let tab = SettingsWindowSave(views: views, team: team).run()
+
+        XCTAssertEqual(tab, .views, "a stale Views draft beats an invalid roster: stop on the earlier page")
+        // Zero writes: the external write is still newest, and nothing below it was applied.
+        XCTAssertEqual(store.snapshot().revision, advanced)
+        XCTAssertEqual(members(store, "team-kong"), ["ann", "bob"])
+        // Both drafts survive.
+        XCTAssertEqual(views.draft.map(\.name), ["Mine"])
+        XCTAssertFalse(team.issues.isEmpty)
+        // The refusal is the Views page's own stale sentence; the roster never wrote a message.
+        XCTAssertEqual(views.errorMessage, SettingsViewsModel.staleDraftMessage)
+        XCTAssertNil(team.message)
+    }
+
+    func testTwoDifferentFilesWithIdenticalBytesRefuseTogetherAndKeepBothDrafts() throws {
+        let dirA = try freshDirectory("a")
+        let dirB = try freshDirectory("b")
+        defer {
+            try? FileManager.default.removeItem(at: dirA)
+            try? FileManager.default.removeItem(at: dirB)
+        }
+        let storeA = store(in: dirA)
+        let storeB = store(in: dirB)
+        try seed(into: storeA)
+        try seed(into: storeB)
+        XCTAssertEqual(storeA.snapshot().revision, storeB.snapshot().revision,
+                       "the two files start byte-identical, so an equal revision proves nothing")
+
+        let views = catalogModel(storeA)
+        let team = rosterModel(storeB)
+        dirtCatalog(views)
+        dirtRoster(team)
+        wire(views, team)
+        XCTAssertFalse(SettingsViewsModel.sameProfilesFile(views.profilesFileURL, team.profilesFileURL))
+
+        let revA = storeA.snapshot().revision
+        let revB = storeB.snapshot().revision
+        let tab = SettingsWindowSave(views: views, team: team).run()
+
+        XCTAssertEqual(tab, .views)
+        // Neither file is written.
+        XCTAssertEqual(storeA.snapshot().revision, revA)
+        XCTAssertEqual(storeB.snapshot().revision, revB)
+        XCTAssertEqual(catalog(storeA, "team-kong"), [])
+        XCTAssertEqual(members(storeB, "team-kong"), ["ann"])
+        // Neither page's base moved.
+        XCTAssertEqual(views.saveBase, revA)
+        XCTAssertEqual(team.saveBase, revB)
+        // Both drafts survive.
+        XCTAssertEqual(views.draft.map(\.name), ["Mine"])
+        XCTAssertTrue(team.hasChanges)
+        // A distinct reason, not the stale sentence, so nobody is told to Reload.
+        XCTAssertEqual(views.errorMessage, SettingsWindowSave.crossFileMessage)
+        XCTAssertNotEqual(views.errorMessage, SettingsViewsModel.staleDraftMessage)
+        XCTAssertNil(team.message)
+    }
+
+    func testOnlyTheRosterDraftOnADifferentFileStillWritesItsOwnFile() throws {
+        let dirA = try freshDirectory("a")
+        let dirB = try freshDirectory("b")
+        defer {
+            try? FileManager.default.removeItem(at: dirA)
+            try? FileManager.default.removeItem(at: dirB)
+        }
+        let storeA = store(in: dirA)
+        let storeB = store(in: dirB)
+        try seed(into: storeA)
+        try seed(into: storeB)
+        let views = catalogModel(storeA)
+        let team = rosterModel(storeB)
+        dirtRoster(team)                 // only the roster is dirty
+        wire(views, team)
+        let revA = storeA.snapshot().revision
+
+        XCTAssertNil(SettingsWindowSave(views: views, team: team).run())
+
+        XCTAssertEqual(members(storeB, "team-kong"), ["ann", "bob"], "the roster reaches its own file")
+        XCTAssertEqual(storeA.snapshot().revision, revA, "the Views file is left alone")
+        XCTAssertEqual(views.saveBase, revA, "the Views base does not move on the roster's write")
+    }
+
+    func testOnlyTheViewsDraftOnADifferentFileStillWritesItsOwnFile() throws {
+        let dirA = try freshDirectory("a")
+        let dirB = try freshDirectory("b")
+        defer {
+            try? FileManager.default.removeItem(at: dirA)
+            try? FileManager.default.removeItem(at: dirB)
+        }
+        let storeA = store(in: dirA)
+        let storeB = store(in: dirB)
+        try seed(into: storeA)
+        try seed(into: storeB)
+        let views = catalogModel(storeA)
+        let team = rosterModel(storeB)
+        dirtCatalog(views)               // only the Views page is dirty
+        wire(views, team)
+        let revB = storeB.snapshot().revision
+
+        XCTAssertNil(SettingsWindowSave(views: views, team: team).run())
+
+        XCTAssertEqual(catalog(storeA, "team-kong").last, "Mine", "the catalog reaches its own file")
+        XCTAssertEqual(storeB.snapshot().revision, revB, "the Team file is left alone")
+        XCTAssertEqual(team.saveBase, revB, "the Team base does not move on the Views write")
     }
 }

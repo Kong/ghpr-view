@@ -447,6 +447,10 @@ final class SettingsTeamMembersModel: ObservableObject {
     /// instead of overwriting what it never saw.
     var saveBase: UInt64 { loadedRevision }
 
+    /// The `profiles.json` this page writes, for the window to prove both pages point at the same
+    /// file. A matching revision is not proof: two files can hold identical bytes.
+    var profilesFileURL: URL { store.fileURL }
+
     /// Called once this page's own write has committed, with the revision the draft was based on
     /// and the one the transaction produced. The window hands that pair to the other page so its
     /// draft is not refused by a save the person just made here.
@@ -470,32 +474,31 @@ final class SettingsTeamMembersModel: ObservableObject {
     func save(withViews viewsDraft: PendingViewsDraft?) -> WindowSaveResult {
         guard let draft, let profileID = draftProfileID else { return .teamRefused }
         let before = loadedRevision
-        // The Views page is asked first because it is the page the window lands on when both
-        // refuse: two failures stop at the earlier page rather than depending on call order.
+        let snapshot = store.snapshot()
+        // The Views page is asked first — its validation and then its staleness — because it is the
+        // page the window lands on when both refuse: two failures stop at the earlier page rather
+        // than depending on call order. A stale Views draft therefore beats an invalid roster.
         if let viewsDraft {
             let violations = SavedViewsStore.violations(in: viewsDraft.views)
             guard violations.isEmpty else {
                 return .viewsRefused(SettingsViewsModel.sentence(for: violations))
+            }
+            // Every page's base has to be this read of the file. A page that missed any write is
+            // refused here, before anything is written — whatever that write touched: the rule is
+            // the revision, not whether the fields on screen happen to look the same.
+            //
+            // This window's own writes do not make a page look stale: the writer hands the other
+            // page the pair it saw, `(before, written)`, and that page moves only when its base is
+            // still `before` (`adoptOwnWrite`). Nothing else advances a base, so a version this
+            // page never saw stays refused.
+            guard viewsDraft.revision == snapshot.revision else {
+                return .viewsRefused(SettingsViewsModel.staleDraftMessage)
             }
         }
         let problems = Self.issues(in: draft)
         guard problems.isEmpty else {
             message = problems[0]
             return .teamRefused
-        }
-        let snapshot = store.snapshot()
-        // Every page's base has to be this read of the file. A page that missed any write is
-        // refused here, before anything is written — whatever that write touched: the rule is the
-        // revision, not whether the fields on screen happen to look the same.
-        //
-        // This window's own writes do not make a page look stale: the writer hands the other page
-        // the pair it saw, `(before, written)`, and that page moves only when its base is still
-        // `before` (`adoptOwnWrite`). Nothing else advances a base, so a version this page never
-        // saw stays refused.
-        // Same order as the validation above: the Views page first, so a click that missed a write
-        // on both pages lands where the person was told to look first.
-        if let viewsDraft, viewsDraft.revision != snapshot.revision {
-            return .viewsRefused(SettingsViewsModel.staleDraftMessage)
         }
         guard snapshot.revision == loadedRevision else {
             message = Self.staleDraftMessage

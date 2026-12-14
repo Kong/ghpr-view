@@ -39,10 +39,12 @@ protocol ViewsCatalogStore {
     /// editor was opened for — not whichever profile happens to be active at Save.
     var editingProfileID: String? { get }
 
-    /// Whether this store writes the `profiles.json` the Settings window shares with the roster
-    /// page. The legacy single-file editor answers `false`: its revision describes a different
-    /// file, so it can never join a transaction over this one.
-    var writesProfilesDocument: Bool { get }
+    /// The `profiles.json` this store writes, when it writes one. The Settings window compares it
+    /// against the roster page's file so the two drafts share a transaction only when they really
+    /// are the same file — a matching revision is not enough, since two different files can hold
+    /// identical bytes and so an identical revision. `nil` for a store that writes another file
+    /// (the legacy single-file editor), which can never join the window's transaction.
+    var documentURL: URL? { get }
 
     /// What this store can say about the profile a draft will be written to, for evaluating the
     /// draft **before** it is saved.
@@ -66,8 +68,8 @@ extension ViewsCatalogStore {
     var editingProfileName: String? { nil }
     /// Default: no pinned id.
     var editingProfileID: String? { nil }
-    /// Default: not the profile document the window writes.
-    var writesProfilesDocument: Bool { false }
+    /// Default: no shared `profiles.json`.
+    var documentURL: URL? { nil }
     /// Default: this store pins no profile, so there are no pinned defaults either.
     var editingProfileDefaults: EditorProfileDefaults { .noPin }
 }
@@ -166,9 +168,8 @@ final class ProfileViewsStore: ViewsCatalogStore {
     /// even when the active profile has moved on.
     var editingProfileID: String? { profileID() }
 
-    /// This store writes the same `profiles.json` the roster page edits, so the two drafts can be
-    /// written by one transaction.
-    var writesProfilesDocument: Bool { true }
+    /// The exact file this store writes, so the window can prove both pages point at it.
+    var documentURL: URL? { store.fileURL }
 
     /// What the pinned profile offers the preview, resolved here rather than by the caller so the
     /// *pin* and the resolution stay one thing.

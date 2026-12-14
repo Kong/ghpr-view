@@ -691,13 +691,9 @@ struct SettingsContent: View {
             teamMembers.refresher = teamRosterRefresher
             // The two pages write one file. Each hands the other the pair it wrote, so a save made
             // here never makes the other page's draft look stale — and a revision neither page saw
-            // still does. Only this window's own writes are in this chain.
-            teamMembers.onOwnWrite = { [weak model] before, written in
-                model?.adoptOwnWrite(from: before, to: written)
-            }
-            model.onOwnWrite = { [weak teamMembers] before, written in
-                teamMembers?.adoptOwnWrite(from: before, to: written)
-            }
+            // still does. The wiring is one shared function (also driven by the tests) that only
+            // connects them when both resolve to the same `profiles.json`.
+            SettingsWindowSave.installReceipts(views: model, team: teamMembers)
         }
         .sheet(isPresented: $showPATSwitchSheet) { patSwitchSheet }
         .confirmationDialog(
@@ -1764,9 +1760,19 @@ final class SettingsViewsModel: ObservableObject {
     /// The revision this page's draft was read at, for the window's one read of the file.
     var saveBase: UInt64 { baseRevision }
 
-    /// Whether this page's store writes the `profiles.json` the roster page edits. The legacy
-    /// single-file editor does not, so its draft cannot join that page's transaction.
-    var writesProfilesDocument: Bool { store.writesProfilesDocument }
+    /// The `profiles.json` this page writes, for proving both pages point at the same file. A
+    /// matching revision is not proof: two different files can hold identical bytes and so an
+    /// identical revision.
+    var profilesFileURL: URL? { store.documentURL }
+
+    /// Whether two pages' stores resolve to the same `profiles.json`. Compared by resolved path
+    /// rather than raw `URL` equality, because `NSTemporaryDirectory()` yields `/var/...` where the
+    /// real path is `/private/var/...` and the two would otherwise read as different files.
+    static func sameProfilesFile(_ a: URL?, _ b: URL?) -> Bool {
+        guard let a, let b else { return false }
+        return a.resolvingSymlinksInPath().standardizedFileURL.path
+            == b.resolvingSymlinksInPath().standardizedFileURL.path
+    }
 
     /// Called once this page's own write has committed, with the revision the draft was based on
     /// and the one the transaction produced.
@@ -2287,6 +2293,31 @@ struct SettingsWindowSave {
     let views: SettingsViewsModel?
     let team: SettingsTeamMembersModel
 
+    /// Shown when the two pages edit different `profiles.json` files and both have a draft. Not the
+    /// stale sentence: nothing moved elsewhere, so Reload is the wrong advice — the person has to
+    /// save one page at a time. Only reachable under a DEBUG/test override that points each page at
+    /// its own directory; the shipped build has the two pages on one file.
+    static let crossFileMessage =
+        "These two pages edit different profiles files, so one Save cannot write both. Save each page on its own."
+
+    /// Connects the two pages' `(before, written)` receipts, and only when they write the same
+    /// `profiles.json`. Two pages on different files never advance each other's base — even when
+    /// the files hold identical bytes and so an identical revision. Both the window's `onAppear`
+    /// and the regression tests call this one function, so a test exercises the production wiring
+    /// rather than a copy of it.
+    static func installReceipts(views: SettingsViewsModel?, team: SettingsTeamMembersModel) {
+        guard let views,
+              SettingsViewsModel.sameProfilesFile(views.profilesFileURL, team.profilesFileURL) else {
+            return
+        }
+        team.onOwnWrite = { [weak views] before, written in
+            views?.adoptOwnWrite(from: before, to: written)
+        }
+        views.onOwnWrite = { [weak team] before, written in
+            team?.adoptOwnWrite(from: before, to: written)
+        }
+    }
+
     /// Writes what the window's Save owns. Returns the page to land on when something refused, or
     /// `nil` when the window may close.
     ///
@@ -2301,11 +2332,8 @@ struct SettingsWindowSave {
         case .nothingToSave:
             return saveRoster()
         case .ready(let pending):
-            guard views.writesProfilesDocument else {
-                // A store that does not write this file (the legacy single-file editor) cannot
-                // share the transaction: keep the two-step order that build always had.
-                guard views.saveNow() else { return .views }
-                return saveRoster()
+            guard SettingsViewsModel.sameProfilesFile(views.profilesFileURL, team.profilesFileURL) else {
+                return saveOnSeparateFiles()
             }
             guard team.hasChanges else {
                 // A clean roster page takes the window's original path: it writes nothing and
@@ -2323,6 +2351,27 @@ struct SettingsWindowSave {
                 return .views
             }
         }
+    }
+
+    /// The two pages do not write the same file: a legacy standalone `views.json`, or a DEBUG
+    /// override that points each page at its own `profiles.json`. Even when those files hold
+    /// identical bytes and so an identical revision, they are not one file, so one click never
+    /// writes both.
+    private func saveOnSeparateFiles() -> SettingsTab? {
+        guard views != nil else { return .views }
+        // The legacy standalone `views.json` path keeps its original two-step handling.
+        if views?.profilesFileURL == nil {
+            guard views?.saveNow() == true else { return .views }
+            return saveRoster()
+        }
+        // Two different `profiles.json` files: saving both at once would write two places from one
+        // click, so refuse the whole click and keep both drafts. Saving one page on its own still
+        // reaches that page's own file.
+        if team.hasChanges {
+            views?.report(Self.crossFileMessage)
+            return .views
+        }
+        return views?.saveNow() == true ? nil : .views
     }
 
     /// The roster page alone, for the clicks that never opened a Views draft.
