@@ -1216,6 +1216,8 @@ final class MacOSUIUXTests: XCTestCase {
             "A fourth row is not shown even though five were fetched")
         XCTAssertFalse(element(app, "settings-view-preview-incomplete").exists,
             "A complete answer must not warn that it may be incomplete")
+        XCTAssertFalse(element(app, "settings-view-preview-note").exists,
+            "and it needs no explanation line either")
     }
 
     /// An unknown membership reaches the screen as "unknown", never as a zero result.

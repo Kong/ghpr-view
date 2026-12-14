@@ -1832,6 +1832,12 @@ final class SettingsViewsModel: ObservableObject {
     /// Why the preview is not simply a match count: a milestone nobody has read yet, or a round
     /// that did not cover every open pull request. Shown under the summary, so "0 of 0 fetched,
     /// total unknown" is explained instead of left to look like a broken answer.
+    ///
+    /// Written together with `preview` — always set on the same line, and cleared together. Two
+    /// facts follow from that pairing and the rule in `previewNote(for:definition:)`, and the screen
+    /// leans on both: an incomplete preview always has a note, so the warning is never silent; and a
+    /// note only appears with a preview, so it can never describe an answer that is gone. Anything
+    /// that clears one on its own breaks that — clear both, or the screen will state stale facts.
     @Published private(set) var previewNote: String?
     /// True when this build has no provider, so the page must say so instead of showing 0.
     @Published private(set) var previewUnavailable = false
@@ -2668,12 +2674,23 @@ private struct SettingsViewEditor: View {
                         Text(note)
                             .font(.callout)
                             .foregroundStyle(.secondary)
-                            .accessibilityIdentifier("settings-view-preview-note")
+                            // One explanation, not two: when the answer is incomplete this line *is*
+                            // the warning, so it carries the incomplete identifier. A note beside a
+                            // complete answer is only an explanation, and keeps its own identifier.
+                            // The identifier encodes *whether the answer is complete*, not what the
+                            // sentence says — the same text can legitimately appear under either
+                            // name, so do not "unify" these two back into one.
+                            .accessibilityIdentifier(preview.isComplete
+                                ? "settings-view-preview-note"
+                                : "settings-view-preview-incomplete")
                     }
                     ForEach(Array(preview.shown.enumerated()), id: \.offset) { index, pr in
                         Text("\(pr.repository)#\(pr.number) \(pr.title)")
                             .accessibilityIdentifier("settings-view-preview-row-\(index)")
                     }
+                    // Fallback, not dead weight: a note exists for every incomplete answer today, so
+                    // this branch does not render. It stays so that an incomplete preview can never
+                    // end up silent if the note rule changes.
                     if !preview.isComplete, model.previewNote == nil {
                         Text("This list may be incomplete.")
                             .foregroundStyle(.secondary)

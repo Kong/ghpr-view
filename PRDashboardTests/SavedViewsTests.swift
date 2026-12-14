@@ -2056,6 +2056,67 @@ final class MilestoneIdentifierTests: XCTestCase {
                        "the stored answer belongs to this repository and identifier")
     }
 
+    // MARK: - The preview explains itself whenever it is not the whole answer
+
+    private func evaluation(
+        kind: String = "search",
+        membershipKnown: Bool = true,
+        incompleteSources: [String] = []
+    ) -> SavedViewEvaluation {
+        SavedViewEvaluation(
+            id: "preview", name: "Preview", kind: kind, scope: "personal",
+            isPinned: false, isHidden: false, lastSyncedAt: nil,
+            prs: [SavedViewEvaluationPR(
+                repository: "Kong/kong", number: 1, title: "A PR",
+                authorLogin: "author", url: URL(string: "https://github.com/Kong/kong/pull/1")!,
+                stageRaw: "ready", actorRaw: "author", blockers: [],
+                updatedAt: Date(timeIntervalSince1970: 1_713_666_000), mergedAt: nil
+            )],
+            membershipKnown: membershipKnown,
+            progress: nil,
+            incompleteSources: incompleteSources
+        )
+    }
+
+    /// `preview-incomplete` is only a faithful name while an incomplete preview always has its
+    /// explanation: the editor draws the note as the warning, and falls back to a generic line only
+    /// if a note ever goes missing. This is the assertion that keeps that fallback from becoming
+    /// the silent state it exists to prevent.
+    func testAnIncompletePreviewAlwaysCarriesItsExplanation() {
+        let model = SettingsViewsModel(
+            store: store(),
+            previewProvider: { [self] _, _ in evaluation(membershipKnown: false) }
+        )
+        model.beginNewView(kind: .search)
+        model.editor?.name = "Preview"
+        model.editor?.query = "is:pr"
+
+        model.requestPreview()
+
+        XCTAssertEqual(model.preview?.isComplete, false, "the fixture answers an unknown membership")
+        XCTAssertEqual(model.preview?.total, nil, "and an unknown total is not zero")
+        XCTAssertNotNil(model.previewNote, "an incomplete answer always says why")
+    }
+
+    /// The reverse control: a complete answer may still carry a note, and here is the case that
+    /// makes it necessary — a title-only milestone never has counters, so its note is a permanent
+    /// fact rather than a warning. Anything that ties the note to incompleteness would drop it.
+    func testACompleteTitleOnlyMilestoneStillExplainsItsMissingProgress() {
+        let model = SettingsViewsModel(
+            store: store(),
+            previewProvider: { [self] _, _ in evaluation(kind: "milestone") }
+        )
+        model.beginNewView(kind: .milestone)
+        model.editor?.name = "Release"
+        model.editor?.milestoneRepo = "Kong/kong"
+        model.editor?.milestoneIdentifier = "aigw-2.4.1"
+
+        model.requestPreview()
+
+        XCTAssertEqual(model.preview?.isComplete, true, "nothing is missing from this answer")
+        XCTAssertNotNil(model.previewNote, "but the view still cannot report progress without a number")
+    }
+
     /// Two fields the local filter does not read are no longer drawn. Their values still belong to
     /// the view, so a rename must carry them: dropping them would silently change what an existing
     /// view says the moment someone fixed a typo in its name.
