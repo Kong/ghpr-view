@@ -2004,6 +2004,58 @@ final class MilestoneIdentifierTests: XCTestCase {
         XCTAssertNil(saved?.source.milestone?.number, "a title-only choice cannot keep 42")
     }
 
+    /// A milestone's title can itself be digits (`2026`). Choosing it is a title choice, not a
+    /// number to look up, so it must save as that title — and keep doing so when the saved view is
+    /// reopened, where the field is loaded from the stored title with no lookup behind it.
+    func testASuggestionWhoseTitleIsDigitsSavesAndReopensAsATitle() {
+        let model = SettingsViewsModel(
+            store: store(),
+            milestoneSuggestions: { _ in ["2026"] }
+        )
+        model.beginNewView(kind: .milestone)
+        model.editor?.name = "Release"
+        model.editor?.milestoneRepo = "Kong/kong"
+
+        model.chooseMilestoneSuggestion("2026")
+        XCTAssertFalse(model.editorIssues.contains(.milestoneNumberUnresolved(2026)),
+                       "the suggestion names a title, so nothing is waiting to be looked up")
+        XCTAssertEqual(model.editor?.resolvedNumberForDisplay, nil,
+                       "a title that looks like digits holds no number to display")
+        XCTAssertEqual(model.milestoneLookup, .idle, "and the field must not announce a #2026")
+        model.commitEditing()
+
+        XCTAssertNil(model.editor, "the draft saved")
+        let saved = model.draft.first { $0.id == "release" }
+        XCTAssertEqual(saved?.source.milestone?.title, "2026")
+        XCTAssertNil(saved?.source.milestone?.number, "a title is not a number, even when it looks like one")
+
+        // Reopening reads the stored title back into the one field, which now holds digits again.
+        model.beginEdit("release")
+        XCTAssertEqual(model.editor?.milestoneIdentifier, "2026")
+        XCTAssertFalse(model.editorIssues.contains(.milestoneNumberUnresolved(2026)),
+                       "the stored title still answers for itself on reopen")
+        XCTAssertEqual(model.editor?.resolvedNumberForDisplay, nil)
+        XCTAssertEqual(model.milestoneLookup, .idle, "reopening does not invent a number either")
+        model.commitEditing()
+
+        let reopened = model.draft.first { $0.id == "release" }
+        XCTAssertEqual(reopened?.source.milestone?.title, "2026")
+        XCTAssertNil(reopened?.source.milestone?.number)
+    }
+
+    /// The other half of the same rule: a view that really did store a number keeps showing it when
+    /// it is reopened, even though its field now holds a title (which is not digits).
+    func testAReopenedNumberStillShowsItsNumber() {
+        let model = SettingsViewsModel(store: store(with: [milestoneDefinition()]))
+
+        model.beginEdit("release")
+
+        XCTAssertEqual(model.editor?.resolvedNumberForDisplay, 42)
+        XCTAssertEqual(model.milestoneLookup, .resolved(42, title: "aigw-2.4.1"))
+        XCTAssertEqual(model.editor?.currentMilestoneResolutionKey, model.editor?.milestoneResolvedFor,
+                       "the stored answer belongs to this repository and identifier")
+    }
+
     /// Two fields the local filter does not read are no longer drawn. Their values still belong to
     /// the view, so a rename must carry them: dropping them would silently change what an existing
     /// view says the moment someone fixed a typo in its name.

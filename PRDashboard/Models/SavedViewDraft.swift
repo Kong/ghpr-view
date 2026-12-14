@@ -206,6 +206,21 @@ struct SavedViewDraft: Equatable, Sendable {
     var currentMilestoneResolutionKey: String {
         Self.milestoneResolutionKey(repo: milestoneRepo, identifier: milestoneIdentifier)
     }
+
+    /// The number this editor can honestly show as resolved, or nil when there is none to show.
+    ///
+    /// A number is displayable only if the draft actually holds one for the repository and
+    /// identifier it still names. A title that merely looks like digits (`2026`) holds no number,
+    /// and an answer read for a repository the editor has since changed is no longer this view's
+    /// number — saying either out loud would put a `#…` on screen that the Save would not write.
+    /// The last saved title still shows; only the number is withheld.
+    var resolvedNumberForDisplay: Int? {
+        guard let number = milestoneNumber,
+              milestoneResolvedFor == currentMilestoneResolutionKey,
+              let title = milestoneTitle, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        return number
+    }
 }
 
 /// A search view's query seen two ways: the conditions the form can show, and everything

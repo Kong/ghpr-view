@@ -2015,10 +2015,11 @@ final class SettingsViewsModel: ObservableObject {
     /// What the field says about the number it already holds, for an editor that opens on one.
     private static func milestoneLookupState(for draft: SavedViewDraft) -> MilestoneLookup {
         guard draft.kind == .milestone else { return .idle }
-        let identifier = draft.milestoneIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let number = Int(identifier),
-              draft.milestoneResolvedFor == draft.currentMilestoneResolutionKey,
-              let title = draft.milestoneTitle, !title.isEmpty else { return .idle }
+        // The draft decides whether a number is honestly displayable; this only renders it. Reading
+        // the field's digits here would announce a `#…` for a title that happens to be a number, or
+        // for an answer that belonged to a repository the editor has since changed.
+        guard let number = draft.resolvedNumberForDisplay,
+              let title = draft.milestoneTitle else { return .idle }
         return .resolved(number, title: title)
     }
 
