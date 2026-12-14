@@ -21,7 +21,12 @@ protocol ViewsCatalogStore {
     func load() -> SavedViewsLoad
     /// Validate `views`, then write them only if the underlying document is still at
     /// `expectedRevision`. A stale draft throws `SavedViewsStoreError.previewIsStale`.
-    func applyViews(_ views: [SavedViewDefinition], expectedRevision: UInt64) throws
+    ///
+    /// Returns the revision the transaction produced, when this store can name it: the Settings
+    /// window hands that to the other page so its draft is not refused by this app's own write.
+    /// `nil` for the legacy single-file store, which writes a different file.
+    @discardableResult
+    func applyViews(_ views: [SavedViewDefinition], expectedRevision: UInt64) throws -> UInt64?
     /// The name of the profile this store writes to, when it edits exactly one — `nil` for the
     /// legacy single-file store, which knows no profiles. The Settings editor shows this so a pinned
     /// editor states which profile a Save will reach instead of leaving the person to guess.
@@ -29,6 +34,15 @@ protocol ViewsCatalogStore {
     /// Answered by the store itself, from the same document its writes go to, so the label and the
     /// write target cannot come from two different reads.
     var editingProfileName: String? { get }
+    /// The id of that profile, when one is pinned. The Settings window writes the Views draft and
+    /// the Team draft in one transaction over this file, and has to reach the same profile the
+    /// editor was opened for — not whichever profile happens to be active at Save.
+    var editingProfileID: String? { get }
+
+    /// Whether this store writes the `profiles.json` the Settings window shares with the roster
+    /// page. The legacy single-file editor answers `false`: its revision describes a different
+    /// file, so it can never join a transaction over this one.
+    var writesProfilesDocument: Bool { get }
 
     /// What this store can say about the profile a draft will be written to, for evaluating the
     /// draft **before** it is saved.
@@ -50,8 +64,48 @@ protocol ViewsCatalogStore {
 extension ViewsCatalogStore {
     /// Default: this store does not edit a named profile.
     var editingProfileName: String? { nil }
+    /// Default: no pinned id.
+    var editingProfileID: String? { nil }
+    /// Default: not the profile document the window writes.
+    var writesProfilesDocument: Bool { false }
     /// Default: this store pins no profile, so there are no pinned defaults either.
     var editingProfileDefaults: EditorProfileDefaults { .noPin }
+}
+
+/// What a whole catalog draft means once it is written over what the file holds.
+///
+/// One definition, because three callers now compose it: the settings editor's own save, the
+/// legacy single-file save, and the window transaction that writes this catalog together with the
+/// team roster. Three copies of "a built-in keeps its identity, a missing one is restored" is how
+/// the two surfaces drift apart.
+enum ViewsCatalogDraft {
+    /// The stored catalog as `draft` means it: the draft supplies the order and every
+    /// user-editable field; a built-in keeps the identity fields it was stored with, and one the
+    /// draft omits is restored rather than dropped.
+    static func applying(
+        _ draft: [SavedViewDefinition],
+        to stored: [SavedViewDefinition]
+    ) -> [SavedViewDefinition] {
+        let storedByID = Dictionary(stored.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let draftIDs = Set(draft.map(\.id))
+        var next: [SavedViewDefinition] = []
+        for view in draft {
+            guard let existing = storedByID[view.id], existing.isBuiltin else {
+                next.append(view)
+                continue
+            }
+            var locked = view
+            locked.name = existing.name
+            locked.icon = existing.icon
+            locked.kind = existing.kind
+            locked.source = existing.source
+            next.append(locked)
+        }
+        for existing in stored where existing.isBuiltin && !draftIDs.contains(existing.id) {
+            next.append(existing)
+        }
+        return BuiltinViews.normalized(next)
+    }
 }
 
 /// The three states a `ViewsCatalogStore` can be in about the profile its draft will be written to.
@@ -107,6 +161,14 @@ final class ProfileViewsStore: ViewsCatalogStore {
         guard let profile = document.profile(id: id) else { return "\(id) (missing)" }
         return profile.name
     }
+
+    /// The pin itself, not a name: the window's transaction writes the catalog into this profile
+    /// even when the active profile has moved on.
+    var editingProfileID: String? { profileID() }
+
+    /// This store writes the same `profiles.json` the roster page edits, so the two drafts can be
+    /// written by one transaction.
+    var writesProfilesDocument: Bool { true }
 
     /// What the pinned profile offers the preview, resolved here rather than by the caller so the
     /// *pin* and the resolution stay one thing.
@@ -171,7 +233,8 @@ final class ProfileViewsStore: ViewsCatalogStore {
         }
     }
 
-    func applyViews(_ views: [SavedViewDefinition], expectedRevision: UInt64) throws {
+    @discardableResult
+    func applyViews(_ views: [SavedViewDefinition], expectedRevision: UInt64) throws -> UInt64? {
         let violations = SavedViewsStore.violations(in: views)
         guard violations.isEmpty else { throw SavedViewsStoreError.invalidDraft(violations) }
 
@@ -199,31 +262,16 @@ final class ProfileViewsStore: ViewsCatalogStore {
         }
 
         var document = snapshot.document
-        let stored = Dictionary(document.profiles[index].views.map { ($0.id, $0) },
-                                uniquingKeysWith: { first, _ in first })
-        let draftIDs = Set(views.map(\.id))
-        var next: [SavedViewDefinition] = []
-        for view in views {
-            guard let existing = stored[view.id], existing.isBuiltin else {
-                next.append(view)
-                continue
-            }
-            // A built-in keeps the identity fields it was stored with; only its presentation is
-            // the user's to change. One the draft omits is restored rather than dropped.
-            var locked = view
-            locked.name = existing.name
-            locked.icon = existing.icon
-            locked.kind = existing.kind
-            locked.source = existing.source
-            next.append(locked)
-        }
-        for existing in document.profiles[index].views where existing.isBuiltin && !draftIDs.contains(existing.id) {
-            next.append(existing)
-        }
-        document.profiles[index].views = BuiltinViews.normalized(next)
+        // A built-in keeps the identity fields it was stored with; only its presentation is the
+        // user's to change. One the draft omits is restored rather than dropped.
+        document.profiles[index].views = ViewsCatalogDraft.applying(
+            views,
+            to: document.profiles[index].views
+        )
 
         do {
-            _ = try store.applyProfiles(document, expectedRevision: snapshot.revision)
+            let written = try store.applyProfiles(document, expectedRevision: snapshot.revision)
+            return written.revision
         } catch let error as ProfilesStoreError {
             if case .revisionConflict = error { throw SavedViewsStoreError.previewIsStale }
             throw error

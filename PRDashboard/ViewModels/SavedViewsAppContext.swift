@@ -311,8 +311,11 @@ final class FixtureViewsCatalogStore: ViewsCatalogStore {
 
     func load() -> SavedViewsLoad { snapshot().load }
 
-    func applyViews(_ views: [SavedViewDefinition], expectedRevision: UInt64) throws {
+    @discardableResult
+    func applyViews(_ views: [SavedViewDefinition], expectedRevision: UInt64) throws -> UInt64? {
         document.views = BuiltinViews.normalized(views)
+        // A fixture store keeps no revision anyone else could be based on.
+        return nil
     }
 }
 #endif

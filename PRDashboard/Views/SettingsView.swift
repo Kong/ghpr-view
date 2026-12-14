@@ -112,6 +112,19 @@ struct SettingsDraft {
     var commentShortcuts: [CommentShortcut] = []
 }
 
+/// A Views draft prepared for the window's single Save.
+///
+/// The window writes this catalog and the team roster in one transaction over `profiles.json`, so
+/// it needs what the page already holds: which profile the catalog belongs to (`nil` = the active
+/// one), the catalog itself, and the revision it was read at. That revision is compared with the
+/// other page's against one read of the file; a page whose base has moved is refused, which is why
+/// this app's own writes hand the new revision over instead of leaving the other page to guess.
+struct PendingViewsDraft: Equatable {
+    var profileID: String?
+    var views: [SavedViewDefinition]
+    var revision: UInt64
+}
+
 enum SlackSetupState: Equatable {
     case idle
     case verifying
@@ -644,10 +657,12 @@ struct SettingsContent: View {
                         .keyboardShortcut(.cancelAction)
                     Spacer()
                     Button("Save") {
-                        // One Save for the whole window, and it is synchronous: a refused edit
-                        // keeps the user on the Views page with the draft still in hand.
-                        guard navigation.saveViews() else {
-                            navigation.tab = .views
+                        // One Save for the whole window, and it is synchronous: the Views catalog
+                        // and the team roster live in the same file, so they are written by one
+                        // transaction, and a refusal keeps the person on the page that refused it
+                        // with the drafts still in hand.
+                        if let refused = SettingsWindowSave(views: viewsModel, team: teamMembers).run() {
+                            navigation.tab = refused
                             return
                         }
                         actions.save(draft)
@@ -674,6 +689,15 @@ struct SettingsContent: View {
             // The Team page reads and writes the same profiles file, so its fetch entry point is
             // handed over here rather than found by the page itself.
             teamMembers.refresher = teamRosterRefresher
+            // The two pages write one file. Each hands the other the pair it wrote, so a save made
+            // here never makes the other page's draft look stale — and a revision neither page saw
+            // still does. Only this window's own writes are in this chain.
+            teamMembers.onOwnWrite = { [weak model] before, written in
+                model?.adoptOwnWrite(from: before, to: written)
+            }
+            model.onOwnWrite = { [weak teamMembers] before, written in
+                teamMembers?.adoptOwnWrite(from: before, to: written)
+            }
         }
         .sheet(isPresented: $showPATSwitchSheet) { patSwitchSheet }
         .confirmationDialog(
@@ -1687,6 +1711,79 @@ final class SettingsViewsModel: ObservableObject {
     /// closing the window would throw that away just as surely as an unwritten draft.
     var hasUnsavedWork: Bool { hasChanges || editor != nil }
 
+    /// The one sentence a refused save uses, whichever page noticed: the draft describes a file
+    /// that has since moved, and the way out is the same either way.
+    static let staleDraftMessage = "The saved views changed elsewhere; reload before saving your edits."
+
+    /// What the window's single Save can do with this page.
+    enum WindowDraft: Equatable {
+        /// Nothing here would be written.
+        case nothingToSave
+        /// The page refuses before anything else is attempted: a read-only file, or a row that did
+        /// not commit.
+        case refused
+        /// Ready to join the window's transaction.
+        case ready(PendingViewsDraft)
+    }
+
+    /// The draft as the window's Save sees it.
+    ///
+    /// Committing the open row is part of the gate, not a detail of the write: a save that took the
+    /// draft and ignored the editor would drop the view being typed, and a row that fails to commit
+    /// keeps the whole click from writing anything.
+    func windowDraft() -> WindowDraft {
+        guard !(isReadOnly && hasChanges) else { return .refused }
+        commitEditing()
+        guard editor == nil else { return .refused }
+        guard hasChanges else { return .nothingToSave }
+        return .ready(PendingViewsDraft(
+            profileID: store.editingProfileID,
+            views: draft,
+            revision: baseRevision
+        ))
+    }
+
+    /// Takes the catalog the window's transaction wrote, and the revision that transaction
+    /// produced, without reading the file again: a re-read can already carry a write that landed
+    /// after this one, and adopting that would hand away the protection the next save needs.
+    func adoptWindowWrite(_ views: [SavedViewDefinition], revision: UInt64) {
+        saved = views
+        draft = views
+        baseRevision = revision
+        currentDocument?.views = views
+        // The same notice the page's own save gives: the catalog reached the file, so whatever
+        // draws it has to re-read rather than keep showing the views from before this click.
+        onSaved?()
+    }
+
+    /// Puts a sentence on the page when the window's save was refused for a reason this page holds.
+    func report(_ sentence: String) {
+        errorMessage = sentence
+    }
+
+    /// The revision this page's draft was read at, for the window's one read of the file.
+    var saveBase: UInt64 { baseRevision }
+
+    /// Whether this page's store writes the `profiles.json` the roster page edits. The legacy
+    /// single-file editor does not, so its draft cannot join that page's transaction.
+    var writesProfilesDocument: Bool { store.writesProfilesDocument }
+
+    /// Called once this page's own write has committed, with the revision the draft was based on
+    /// and the one the transaction produced.
+    ///
+    /// The other page of this window writes the same file. Handing it this pair is what keeps that
+    /// page's draft from looking stale after a save the person just made here — and only that page:
+    /// a version neither page saw is still refused.
+    var onOwnWrite: ((_ before: UInt64, _ written: UInt64) -> Void)?
+
+    /// Moves this page's base onto a revision this window wrote, and only when the draft is based
+    /// on the revision that write replaced. Any other base means something this page never saw also
+    /// moved the file, and the next save has to be refused as stale.
+    func adoptOwnWrite(from before: UInt64, to written: UInt64) {
+        guard baseRevision == before else { return }
+        baseRevision = written
+    }
+
     /// The one write path both Save buttons and the close confirmation use. Returns whether the
     /// draft reached the store, so a caller can stay on the page when it did not.
     @discardableResult
@@ -2125,15 +2222,19 @@ final class SettingsViewsModel: ObservableObject {
     /// the draft stays on screen, so the user does not lose the edits they just made.
     func save() {
         guard !isReadOnly else { return }
+        let before = baseRevision
         do {
-            try store.applyViews(draft, expectedRevision: baseRevision)
+            let written = try store.applyViews(draft, expectedRevision: before)
             errorMessage = nil
+            // Before the re-read, so the pair names this transaction and nothing that landed after
+            // it: the other page moves only if it was based on exactly what this write replaced.
+            if let written { onOwnWrite?(before, written) }
             readCatalog()
             // Only after the write succeeded: a failed save leaves the previous views in force, and
             // re-evaluating then would draw a change the user does not have.
             onSaved?()
         } catch SavedViewsStoreError.previewIsStale {
-            errorMessage = "The saved views changed elsewhere; reload before saving your edits."
+            errorMessage = Self.staleDraftMessage
         } catch {
             errorMessage = Self.describe(error)
         }
@@ -2151,7 +2252,7 @@ final class SettingsViewsModel: ObservableObject {
             case .fileUnreadable:
                 return "The saved views file exists but cannot be read, so it was left untouched."
             case .invalidDraft(let violations):
-                return Self.describe(violations)
+                return Self.sentence(for: violations)
             default:
                 return "Saving the views failed: \(storeError)"
             }
@@ -2161,7 +2262,10 @@ final class SettingsViewsModel: ObservableObject {
 
     /// Each violation already carries a stable case, so the sentence is built from those
     /// rather than from whatever text the store happened to print.
-    private static func describe(_ violations: [SavedViewsDefinitionViolation]) -> String {
+    ///
+    /// Shared with the window's transaction, which validates this page's draft before it writes
+    /// anything: two spellings of "a view has no name" would drift apart.
+    static func sentence(for violations: [SavedViewsDefinitionViolation]) -> String {
         let reasons = violations.map { violation -> String in
             switch violation {
             case .missingName:
@@ -2175,6 +2279,56 @@ final class SettingsViewsModel: ObservableObject {
             }
         }
         return "Nothing was saved: " + Set(reasons).sorted().joined(separator: "; ") + "."
+    }
+}
+
+@MainActor
+struct SettingsWindowSave {
+    let views: SettingsViewsModel?
+    let team: SettingsTeamMembersModel
+
+    /// Writes what the window's Save owns. Returns the page to land on when something refused, or
+    /// `nil` when the window may close.
+    ///
+    /// The Views page is asked first, because it is also the page the window falls back to when both
+    /// refuse: two refusals stop at the earlier page rather than depending on the order of checks
+    /// inside the write.
+    func run() -> SettingsTab? {
+        guard let views else { return saveRoster() }
+        switch views.windowDraft() {
+        case .refused:
+            return .views
+        case .nothingToSave:
+            return saveRoster()
+        case .ready(let pending):
+            guard views.writesProfilesDocument else {
+                // A store that does not write this file (the legacy single-file editor) cannot
+                // share the transaction: keep the two-step order that build always had.
+                guard views.saveNow() else { return .views }
+                return saveRoster()
+            }
+            guard team.hasChanges else {
+                // A clean roster page takes the window's original path: it writes nothing and
+                // adopts nothing.
+                return views.saveNow() ? nil : .views
+            }
+            switch team.save(withViews: pending) {
+            case .saved(let catalog, let revision):
+                if let catalog { views.adoptWindowWrite(catalog, revision: revision) }
+                return nil
+            case .teamRefused:
+                return .team
+            case .viewsRefused(let sentence):
+                views.report(sentence)
+                return .views
+            }
+        }
+    }
+
+    /// The roster page alone, for the clicks that never opened a Views draft.
+    private func saveRoster() -> SettingsTab? {
+        guard team.hasChanges else { return nil }
+        return team.save() ? nil : .team
     }
 }
 

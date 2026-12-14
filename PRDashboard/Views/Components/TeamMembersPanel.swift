@@ -426,27 +426,137 @@ final class SettingsTeamMembersModel: ObservableObject {
     /// is reported instead of overwritten, and a refusal keeps the draft on screen.
     @discardableResult
     func save() -> Bool {
-        guard let draft, let profileID = draftProfileID else { return false }
+        if case .saved = save(withViews: nil) { return true }
+        return false
+    }
+
+    /// What the window's single Save did. The window writes this roster and the Views catalog
+    /// together, so the answer names the page that refused rather than a bare Bool.
+    enum WindowSaveResult: Equatable {
+        /// Both drafts reached the file. `views` is the catalog the transaction wrote for the Views
+        /// page, already normalised the way the file holds it; `nil` when that page was not saved.
+        case saved(views: [SavedViewDefinition]?, revision: UInt64)
+        /// This page refused; `message` carries the sentence it shows.
+        case teamRefused
+        /// The Views draft refused; the sentence belongs on that page.
+        case viewsRefused(String)
+    }
+
+    /// The revision this page's draft was read at. The window compares every page's base against
+    /// one read of the file, so a page that missed an external write refuses the whole click
+    /// instead of overwriting what it never saw.
+    var saveBase: UInt64 { loadedRevision }
+
+    /// Called once this page's own write has committed, with the revision the draft was based on
+    /// and the one the transaction produced. The window hands that pair to the other page so its
+    /// draft is not refused by a save the person just made here.
+    var onOwnWrite: ((_ before: UInt64, _ written: UInt64) -> Void)?
+
+    /// Moves this page's base onto a revision this window wrote, and only when the draft is based
+    /// on the revision that write replaced. Any other base means something this page never saw also
+    /// moved the file, and the next save has to be refused as stale.
+    func adoptOwnWrite(from before: UInt64, to written: UInt64) {
+        guard loadedRevision == before else { return }
+        loadedRevision = written
+    }
+
+    /// Writes this page's draft and, when the window is saving both pages, the Views catalog in
+    /// the same transaction.
+    ///
+    /// Both drafts live in one `profiles.json`, so one compare-and-swap writes them: a refusal
+    /// writes neither, and one page's own write can never make the other page look stale. The
+    /// catalog may belong to a different profile than this page (the editor pins the profile it
+    /// was opened for), so each draft is applied to its own entry before that single write.
+    func save(withViews viewsDraft: PendingViewsDraft?) -> WindowSaveResult {
+        guard let draft, let profileID = draftProfileID else { return .teamRefused }
+        let before = loadedRevision
+        // The Views page is asked first because it is the page the window lands on when both
+        // refuse: two failures stop at the earlier page rather than depending on call order.
+        if let viewsDraft {
+            let violations = SavedViewsStore.violations(in: viewsDraft.views)
+            guard violations.isEmpty else {
+                return .viewsRefused(SettingsViewsModel.sentence(for: violations))
+            }
+        }
         let problems = Self.issues(in: draft)
         guard problems.isEmpty else {
             message = problems[0]
-            return false
+            return .teamRefused
         }
         let snapshot = store.snapshot()
-        // The draft describes the file this page read. Anything written since then — another
-        // window, the socket, a sync — would be overwritten by this draft's older roster, and the
-        // compare-and-swap cannot see that because it would happily run against the newer file.
+        // Every page's base has to be this read of the file. A page that missed any write is
+        // refused here, before anything is written — whatever that write touched: the rule is the
+        // revision, not whether the fields on screen happen to look the same.
+        //
+        // This window's own writes do not make a page look stale: the writer hands the other page
+        // the pair it saw, `(before, written)`, and that page moves only when its base is still
+        // `before` (`adoptOwnWrite`). Nothing else advances a base, so a version this page never
+        // saw stays refused.
+        // Same order as the validation above: the Views page first, so a click that missed a write
+        // on both pages lands where the person was told to look first.
+        if let viewsDraft, viewsDraft.revision != snapshot.revision {
+            return .viewsRefused(SettingsViewsModel.staleDraftMessage)
+        }
         guard snapshot.revision == loadedRevision else {
             message = Self.staleDraftMessage
-            return false
+            return .teamRefused
         }
         guard let index = snapshot.document.profiles.firstIndex(where: { $0.id == profileID }),
               snapshot.document.profiles[index].kind == .team else {
-            message = "The profile this page edits no longer exists."
-            return false
+            message = Self.missingProfileMessage
+            return .teamRefused
         }
         var document = snapshot.document
-        var profile = document.profiles[index]
+        Self.apply(draft, to: &document.profiles[index])
+        if let viewsDraft {
+            let catalogProfileID = viewsDraft.profileID ?? document.activeProfileID
+            guard let catalogIndex = document.profiles.firstIndex(where: { $0.id == catalogProfileID }) else {
+                return .viewsRefused(Self.missingProfileMessage)
+            }
+            document.profiles[catalogIndex].views = ViewsCatalogDraft.applying(
+                viewsDraft.views,
+                to: document.profiles[catalogIndex].views
+            )
+        }
+        do {
+            // Pinned to the revision this transaction read, which the guards above proved every
+            // participating page was based on. The store refuses anything else, so a write that
+            // lands between this read and this commit is caught instead of quietly putting an old
+            // roster back over newer edits.
+            let written = try store.applyProfiles(document, expectedRevision: snapshot.revision)
+            // Everything the page shows afterwards comes out of the transaction's own snapshot: the
+            // draft the store wrote (normalised the way the file holds it), the committed roster and
+            // the base. Nothing is read again — a re-read could already carry a write that landed
+            // after this one, and the page would show someone else's roster under "Saved." and hand
+            // the next save a base it does not own.
+            loadCommittedState(written, viewing: profileID)
+            let writtenContext = written.document.profile(id: profileID)?.teamContext
+            // Draft and saved draft come from the same snapshot, or the page would call itself
+            // changed the moment it finished saving: the store normalises what it writes (trimmed
+            // org and slug, one override key per person) and the typed text does not.
+            let saved = writtenContext.map { TeamRosterDraft(context: $0) } ?? draft
+            adopt(saved, profileID: profileID, revision: written.revision)
+            // An adoption reads the transaction's own snapshot, never a fresh read: a re-read can
+            // already carry a write that landed after this one.
+            let writtenCatalog = viewsDraft.flatMap { pending in
+                written.document
+                    .profile(id: pending.profileID ?? written.document.activeProfileID)?
+                    .views
+            }
+            message = "Saved."
+            onOwnWrite?(before, written.revision)
+            return .saved(views: writtenCatalog, revision: written.revision)
+        } catch let error as ProfilesStoreError {
+            message = Self.describe(error)
+            return .teamRefused
+        } catch {
+            message = "Could not save: \(error.localizedDescription)"
+            return .teamRefused
+        }
+    }
+
+    /// The file's entry for this page's draft: the roster, the SLAs and the team it names.
+    static func apply(_ draft: TeamRosterDraft, to profile: inout Profile) {
         var context = profile.teamContext ?? TeamContext(memberSource: draft.memberSource)
         context.memberSource = draft.memberSource
         context.members = draft.members.map { TeamMemberEntry(login: $0) }
@@ -475,33 +585,6 @@ final class SettingsTeamMembersModel: ObservableObject {
             }
         }
         profile.teamContext = context
-        document.profiles[index] = profile
-        do {
-            // Pinned to what this page loaded, not to the snapshot taken a moment ago: the store
-            // refuses anything else, which is how a draft that is older than the file is caught
-            // instead of quietly putting the old roster back over newer edits.
-            let written = try store.applyProfiles(document, expectedRevision: loadedRevision)
-            // Everything the page shows afterwards comes out of the transaction's own snapshot: the
-            // draft the store wrote (normalised the way the file holds it), the committed roster and
-            // the base. Nothing is read again — a re-read could already carry a write that landed
-            // after this one, and the page would show someone else's roster under "Saved." and hand
-            // the next save a base it does not own.
-            loadCommittedState(written, viewing: profileID)
-            let writtenContext = written.document.profile(id: profileID)?.teamContext
-            // Draft and saved draft come from the same snapshot, or the page would call itself
-            // changed the moment it finished saving: the store normalises what it writes (trimmed
-            // org and slug, one override key per person) and the typed text does not.
-            let saved = writtenContext.map { TeamRosterDraft(context: $0) } ?? draft
-            adopt(saved, profileID: profileID, revision: written.revision)
-            message = "Saved."
-            return true
-        } catch let error as ProfilesStoreError {
-            message = Self.describe(error)
-            return false
-        } catch {
-            message = "Could not save: \(error.localizedDescription)"
-            return false
-        }
     }
 
     private static func describe(_ error: ProfilesStoreError) -> String {
@@ -529,6 +612,10 @@ final class SettingsTeamMembersModel: ObservableObject {
     /// before the store, or the compare-and-swap inside it. Both mean the same thing to the person
     /// reading it, and both lead to the same way out.
     static let staleDraftMessage = "The team configuration was updated elsewhere while this page was open, so nothing was saved. Your edits are still here; Discard drops them and loads the latest configuration."
+
+    /// The profile this page edits can be renamed or deleted by another writer while the draft is
+    /// open; a Save then has nothing to write into.
+    static let missingProfileMessage = "The profile this page edits no longer exists."
 
     // MARK: - Refreshing the remote roster
 
