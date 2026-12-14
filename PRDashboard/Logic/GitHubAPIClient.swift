@@ -889,10 +889,13 @@ final class GitHubAPIClient: ObservableObject {
             // pollute the cache with partial data and break the updatedAt diff.
             let cacheEntries: [CachedPRDetail] = freshlyFetched.compactMap { id, pr in
                 guard let snapshot = snapshotByID[id] else { return nil }
+                // Only misses are fetched fresh, so the row's earlier label (if any) lives in its
+                // placeholder, not in `hits`. Reading `hits` here would never find it.
+                let previous = missPlaceholders[id] ?? hits[id]
                 return CachedPRDetail(
                     prId: id,
                     indexSnapshot: snapshot,
-                    detail: Self.preservingMilestoneLabel(in: pr, from: hits[id]),
+                    detail: Self.preservingMilestoneLabel(in: pr, from: previous),
                     detailFetchedAt: now
                 )
             }
@@ -2080,24 +2083,28 @@ final class GitHubAPIClient: ObservableObject {
     ///
     /// Every other field came back, so the pull request can still be built: the milestone is the one
     /// question this answer does not settle, and the row must be kept with that question open rather
-    /// than dropped by the batch's ordinary alias handling.
+    /// than dropped by the batch's ordinary alias handling. Judged per alias, so another pull
+    /// request's unrelated failure in the same response cannot take this one's row with it.
     static func milestoneOnlyErrorAliases(in data: Data) -> Set<String> {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let errors = object["errors"] as? [[String: Any]] else {
             return []
         }
-        var aliases = Set<String>()
+        var withMilestone = Set<String>()
+        var withOther = Set<String>()
         for error in errors {
             guard let path = error["path"] as? [Any],
                   let first = path.first as? String,
                   first.hasPrefix("pr_") else {
                 continue
             }
-            let mentionsMilestone = path.contains { ($0 as? String) == "milestone" }
-            if !mentionsMilestone { return [] }
-            aliases.insert(first)
+            if path.contains(where: { ($0 as? String) == "milestone" }) {
+                withMilestone.insert(first)
+            } else {
+                withOther.insert(first)
+            }
         }
-        return aliases
+        return withMilestone.subtracting(withOther)
     }
 
     /// True when this response reported any failure against a milestone field.
@@ -4452,14 +4459,14 @@ final class GitHubAPIClient: ObservableObject {
             githubMilestone: node.milestone?.milestone,
             // A response that errored on this field answered nothing, whatever its data says. With
             // no error, a probed answer from the raw JSON is exact (it can tell a missing key from
-            // a `null`); without one, the typed node can only tell "no object" from "object".
-            // That last fallback is for the callers that request the field and cannot probe (the
-            // Follow list): there a missing object really is an answer. Every other caller passes
-            // the probe, so an absent key never reaches it.
+            // a `null`); without one, all the typed node can say is that a milestone object came
+            // back. An absent object may be a `null` or a key the response never carried, so
+            // without the probe it stays unknown — only a probe can confirm an absence. Every
+            // caller that can read the raw JSON passes it, so this fallback answers nothing.
             milestoneEvidence: milestoneRejected
                 ? .unknown
                 : (milestoneEvidence ?? (node.milestone == nil
-                    ? .confirmedNone
+                    ? .unknown
                     : (node.milestone?.title == nil ? .unknown : .known)))
         )
     }
@@ -4954,11 +4961,16 @@ final class GitHubAPIClient: ObservableObject {
         }
         let nodes = kept.map(\.node)
         let excludeFilter = Self.loadCIStatusExcludeFilter()
+        // A clean row still needs the raw answer: only the JSON can say whether the milestone key
+        // was absent (nothing known) or explicitly `null` (confirmed none). Without it an absent
+        // key would read as "this pull request has no milestone".
+        let milestoneByID = Self.milestoneEvidenceByID(in: responseData)
         var prs = kept.compactMap { entry in
             Self.makeSearchPullRequest(
                 from: entry.node,
                 category: .mentioned,
                 excludeFilter: excludeFilter,
+                milestoneEvidence: entry.node.databaseId.flatMap { milestoneByID[$0] },
                 milestoneRejected: milestoneOnlyAliases.contains(entry.alias)
             )
         }
@@ -5484,11 +5496,12 @@ final class GitHubAPIClient: ObservableObject {
             githubMilestone: node.milestone?.milestone,
             // A response that errored on this field answered nothing, whatever its data says. With
             // no error, a probed answer from the raw JSON is exact (it can tell a missing key from
-            // a `null`); without one, the typed node can only tell "no object" from "object".
+            // a `null`); without one, an absent object stays unknown, because it may be a `null`
+            // or a key this response never carried.
             milestoneEvidence: milestoneRejected
                 ? .unknown
                 : (milestoneEvidence ?? (node.milestone == nil
-                    ? .confirmedNone
+                    ? .unknown
                     : (node.milestone?.title == nil ? .unknown : .known)))
         )
     }

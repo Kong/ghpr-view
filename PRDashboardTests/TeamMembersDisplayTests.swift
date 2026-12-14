@@ -389,11 +389,15 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
         try seed([profile(id: "team", name: "Gateway", context: context)], active: "team")
         let model = model()
 
-        model.setSLA(12, for: "Ann")
+        // The screen hands back whatever case the row displayed in, which need not match the key
+        // the file already holds: the write has to find that key, not add a second one beside it.
+        model.setSLA(12, for: "ann")
         XCTAssertTrue(model.save())
 
         let overrides = store().snapshot().document.profiles.first { $0.id == "team" }?.teamContext?.memberOverrides
         XCTAssertEqual(overrides?.count, 1, "one person, one override")
+        XCTAssertEqual(overrides.map { Array($0.keys) }, ["Ann"], "the file's own key survives, not the typed case")
+        XCTAssertNil(overrides?["ann"], "no second, differently-cased key")
         XCTAssertEqual(overrides?["Ann"]?.slaHours, 12)
     }
 

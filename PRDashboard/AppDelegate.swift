@@ -889,6 +889,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                         return .failure(SettingsViewsModel.MilestoneLookupFailure("Could not look up milestone #\(number): \(error.localizedDescription)"))
                     }
                 },
+                // The milestone field also offers what this app has already collected: the titles
+                // on the pull requests it holds for that repository. Pure local data, so a
+                // suggestion never costs a request, and it says nothing about milestones no
+                // collected pull request carries.
+                milestoneSuggestions: { [weak self] repo in
+                    guard let self else { return [] }
+                    let local = AppDelegate.makeLocalSnapshot(
+                        oauthManager: self.oauthManager,
+                        prManager: self.prManager
+                    )
+                    return MilestoneSuggestions.titles(in: local, repository: repo)
+                },
                 // The Team page's "Sync now": the fetch is the only new part. Recording goes through
                 // TeamMemberSync so the org/slug check and the empty-answer refusal stay in the one
                 // place they already live, and the request's pinned revision and active profile make

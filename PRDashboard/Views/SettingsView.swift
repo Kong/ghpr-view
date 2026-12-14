@@ -54,12 +54,14 @@ final class SettingsNavigation: ObservableObject {
     func viewsModel(
         previewProvider: SettingsViewsModel.PreviewProvider?,
         milestoneResolver: SettingsViewsModel.MilestoneResolver? = nil,
+        milestoneSuggestions: SettingsViewsModel.MilestoneSuggestionProvider? = nil,
         onSaved: (() -> Void)?
     ) -> SettingsViewsModel {
         if let storedViewsModel { return storedViewsModel }
         let model = SettingsViewsModel(
             previewProvider: previewProvider,
             milestoneResolver: milestoneResolver,
+            milestoneSuggestions: milestoneSuggestions,
             onSaved: onSaved
         )
         storedViewsModel = model
@@ -176,6 +178,8 @@ struct SettingsView: View {
     /// Injected by the app so a typed milestone number can be turned into the title filtering
     /// compares. The page never opens its own GitHub path.
     var milestoneResolver: SettingsViewsModel.MilestoneResolver? = nil
+    /// Injected by the app so the milestone field can offer titles it has already collected.
+    var milestoneSuggestions: SettingsViewsModel.MilestoneSuggestionProvider? = nil
     /// Injected by the app so the Team page can ask for a roster without reaching GitHub itself.
     var teamRosterRefresher: TeamRosterRefresher? = nil
     @Environment(\.dismiss) private var dismiss
@@ -195,6 +199,7 @@ struct SettingsView: View {
                         raftExternalAgentIntegration: RaftExternalAgentIntegration.shared,
                         savedViewsPreview: savedViewsPreview,
                         milestoneResolver: milestoneResolver,
+                        milestoneSuggestions: milestoneSuggestions,
                         teamRosterRefresher: teamRosterRefresher)
             .onAppear(perform: loadCurrentSettings)
             .onDisappear {
@@ -561,6 +566,8 @@ struct SettingsContent: View {
     /// Injected by the app so a typed milestone number resolves to its title without the page
     /// reaching GitHub itself.
     var milestoneResolver: SettingsViewsModel.MilestoneResolver? = nil
+    /// Injected by the app so the milestone field can offer titles it has already collected.
+    var milestoneSuggestions: SettingsViewsModel.MilestoneSuggestionProvider? = nil
     /// Injected by the app so the Team page can ask for a roster without reaching GitHub itself.
     var teamRosterRefresher: TeamRosterRefresher? = nil
     @State private var showPATSwitchSheet = false
@@ -657,6 +664,7 @@ struct SettingsContent: View {
             let model = navigation.viewsModel(
                 previewProvider: savedViewsPreview,
                 milestoneResolver: milestoneResolver,
+                milestoneSuggestions: milestoneSuggestions,
                 onSaved: onSavedViewsChanged
             )
             viewsModel = model
@@ -1565,6 +1573,25 @@ final class SettingsViewsModel: ObservableObject {
 
     private let milestoneResolver: MilestoneResolver?
 
+    /// The milestone titles this app has already seen in one repository's collected pull requests,
+    /// offered as quick input. Injected for the same reason as the resolver: the page does not hold
+    /// a snapshot of its own. Nil means this build offers no suggestions, and the field stays a
+    /// plain text field.
+    typealias MilestoneSuggestionProvider = (_ repo: String) -> [String]
+
+    private let milestoneSuggestionProvider: MilestoneSuggestionProvider?
+
+    /// What the milestone field offers for the repository it currently names. Answers change as the
+    /// repository changes, because the provider is asked with the draft's own repository text.
+    var milestoneSuggestions: [String] {
+        guard let editor, editor.kind == .milestone, let provider = milestoneSuggestionProvider else {
+            return []
+        }
+        let repo = editor.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !repo.isEmpty else { return [] }
+        return provider(repo)
+    }
+
     /// What the milestone-number lookup is doing, shown beside the field it belongs to.
     enum MilestoneLookup: Equatable {
         case idle
@@ -1586,12 +1613,14 @@ final class SettingsViewsModel: ObservableObject {
         store: (any ViewsCatalogStore)? = nil,
         previewProvider: PreviewProvider? = nil,
         milestoneResolver: MilestoneResolver? = nil,
+        milestoneSuggestions: MilestoneSuggestionProvider? = nil,
         onSaved: (() -> Void)? = nil
     ) {
         self.store = store ?? Self.defaultStore()
         // An explicitly requested Debug fixture takes precedence over the wired app provider.
         self.previewProvider = Self.fixturePreviewProvider() ?? previewProvider
         self.milestoneResolver = milestoneResolver
+        self.milestoneSuggestionProvider = Self.fixtureMilestoneSuggestionProvider() ?? milestoneSuggestions
         self.onSaved = onSaved
         reload()
     }
@@ -1605,6 +1634,28 @@ final class SettingsViewsModel: ObservableObject {
         }
         #endif
         return nil
+    }
+
+    /// A UI test can hand the milestone field a fixed set of suggestions without a snapshot.
+    /// The value is `owner/name=title,title;owner/other=title`, which also lets a test watch the
+    /// list change when the repository field changes. Debug only.
+    private static func fixtureMilestoneSuggestionProvider() -> MilestoneSuggestionProvider? {
+        #if DEBUG
+        guard let raw = ProcessInfo.processInfo.environment["GHPR_VIEWS_MILESTONE_SUGGESTIONS"],
+              !raw.isEmpty else { return nil }
+        var byRepo: [String: [String]] = [:]
+        for entry in raw.split(separator: ";") {
+            let halves = entry.split(separator: "=", maxSplits: 1)
+            guard halves.count == 2 else { continue }
+            let titles = halves[1].split(separator: ",").map(String.init)
+            byRepo[halves[0].lowercased()] = titles
+        }
+        return { repo in
+            byRepo[repo.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()] ?? []
+        }
+        #else
+        return nil
+        #endif
     }
 
     /// A UI test points `GHPR_VIEWS_DIR` at a temporary directory so a save never
@@ -1862,7 +1913,7 @@ final class SettingsViewsModel: ObservableObject {
         guard draft.kind == .milestone else { return false }
         let identifier = draft.milestoneIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Int(identifier) != nil else { return false }
-        return draft.milestoneResolvedFor != identifier
+        return draft.milestoneResolvedFor != draft.currentMilestoneResolutionKey
             || (draft.milestoneTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -1914,7 +1965,10 @@ final class SettingsViewsModel: ObservableObject {
             case .success(let title):
                 current.milestoneTitle = title
                 current.milestoneNumber = number
-                current.milestoneResolvedFor = identifier
+                current.milestoneResolvedFor = SavedViewDraft.milestoneResolutionKey(
+                    repo: repo,
+                    identifier: identifier
+                )
                 self.editor = current
                 self.milestoneLookup = .resolved(number, title: title)
                 // The refusal this number produced no longer applies.
@@ -1937,12 +1991,33 @@ final class SettingsViewsModel: ObservableObject {
         }
     }
 
+    /// Fills the milestone field from a suggestion. The suggestion is a title, so the binding
+    /// becomes title-only: any number an earlier lookup produced belonged to another identifier and
+    /// is dropped, and the resolved key moves with the field so `build()` cannot resurrect it.
+    func chooseMilestoneSuggestion(_ title: String) {
+        guard var current = editor, current.kind == .milestone else { return }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        current.milestoneIdentifier = trimmed
+        current.milestoneTitle = trimmed
+        current.milestoneNumber = nil
+        current.milestoneResolvedFor = SavedViewDraft.milestoneResolutionKey(
+            repo: current.milestoneRepo,
+            identifier: trimmed
+        )
+        editor = current
+        milestoneLookupTask?.cancel()
+        milestoneLookupTask = nil
+        milestoneLookup = .idle
+        refreshEditorIssues()
+    }
+
     /// What the field says about the number it already holds, for an editor that opens on one.
     private static func milestoneLookupState(for draft: SavedViewDraft) -> MilestoneLookup {
         guard draft.kind == .milestone else { return .idle }
         let identifier = draft.milestoneIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let number = Int(identifier),
-              draft.milestoneResolvedFor == identifier,
+              draft.milestoneResolvedFor == draft.currentMilestoneResolutionKey,
               let title = draft.milestoneTitle, !title.isEmpty else { return .idle }
         return .resolved(number, title: title)
     }
@@ -2547,6 +2622,7 @@ private struct SettingsViewEditor: View {
                             }
                     }
                     milestoneLookupStatus
+                    milestoneSuggestionRow
                     // "Count merged pull requests" and "Additional query" are not drawn: nothing in
                     // the local milestone filter reads them, so a control here would look like it
                     // did something. The values still travel through the draft, so an existing
@@ -2672,6 +2748,27 @@ private struct SettingsViewEditor: View {
                 .font(.callout)
                 .foregroundStyle(.red)
                 .accessibilityIdentifier("settings-view-editor-milestone-lookup-failed")
+        }
+    }
+
+    /// Quick input: the titles this app has already seen in the repository the field names. It is
+    /// a shortcut, not a picker — the field still takes anything typed, and a repository with
+    /// nothing collected simply shows no suggestions.
+    @ViewBuilder private var milestoneSuggestionRow: some View {
+        let suggestions = Array(model.milestoneSuggestions.prefix(8))
+        if !suggestions.isEmpty {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Seen in this repository's collected pull requests")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    ForEach(suggestions, id: \.self) { title in
+                        Button(title) { model.chooseMilestoneSuggestion(title) }
+                            .buttonStyle(.link)
+                            .accessibilityIdentifier("settings-view-editor-milestone-suggestion-\(title)")
+                    }
+                }
+            }
         }
     }
 

@@ -6076,11 +6076,20 @@ final class MilestoneEvidencePathTests: XCTestCase {
         let mixed = """
         {"data":{},"errors":[
           {"message":"x","path":["pr_0","pullRequest","milestone"]},
+          {"message":"y","path":["pr_1","pullRequest","labels"]}
+        ]}
+        """
+        XCTAssertEqual(GitHubAPIClient.milestoneOnlyErrorAliases(in: Data(mixed.utf8)), ["pr_0"],
+                       "judged per alias: pr_1's unrelated failure cannot cost pr_0 its row")
+
+        let sameRowBoth = """
+        {"data":{},"errors":[
+          {"message":"x","path":["pr_0","pullRequest","milestone"]},
           {"message":"y","path":["pr_0","pullRequest","title"]}
         ]}
         """
-        XCTAssertEqual(GitHubAPIClient.milestoneOnlyErrorAliases(in: Data(mixed.utf8)), [],
-                       "another field failed too, so the batch's ordinary handling applies")
+        XCTAssertEqual(GitHubAPIClient.milestoneOnlyErrorAliases(in: Data(sameRowBoth.utf8)), [],
+                       "another field failed on this very pull request, so the ordinary handling applies")
     }
 
     // MARK: - The parser keeps the row and leaves the milestone a question
@@ -6107,6 +6116,31 @@ final class MilestoneEvidencePathTests: XCTestCase {
             from: node, category: .mentioned, excludeFilter: "", milestoneEvidence: .confirmedNone
         )
         XCTAssertEqual(try XCTUnwrap(confirmed).milestoneEvidence, .confirmedNone)
+    }
+
+    func testWithoutARawProbeAnAbsentObjectIsNotAnAnswer() throws {
+        let node = try decodeSearchNode()
+        let unprobed = try XCTUnwrap(GitHubAPIClient.makeSearchPullRequest(
+            from: node, category: .mentioned, excludeFilter: ""
+        ))
+        XCTAssertEqual(unprobed.milestoneEvidence, .unknown,
+                       "an absent object may be a `null` or a key this response never carried")
+
+        let untitled = try decodeSearchNode(milestoneJSON: #"{"title":null}"#)
+        let objectWithoutTitle = try XCTUnwrap(GitHubAPIClient.makeSearchPullRequest(
+            from: untitled, category: .mentioned, excludeFilter: ""
+        ))
+        XCTAssertEqual(objectWithoutTitle.milestoneEvidence, .unknown,
+                       "an object whose title was withheld proves nothing either")
+    }
+
+    func testATitledObjectIsReadEvenWithoutAProbe() throws {
+        let node = try decodeSearchNode(milestoneJSON: #"{"title":"v2.4"}"#)
+        let pr = try XCTUnwrap(GitHubAPIClient.makeSearchPullRequest(
+            from: node, category: .mentioned, excludeFilter: ""
+        ))
+        XCTAssertEqual(pr.milestoneEvidence, .known, "a title that did come back is an answer")
+        XCTAssertEqual(pr.githubMilestone?.title, "v2.4")
     }
 
     // MARK: - The mention refresh merge
@@ -6141,7 +6175,8 @@ final class MilestoneEvidencePathTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func decodeSearchNode() throws -> GraphQLResponse.PRNode {
+    private func decodeSearchNode(milestoneJSON: String? = nil) throws -> GraphQLResponse.PRNode {
+        let milestoneField = milestoneJSON.map { ",\n          \"milestone\": \($0)" } ?? ""
         let json = """
         {"data":{"search":{"nodes":[{
           "number": 11,
@@ -6152,7 +6187,7 @@ final class MilestoneEvidencePathTests: XCTestCase {
           "createdAt": "2026-12-01T00:00:00Z",
           "updatedAt": "2026-12-02T00:00:00Z",
           "databaseId": 1101,
-          "repository": {"owner": {"login": "owner"}, "name": "repo"}
+          "repository": {"owner": {"login": "owner"}, "name": "repo"}\(milestoneField)
         }],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}
         """
         let response = try JSONDecoder.githubDecoder.decode(GraphQLResponse.self, from: Data(json.utf8))

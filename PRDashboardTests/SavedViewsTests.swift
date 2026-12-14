@@ -1931,6 +1931,79 @@ final class MilestoneIdentifierTests: XCTestCase {
         XCTAssertEqual(lookups, 0, "the identifier did not change, so nothing needed looking up")
     }
 
+    /// A number was read in one repository. Changing the repository to another one where the same
+    /// title exists names a different milestone, so the number cannot come with it — keeping it
+    /// would point the counters at the other repository's milestone.
+    func testChangingTheRepositoryDropsATextResolvedNumber() {
+        let model = SettingsViewsModel(store: store(with: [milestoneDefinition()]))
+
+        model.beginEdit("release")
+        model.editor?.milestoneRepo = "Kong/other"
+        model.commitEditing()
+
+        XCTAssertNil(model.editor)
+        let saved = model.draft.first { $0.id == "release" }
+        XCTAssertEqual(saved?.source.milestone?.repo, "Kong/other")
+        XCTAssertEqual(saved?.source.milestone?.title, "aigw-2.4.1", "the title is still what filtering compares")
+        XCTAssertNil(saved?.source.milestone?.number, "42 was read in Kong/kong, not in Kong/other")
+    }
+
+    /// The same, for digits: `42` means nothing until it is looked up in the repository that is now
+    /// named, so the view is refused (and asks for a lookup) instead of silently carrying 42 over.
+    func testATypedNumberIsRefusedAfterTheRepositoryChanges() {
+        var draft = SavedViewDraft(
+            name: "Release", kind: .milestone,
+            milestoneRepo: "Kong/kong", milestoneIdentifier: "42",
+            milestoneTitle: "aigw-2.4.1", milestoneNumber: 42
+        )
+        guard case .ok = SavedViewsDraftValidator.validate(draft, existing: nil) else {
+            return XCTFail("42 was resolved in Kong/kong, so this draft is valid as it stands")
+        }
+
+        draft.milestoneRepo = "Kong/other"
+        guard case .invalid(let issues) = SavedViewsDraftValidator.validate(draft, existing: nil) else {
+            return XCTFail("42 was never looked up in Kong/other")
+        }
+        XCTAssertTrue(issues.contains(.milestoneNumberUnresolved(42)))
+
+        // A fresh lookup for the new repository is what makes it valid again, with that
+        // repository's number.
+        draft.milestoneResolvedFor = SavedViewDraft.milestoneResolutionKey(
+            repo: "Kong/other", identifier: "42"
+        )
+        draft.milestoneNumber = 7
+        guard case .ok(let definition, _) = SavedViewsDraftValidator.validate(draft, existing: nil) else {
+            return XCTFail("a number looked up in the named repository is an answer")
+        }
+        XCTAssertEqual(definition.source.milestone?.number, 7)
+        XCTAssertEqual(definition.source.milestone?.repo, "Kong/other")
+    }
+
+    /// The suggestions answer for the repository the field names, so they change with it; and
+    /// because a suggestion is a title, taking one drops a number that belonged to the old title.
+    func testSuggestionsFollowTheRepositoryAndFillingOneDropsTheOldNumber() {
+        let model = SettingsViewsModel(
+            store: store(with: [milestoneDefinition()]),
+            milestoneSuggestions: { repo in
+                repo.lowercased() == "kong/other" ? ["aigw-2.4.1", "aigw-2.5.0"] : []
+            }
+        )
+
+        model.beginEdit("release")
+        XCTAssertEqual(model.milestoneSuggestions, [], "nothing has been collected for Kong/kong")
+
+        model.editor?.milestoneRepo = "Kong/other"
+        XCTAssertEqual(model.milestoneSuggestions, ["aigw-2.4.1", "aigw-2.5.0"],
+                       "the list is for the repository the field names now")
+
+        model.chooseMilestoneSuggestion("aigw-2.5.0")
+        model.commitEditing()
+
+        let saved = model.draft.first { $0.id == "release" }
+        XCTAssertEqual(saved?.source.milestone?.title, "aigw-2.5.0")
+        XCTAssertNil(saved?.source.milestone?.number, "a title-only choice cannot keep 42")
+    }
+
     /// Two fields the local filter does not read are no longer drawn. Their values still belong to
     /// the view, so a rename must carry them: dropping them would silently change what an existing
     /// view says the moment someone fixed a typo in its name.

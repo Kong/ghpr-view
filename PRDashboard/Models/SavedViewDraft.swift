@@ -109,10 +109,15 @@ struct SavedViewDraft: Equatable, Sendable {
     /// What the person typed in the one milestone field: a GitHub number (`42`) or the
     /// milestone's title (`aigw-2.4.1`). The field is one because they are one choice to make.
     var milestoneIdentifier: String
-    /// The identifier `milestoneTitle`/`milestoneNumber` belong to. Set when the editor opens on
-    /// an existing view and when a number was resolved. While the field still holds it, the stored
-    /// title and number are kept exactly as they were: renaming a view must not rewrite what its
-    /// milestone means, and opening an existing view must work with no network at all.
+    /// The repository and identifier `milestoneTitle`/`milestoneNumber` belong to, as one key (see
+    /// `milestoneResolutionKey`). Set when the editor opens on an existing view and when a number
+    /// was resolved. While the editor still holds it, the stored title and number are kept exactly
+    /// as they were: renaming a view must not rewrite what its milestone means, and opening an
+    /// existing view must work with no network at all.
+    ///
+    /// The repository is part of the key because a number means `repo#number`: the same title in
+    /// another repository is another milestone, and letting a resolved number survive a repository
+    /// change would point the counters at a milestone the view does not describe.
     var milestoneResolvedFor: String
     /// The milestone's title — the fact filtering compares. Nil until a number is resolved.
     var milestoneTitle: String?
@@ -151,7 +156,7 @@ struct SavedViewDraft: Equatable, Sendable {
         self.query = query
         self.milestoneRepo = milestoneRepo
         self.milestoneIdentifier = milestoneIdentifier
-        self.milestoneResolvedFor = milestoneIdentifier
+        self.milestoneResolvedFor = Self.milestoneResolutionKey(repo: milestoneRepo, identifier: milestoneIdentifier)
         self.milestoneTitle = milestoneTitle
         self.milestoneNumber = milestoneNumber
         self.includeMerged = includeMerged
@@ -182,6 +187,24 @@ struct SavedViewDraft: Equatable, Sendable {
             notifications: view.notifications,
             isHidden: view.isHidden
         )
+    }
+
+    /// The value `milestoneResolvedFor` holds: the repository an answer about an identifier belongs
+    /// to, and the identifier itself.
+    ///
+    /// The repository is compared case-insensitively because filtering compares repository names
+    /// that way — `Kong/Aigw` and `kong/aigw` are the same milestone's home, and retyping the case
+    /// must not throw away a number that is still correct.
+    static func milestoneResolutionKey(repo: String, identifier: String) -> String {
+        let trimmedRepo = repo.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let trimmedIdentifier = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(trimmedRepo)|\(trimmedIdentifier)"
+    }
+
+    /// The key the editor's current repository and identifier would have. A stored answer counts
+    /// only while this still equals `milestoneResolvedFor`.
+    var currentMilestoneResolutionKey: String {
+        Self.milestoneResolutionKey(repo: milestoneRepo, identifier: milestoneIdentifier)
     }
 }
 
@@ -391,10 +414,12 @@ enum SavedViewsDraftValidator {
             if milestone.isEmpty {
                 issues.append(.missingMilestoneTitle)
             } else if let number = Int(milestone),
-                      draft.milestoneResolvedFor != milestone
+                      draft.milestoneResolvedFor != draft.currentMilestoneResolutionKey
                         || (draft.milestoneTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 // Digits name a milestone only through the title filtering compares, so a number
                 // nobody has looked up is refused instead of saved as a view that can never match.
+                // Looking it up is for this repository only: the same digits in another repository
+                // are another milestone, so changing the repository asks for a fresh lookup.
                 issues.append(.milestoneNumberUnresolved(number))
             }
         case .builtin:
@@ -420,10 +445,13 @@ enum SavedViewsDraftValidator {
             // so renaming a view leaves its milestone binding — and its counters — untouched.
             let milestone = draft.milestoneIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
             let typedNumber = Int(milestone)
-            let title = typedNumber == nil ? milestone : (draft.milestoneTitle ?? "")
-            let number = typedNumber != nil
-                ? draft.milestoneNumber
-                : (milestone == draft.milestoneResolvedFor ? draft.milestoneNumber : nil)
+            // A stored number belongs to the repository it was read in. Both spellings — digits and
+            // a title — keep it only while the editor still names that repository and that
+            // identifier; anything else drops it, and digits are then refused as unresolved rather
+            // than saved against a milestone in a repository the person has left.
+            let resolvedHere = draft.milestoneResolvedFor == draft.currentMilestoneResolutionKey
+            let title = typedNumber == nil ? milestone : (resolvedHere ? (draft.milestoneTitle ?? "") : "")
+            let number = resolvedHere ? draft.milestoneNumber : nil
             source.milestone = MilestoneBinding(
                 repo: draft.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines),
                 title: title.trimmingCharacters(in: .whitespacesAndNewlines),
