@@ -1251,6 +1251,70 @@ final class MacOSUIUXTests: XCTestCase {
             "An incomplete answer has to say so")
     }
 
+    /// The milestone editor is one field, because "which milestone" is one choice: a title is
+    /// already the fact filtering compares, and a number only becomes one through a read. This
+    /// drives it the way a person would and pins both answers: a bare number that nothing has
+    /// resolved is refused beside the field, and the title saves as the binding's title.
+    func testViewsMilestoneEditorTakesATitleAndRefusesAnUnresolvedNumber() throws {
+        let dir = try viewsDirectory("milestone")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("views.json")
+
+        let app = launch(count: 3, environment: ["GHPR_VIEWS_DIR": dir.path])
+        defer { app.terminate() }
+        openViewsPage(app)
+
+        element(app, "settings-views-new-milestone").click()
+        let name = element(app, "settings-view-editor-name")
+        XCTAssertTrue(name.waitForExistence(timeout: 5), "The editor opens for a new milestone view")
+        name.click()
+        name.typeText("Release check")
+        XCTAssertEqual(controlValue(name), "Release check", "The click has to reach the name field")
+
+        let form = app.scrollViews.firstMatch
+        let repo = element(app, "settings-view-editor-milestone-repo")
+        for _ in 0..<2 where !repo.isHittable { form.scroll(byDeltaX: 0, deltaY: -350) }
+        repo.click()
+        repo.typeText("Kong/kong")
+        XCTAssertEqual(controlValue(repo), "Kong/kong")
+
+        let milestone = element(app, "settings-view-editor-milestone")
+        XCTAssertTrue(milestone.exists, "The one milestone field is on the page")
+        milestone.click()
+        milestone.typeText("42")
+        XCTAssertEqual(controlValue(milestone), "42", "The field takes a number as typed")
+
+        let commit = element(app, "settings-view-editor-commit")
+        for _ in 0..<2 where !commit.isHittable { form.scroll(byDeltaX: 0, deltaY: -350) }
+        XCTAssertTrue(commit.isHittable, "Commit has to be reachable before clicking it")
+        commit.click()
+
+        let issue = element(app, "settings-view-editor-issue-milestone_number_unresolved")
+        XCTAssertTrue(issue.waitForExistence(timeout: 5),
+            "A number nobody resolved is refused beside the field instead of saved as a view that matches nothing")
+        XCTAssertTrue(element(app, "settings-view-editor-name").exists,
+            "A refused commit leaves the editor open on what the person typed")
+
+        // The same field takes the title, which needs no lookup and is what filtering compares.
+        milestone.click()
+        milestone.typeKey("a", modifierFlags: .command)
+        milestone.typeText("aigw-2.4.1")
+        XCTAssertEqual(controlValue(milestone), "aigw-2.4.1")
+        commit.click()
+        XCTAssertFalse(element(app, "settings-view-editor-name").waitForExistence(timeout: 2),
+            "A title is enough to commit, so the editor closes")
+
+        element(app, "settings-views-save").click()
+        let document = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
+        let views = document?["views"] as? [[String: Any]] ?? []
+        let saved = views.first { ($0["name"] as? String) == "Release check" }
+        let source = saved?["source"] as? [String: Any]
+        let binding = source?["milestone"] as? [String: Any]
+        XCTAssertEqual(binding?["repo"] as? String, "Kong/kong")
+        XCTAssertEqual(binding?["title"] as? String, "aigw-2.4.1", "The title is what the view saves")
+        XCTAssertNil(binding?["number"] as? Int, "A typed title names no GitHub number, and none is invented")
+    }
+
     /// Asking for a preview is a read: it must not write the file, even with a draft that
     /// was never saved.
     func testViewsEditorPreviewLeavesTheFileAlone() throws {
