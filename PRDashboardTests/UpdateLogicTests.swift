@@ -3602,6 +3602,48 @@ final class UpdateLogicTests: XCTestCase {
         XCTAssertEqual(placeholder.baseNeedsUpdate, false)
     }
 
+    /// A milestone the index no longer reports must leave the cached pull request, not be
+    /// resurrected from the cache. Without this, a view for a milestone keeps listing a pull
+    /// request that has been taken off it.
+    func testPlaceholderDropsACachedMilestoneTheIndexNoLongerReports() {
+        var cached = makePullRequest(id: 18002, number: 18002, category: .authored)
+        cached.githubMilestone = GitHubMilestone(title: "aigw-2.4.1")
+        cached.milestoneEvidence = .known
+
+        let indexed = makeIndexedPR(
+            id: cached.id,
+            number: cached.number,
+            baseNeedsUpdate: nil,
+            milestoneEvidence: .confirmedNone
+        )
+
+        let placeholder = indexed.placeholderPullRequest(using: cached)
+
+        XCTAssertNil(placeholder.githubMilestone, "the index answered: this pull request has no milestone")
+        XCTAssertEqual(placeholder.milestoneEvidence, .confirmedNone)
+    }
+
+    /// A milestone field the response could not answer is not a removal. The row stays, the old
+    /// title stays as a label, and the evidence says the question is still open — so a view
+    /// reports unknown instead of quietly dropping the pull request.
+    func testPlaceholderKeepsTheRowUnknownWhenTheMilestoneFieldWasNotAnswered() {
+        var cached = makePullRequest(id: 18003, number: 18003, category: .authored)
+        cached.githubMilestone = GitHubMilestone(title: "aigw-2.4.1")
+        cached.milestoneEvidence = .known
+
+        let indexed = makeIndexedPR(
+            id: cached.id,
+            number: cached.number,
+            baseNeedsUpdate: nil,
+            milestoneEvidence: .unknown
+        )
+
+        let placeholder = indexed.placeholderPullRequest(using: cached)
+
+        XCTAssertEqual(placeholder.githubMilestone?.title, "aigw-2.4.1", "the old title is still the best label")
+        XCTAssertEqual(placeholder.milestoneEvidence, .unknown, "but nothing confirmed it this round")
+    }
+
     func testPlaceholderPreservesVisibleJiraAndApprovalsWithoutDetailCache() {
         var visible = makePullRequest(id: 18001, number: 18001, category: .authored)
         visible.jiraTicket = "EG-1234"
@@ -4936,7 +4978,8 @@ final class UpdateLogicTests: XCTestCase {
         hasBaseConflicts: Bool = false,
         githubLabels: [GitHubLabel]? = nil,
         githubLabelsEndCursor: String? = nil,
-        githubMilestone: GitHubMilestone? = nil
+        githubMilestone: GitHubMilestone? = nil,
+        milestoneEvidence: MilestoneEvidence = .unknown
     ) -> IndexedPR {
         IndexedPR(
             databaseId: id,
@@ -4963,7 +5006,8 @@ final class UpdateLogicTests: XCTestCase {
             githubLabels: githubLabels,
             githubLabelsEndCursor: githubLabelsEndCursor,
             githubMilestone: githubMilestone,
-            snapshot: makeIndexSnapshot()
+            snapshot: makeIndexSnapshot(),
+            milestoneEvidence: milestoneEvidence
         )
     }
 

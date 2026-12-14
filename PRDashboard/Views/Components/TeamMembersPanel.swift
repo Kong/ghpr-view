@@ -105,6 +105,45 @@ struct TeamMembersSettingsSection: View {
 // the socket and the Workspace use: `.failed` degrades the roster to the hand-written list (E8),
 // while a recorded success is reported as "no fetch" so the cache's timestamp decides freshness.
 
+/// The editable copy of one profile's team configuration. The page edits this, never the file:
+/// Save is the only path into `profiles.json`, and it goes through the same validation the store
+/// applies so a refusal can be shown before anything is written.
+struct TeamRosterDraft: Equatable {
+    var memberSource: MemberSource
+    /// Logins as the person wrote them. Comparison is case-insensitive, like GitHub's.
+    var members: [String]
+    /// SLA hours per member, keyed by the lowercased login. Absent means no SLA is set.
+    var slaHours: [String: Int]
+    var org: String
+    var slug: String
+
+    init(context: TeamContext) {
+        memberSource = context.memberSource
+        members = context.members.map(\.login)
+        var hours: [String: Int] = [:]
+        for entry in context.members {
+            let key = entry.login.lowercased()
+            if let override = context.memberOverrides.first(where: { $0.key.lowercased() == key }),
+               let value = override.value.slaHours {
+                hours[key] = value
+            }
+        }
+        slaHours = hours
+        org = context.githubTeam?.org ?? ""
+        slug = context.githubTeam?.slug ?? ""
+    }
+}
+
+/// Fetches one GitHub team's logins and records them the way the refresh path already does.
+/// Returns how many logins came back, or why the read failed; the page never reaches GitHub itself.
+/// Why a roster read failed, in words the page can show.
+struct TeamRosterRefreshFailure: Error, Equatable {
+    var message: String
+    init(_ message: String) { self.message = message }
+}
+
+typealias TeamRosterRefresher = (_ profileID: String, _ org: String, _ slug: String) async -> Result<Int, TeamRosterRefreshFailure>
+
 @MainActor
 final class SettingsTeamMembersModel: ObservableObject {
     /// The active profile's name; nil when the document has no active profile at all.
@@ -113,16 +152,35 @@ final class SettingsTeamMembersModel: ObservableObject {
     @Published private(set) var display: TeamMembersDisplay?
     /// Why the document could not be read cleanly, when it could not.
     @Published private(set) var problem: String?
+    /// The editable copy of the active profile's configuration; nil when the profile cannot hold
+    /// one (a personal profile) or there is no active profile.
+    @Published private(set) var draft: TeamRosterDraft?
+    /// The state the draft was loaded from, for "are there unsaved edits".
+    private var savedDraft: TeamRosterDraft?
+    /// The active profile the draft belongs to. A refresh answer for another profile is dropped.
+    private var draftProfileID: String?
+    @Published private(set) var isRefreshing = false
+    /// One sentence about the roster's last sync, read from the committed file.
+    @Published private(set) var syncSummary: String = "Never synced."
+    /// The outcome of the last Save or Refresh, shown under the buttons.
+    @Published private(set) var message: String?
+    /// Why Save would be refused, computed from the draft before touching the store.
+    var issues: [String] { draft.map(Self.issues(in:)) ?? [] }
+    var hasChanges: Bool { draft != nil && draft != savedDraft }
 
     private let store: ProfileStore
     private let now: () -> Date
+    /// Injected by the app once the window exists: the page never reaches GitHub itself.
+    var refresher: TeamRosterRefresher?
 
     init(
         store: ProfileStore? = nil,
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init,
+        refresher: TeamRosterRefresher? = nil
     ) {
         self.store = store ?? Self.defaultStore()
         self.now = now
+        self.refresher = refresher
         reload()
     }
 
@@ -143,24 +201,248 @@ final class SettingsTeamMembersModel: ObservableObject {
         guard let active = snapshot.document.profile(id: snapshot.activeProfileID) else {
             profileName = nil
             display = nil
+            draft = nil
+            savedDraft = nil
+            draftProfileID = nil
             return
         }
         profileName = active.name
         guard let context = active.teamContext else {
             display = nil
+            syncSummary = "Never synced."
+            // A team profile that has never been configured still needs an editable draft: the
+            // page is where the first configuration comes from.
+            if active.kind == .team {
+                let empty = TeamRosterDraft(
+                    context: TeamContext(memberSource: .manual)
+                )
+                draft = empty
+                savedDraft = empty
+                draftProfileID = active.id
+            } else {
+                draft = nil
+                savedDraft = nil
+                draftProfileID = nil
+            }
             return
         }
         let cache = context.githubTeam
+        syncSummary = Self.summary(cache: cache)
         display = TeamMembersDisplay(resolveTeamMembers(
             context,
             sync: TeamSyncOutcome.derive(lastFailure: cache?.lastFailure, lastSyncedAt: cache?.lastSyncedAt),
             now: now()
         ))
+        let loaded = TeamRosterDraft(context: context)
+        draft = loaded
+        savedDraft = loaded
+        draftProfileID = active.id
+    }
+
+    private static func summary(cache: GitHubTeamCache?) -> String {
+        guard let cache else { return "Never synced." }
+        if let failure = cache.lastFailure {
+            let stamp = failure.at.formatted(date: .abbreviated, time: .shortened)
+            return "Last attempt failed (\(stamp)): \(failure.reason)"
+        }
+        guard let at = cache.lastSyncedAt else { return "Never synced." }
+        let count = cache.logins.count
+        return "Last synced \(at.formatted(date: .abbreviated, time: .shortened)): \(count) member\(count == 1 ? "" : "s")."
+    }
+
+    // MARK: - Editing the draft
+
+    func setMemberSource(_ source: MemberSource) {
+        draft?.memberSource = source
+    }
+
+    func setOrg(_ text: String) {
+        draft?.org = text
+    }
+
+    func setSlug(_ text: String) {
+        draft?.slug = text
+    }
+
+    /// Adds a login, case-insensitively unique. Returns false when it was already there, so the
+    /// field can clear only on a real add.
+    @discardableResult
+    func addMember(_ login: String) -> Bool {
+        guard var draft else { return false }
+        let trimmed = login.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        guard !draft.members.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) else {
+            return false
+        }
+        draft.members.append(trimmed)
+        self.draft = draft
+        return true
+    }
+
+    func removeMember(_ login: String) {
+        draft?.members.removeAll { $0.caseInsensitiveCompare(login) == .orderedSame }
+        // The override itself stays in the file: it is a preference about a person, not membership.
+        draft?.slaHours.removeValue(forKey: login.lowercased())
+    }
+
+    func setSLA(_ hours: Int?, for login: String) {
+        guard let hours else {
+            draft?.slaHours.removeValue(forKey: login.lowercased())
+            return
+        }
+        draft?.slaHours[login.lowercased()] = max(1, hours)
+    }
+
+    func discard() {
+        draft = savedDraft
+        message = nil
+    }
+
+    // MARK: - Validation
+
+    static func issues(in draft: TeamRosterDraft) -> [String] {
+        var issues: [String] = []
+        let org = draft.org.trimmingCharacters(in: .whitespacesAndNewlines)
+        let slug = draft.slug.trimmingCharacters(in: .whitespacesAndNewlines)
+        if draft.memberSource != .manual {
+            if org.isEmpty { issues.append("Enter the GitHub organization for the team.") }
+            if slug.isEmpty { issues.append("Enter the team slug (the last part of github.com/orgs/<org>/teams/<slug>).") }
+            if org.contains("/") || slug.contains("/") {
+                issues.append("Organization and team slug are separate: write them without a slash.")
+            }
+        }
+        if draft.memberSource == .manual && draft.members.isEmpty {
+            issues.append("A hand-written roster needs at least one member.")
+        }
+        if draft.members.count > TeamLimits.maxMembers {
+            issues.append("A team can have at most \(TeamLimits.maxMembers) members.")
+        }
+        if Set(draft.members.map { $0.lowercased() }).count != draft.members.count {
+            issues.append("Two members have the same login.")
+        }
+        if draft.members.contains(where: { $0.range(of: "^[a-zA-Z0-9-]+$", options: .regularExpression) == nil }) {
+            issues.append("Logins use letters, digits and hyphens only.")
+        }
+        return issues
+    }
+
+    // MARK: - Saving
+
+    /// Writes the draft into the active profile. One transaction, one revision check: a stale file
+    /// is reported instead of overwritten, and a refusal keeps the draft on screen.
+    @discardableResult
+    func save() -> Bool {
+        guard let draft, let profileID = draftProfileID else { return false }
+        let problems = Self.issues(in: draft)
+        guard problems.isEmpty else {
+            message = problems[0]
+            return false
+        }
+        let snapshot = store.snapshot()
+        guard let index = snapshot.document.profiles.firstIndex(where: { $0.id == profileID }),
+              snapshot.document.profiles[index].kind == .team else {
+            message = "The profile this page edits no longer exists."
+            return false
+        }
+        var document = snapshot.document
+        var profile = document.profiles[index]
+        var context = profile.teamContext ?? TeamContext(memberSource: draft.memberSource)
+        context.memberSource = draft.memberSource
+        context.members = draft.members.map { TeamMemberEntry(login: $0) }
+        for login in draft.members {
+            let key = login.lowercased()
+            var override = context.memberOverrides[login]
+                ?? context.memberOverrides.first { $0.key.lowercased() == key }?.value
+                ?? MemberOverride()
+            override.slaHours = draft.slaHours[key]
+            context.memberOverrides[login] = override
+        }
+        if draft.memberSource != .manual {
+            // The sync path only follows a cache that already names the team it should ask for.
+            // Seeding it here is what makes the configuration the page just accepted syncable at
+            // all; without it the profile looks configured and stays `.upToDate` forever.
+            var cache = context.githubTeam ?? GitHubTeamCache(org: "", slug: "")
+            cache.org = draft.org.trimmingCharacters(in: .whitespacesAndNewlines)
+            cache.slug = draft.slug.trimmingCharacters(in: .whitespacesAndNewlines)
+            context.githubTeam = cache
+        }
+        profile.teamContext = context
+        document.profiles[index] = profile
+        do {
+            _ = try store.applyProfiles(document, expectedRevision: snapshot.revision)
+            message = "Saved."
+            reload()
+            savedDraft = draft
+            return true
+        } catch let error as ProfilesStoreError {
+            message = Self.describe(error)
+            return false
+        } catch {
+            message = "Could not save: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    private static func describe(_ error: ProfilesStoreError) -> String {
+        switch error {
+        case .invalidProfile(let violations), .importRejected(let violations):
+            return violations.map { violation in
+                switch violation {
+                case .manualRosterIsEmpty: return "A hand-written roster needs at least one member."
+                case .tooManyMembers(_, let count): return "Too many members: \(count)."
+                case .duplicateMember: return "Two members have the same login."
+                case .personalProfileHasTeamContext: return "A personal profile cannot hold a team."
+                default: return String(describing: violation)
+                }
+            }.first ?? "The file was refused."
+        case .revisionConflict:
+            return "The profiles file changed while this page was open. Reopen Settings and try again."
+        case .readOnly:
+            return "The profiles file is read-only."
+        default:
+            return String(describing: error)
+        }
+    }
+
+    // MARK: - Refreshing the remote roster
+
+    /// Asks for the team's members now, then re-reads the file so the status line tells the truth
+    /// about what was recorded. An answer that arrives after the active profile changed is
+    /// discarded: it was fetched for a configuration that is no longer on this page.
+    func refresh() async {
+        guard let draft, draft.memberSource != .manual else { return }
+        guard let refresher, let profileID = draftProfileID else {
+            message = "This build cannot read GitHub teams."
+            return
+        }
+        let problems = Self.issues(in: draft)
+        guard problems.isEmpty else {
+            message = problems[0]
+            return
+        }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        let result = await refresher(
+            profileID,
+            draft.org.trimmingCharacters(in: .whitespacesAndNewlines),
+            draft.slug.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        guard store.snapshot().activeProfileID == profileID else { return }
+        switch result {
+        case .success(let count):
+            message = count == 0
+                ? "The team returned no members; the previous roster and its failure were kept."
+                : "Synced \(count) member\(count == 1 ? "" : "s")."
+        case .failure(let reason):
+            message = reason.message
+        }
+        reload()
     }
 }
 
 struct TeamMembersSettingsPage: View {
     @ObservedObject var model: SettingsTeamMembersModel
+    @State private var newMember = ""
 
     var body: some View {
         if let profileName = model.profileName {
@@ -173,13 +455,18 @@ struct TeamMembersSettingsPage: View {
                         .foregroundStyle(.orange)
                 }
             }
-            if let display = model.display {
-                TeamMembersSettingsSection(display: display)
+            if let draft = model.draft {
+                editor(draft: draft)
+                // The committed roster the rest of the app resolves against, read-only: the editable
+                // list above is the hand-written one, and it is not what a sync-filled team shows.
+                if let display = model.display {
+                    TeamMembersSettingsSection(display: display)
+                }
             } else {
                 Section("Team members") {
-                    Text("This profile has no team roster configured.")
+                    Text("This profile is personal, so it has no team roster to configure.")
                         .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("settings-team-members-none")
+                        .accessibilityIdentifier("settings-team-members-personal")
                 }
             }
         } else {
@@ -189,5 +476,117 @@ struct TeamMembersSettingsPage: View {
                     .accessibilityIdentifier("settings-team-members-no-profile")
             }
         }
+    }
+
+    private func editor(draft: TeamRosterDraft) -> some View {
+        Group {
+            Section("Members come from") {
+                Picker("Source", selection: Binding(
+                    get: { draft.memberSource },
+                    set: { model.setMemberSource($0) }
+                )) {
+                    Text("Hand-written list").tag(MemberSource.manual)
+                    Text("GitHub team").tag(MemberSource.githubTeam)
+                    Text("Both").tag(MemberSource.hybrid)
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("settings-team-source")
+
+                if draft.memberSource != .manual {
+                    LabeledContent("Organization") {
+                        TextField("org", text: Binding(
+                            get: { draft.org },
+                            set: { model.setOrg($0) }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityIdentifier("settings-team-org")
+                    }
+                    LabeledContent("Team slug") {
+                        TextField("team-slug", text: Binding(
+                            get: { draft.slug },
+                            set: { model.setSlug($0) }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityIdentifier("settings-team-slug")
+                    }
+                    LabeledContent("Roster") {
+                        Text(model.syncSummary)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button(model.isRefreshing ? "Syncing…" : "Sync now") {
+                        Task { await model.refresh() }
+                    }
+                    .disabled(model.isRefreshing)
+                    .accessibilityIdentifier("settings-team-refresh")
+                }
+            }
+
+            Section("Members") {
+                if draft.members.isEmpty {
+                    Text(draft.memberSource == .manual
+                         ? "No members yet."
+                         : "No hand-written members. A GitHub team's roster appears below once it has synced.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(draft.members, id: \.self) { login in
+                    HStack {
+                        Text(login)
+                        Spacer()
+                        TextField("—", value: slaBinding(login, in: draft), format: .number)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 64)
+                            .accessibilityIdentifier("settings-team-sla-\(login)")
+                        Text("h SLA")
+                            .foregroundStyle(.secondary)
+                        Button {
+                            model.removeMember(login)
+                        } label: {
+                            Image(systemName: "minus.circle")
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("settings-team-remove-\(login)")
+                    }
+                }
+                HStack {
+                    TextField("GitHub login", text: $newMember)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityIdentifier("settings-team-new-member")
+                    Button("Add") {
+                        if model.addMember(newMember) { newMember = "" }
+                    }
+                    .accessibilityIdentifier("settings-team-add-member")
+                }
+            }
+
+            Section("Unsaved changes") {
+                ForEach(model.issues, id: \.self) { issue in
+                    Text(issue)
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                }
+                HStack {
+                    Button("Save team changes") { model.save() }
+                        .disabled(!model.hasChanges || !model.issues.isEmpty)
+                        .accessibilityIdentifier("settings-team-save")
+                    Button("Discard") { model.discard() }
+                        .disabled(!model.hasChanges)
+                        .accessibilityIdentifier("settings-team-discard")
+                    if let message = model.message {
+                        Text(message)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    /// SLA hours for one member: empty means no SLA, and the model treats anything unparsable the
+    /// same way rather than writing a number the person did not mean.
+    private func slaBinding(_ login: String, in draft: TeamRosterDraft) -> Binding<Int?> {
+        Binding(
+            get: { draft.slaHours[login.lowercased()] },
+            set: { model.setSLA($0, for: login) }
+        )
     }
 }

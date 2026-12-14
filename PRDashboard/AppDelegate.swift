@@ -864,6 +864,59 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                         lastCollectionAt: self.prManager?.lastPublishedOpenPRRoundAt
                     )
                     return evaluation.views.first { $0.id == definition.id }
+                },
+                // The editor's milestone field takes a number or a title. A title is already the
+                // fact filtering compares; a number means nothing until this read turns it into
+                // that title, which is why the read happens only for a number the person typed.
+                milestoneResolver: { [weak self] repo, number in
+                    guard let client = self?.prManager?.apiClient else {
+                        return .failure(SettingsViewsModel.MilestoneLookupFailure("Sign in to GitHub to look up milestone numbers, or type the milestone title."))
+                    }
+                    let parts = repo.split(separator: "/")
+                    guard parts.count == 2 else {
+                        return .failure(SettingsViewsModel.MilestoneLookupFailure("Enter the repository as owner/name before looking up milestone #\(number)."))
+                    }
+                    do {
+                        let summary = try await client.fetchMilestoneSummary(
+                            owner: String(parts[0]),
+                            name: String(parts[1]),
+                            number: number
+                        )
+                        return .success(summary.title)
+                    } catch GitHubAPIClient.MilestoneSummaryError.milestoneNotFound {
+                        return .failure(SettingsViewsModel.MilestoneLookupFailure("Milestone #\(number) does not exist in \(repo)."))
+                    } catch {
+                        return .failure(SettingsViewsModel.MilestoneLookupFailure("Could not look up milestone #\(number): \(error.localizedDescription)"))
+                    }
+                },
+                // The Team page's "Sync now": the fetch is the only new part. Recording goes through
+                // TeamMemberSync so the org/slug check, the revision retry and the empty-answer
+                // refusal stay in the one place they already live.
+                teamRosterRefresher: { [weak self] profileID, org, slug in
+                    guard let self, let client = self.prManager?.apiClient else {
+                        return .failure(TeamRosterRefreshFailure("Sign in to GitHub to read a team's members."))
+                    }
+                    do {
+                        let logins = try await client.fetchTeamMemberLogins(org: org, slug: slug)
+                        let recorded = try TeamMemberSync.record(
+                            logins: logins,
+                            org: org,
+                            slug: slug,
+                            at: Date(),
+                            store: self.profileStore,
+                            profileID: profileID
+                        )
+                        switch recorded {
+                        case .written, .unchanged:
+                            return .success(logins.count)
+                        case .superseded:
+                            return .failure(TeamRosterRefreshFailure("The team configuration changed while the read was out; nothing was written."))
+                        }
+                    } catch TeamMemberSync.RecordError.emptyRoster {
+                        return .failure(TeamRosterRefreshFailure("The team returned no members; the previous roster was kept."))
+                    } catch {
+                        return .failure(TeamRosterRefreshFailure("Could not read the team: \(error.localizedDescription)"))
+                    }
                 }
             )
             let hostingController = NSHostingController(rootView: settingsView)

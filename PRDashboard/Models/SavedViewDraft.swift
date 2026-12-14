@@ -17,6 +17,10 @@ enum DraftValidationIssue: Equatable, Sendable {
     case labelTemplateNeedsOneLabel
     case missingMilestoneRepo
     case missingMilestoneTitle
+    /// A pure number was typed (or changed) and has not been turned into the milestone's title
+    /// yet. Filtering is by title, so a number that names no milestone, or one nobody looked up,
+    /// cannot be saved: it would produce a view that matches nothing while looking configured.
+    case milestoneNumberUnresolved(Int)
     case invalidRepo(String)
     case intervalTooShort(Int)
     case maxItemsOutOfRange(Int)
@@ -31,6 +35,7 @@ enum DraftValidationIssue: Equatable, Sendable {
         case .labelTemplateNeedsOneLabel: return "label_template_needs_one_label"
         case .missingMilestoneRepo: return "missing_milestone_repo"
         case .missingMilestoneTitle: return "missing_milestone_title"
+        case .milestoneNumberUnresolved: return "milestone_number_unresolved"
         case .invalidRepo: return "invalid_repo"
         case .intervalTooShort: return "interval_too_short"
         case .maxItemsOutOfRange: return "max_items_out_of_range"
@@ -54,7 +59,9 @@ enum DraftValidationIssue: Equatable, Sendable {
         case .missingMilestoneRepo:
             return "Choose a repository for this milestone view."
         case .missingMilestoneTitle:
-            return "Choose a milestone for this view."
+            return "Enter the milestone's title, or its number."
+        case .milestoneNumberUnresolved(let number):
+            return "Milestone #\(number) could not be turned into a title for this repository. Check the number, or type the milestone title."
         case .invalidRepo(let repo):
             return "The repository \(repo) must be written as owner/name."
         case .intervalTooShort(let seconds):
@@ -99,7 +106,17 @@ struct SavedViewDraft: Equatable, Sendable {
     var kind: SavedViewKind
     var query: String
     var milestoneRepo: String
-    var milestoneTitle: String
+    /// What the person typed in the one milestone field: a GitHub number (`42`) or the
+    /// milestone's title (`aigw-2.4.1`). The field is one because they are one choice to make.
+    var milestoneIdentifier: String
+    /// The identifier `milestoneTitle`/`milestoneNumber` belong to. Set when the editor opens on
+    /// an existing view and when a number was resolved. While the field still holds it, the stored
+    /// title and number are kept exactly as they were: renaming a view must not rewrite what its
+    /// milestone means, and opening an existing view must work with no network at all.
+    var milestoneResolvedFor: String
+    /// The milestone's title — the fact filtering compares. Nil until a number is resolved.
+    var milestoneTitle: String?
+    /// The milestone's GitHub number — the key counters are read by. Nil for a title-only view.
     var milestoneNumber: Int?
     var includeMerged: Bool
     var additionalQuery: String
@@ -116,7 +133,8 @@ struct SavedViewDraft: Equatable, Sendable {
         kind: SavedViewKind = .search,
         query: String = "",
         milestoneRepo: String = "",
-        milestoneTitle: String = "",
+        milestoneIdentifier: String = "",
+        milestoneTitle: String? = nil,
         milestoneNumber: Int? = nil,
         includeMerged: Bool = true,
         additionalQuery: String = "",
@@ -132,6 +150,8 @@ struct SavedViewDraft: Equatable, Sendable {
         self.kind = kind
         self.query = query
         self.milestoneRepo = milestoneRepo
+        self.milestoneIdentifier = milestoneIdentifier
+        self.milestoneResolvedFor = milestoneIdentifier
         self.milestoneTitle = milestoneTitle
         self.milestoneNumber = milestoneNumber
         self.includeMerged = includeMerged
@@ -151,7 +171,8 @@ struct SavedViewDraft: Equatable, Sendable {
             kind: view.kind,
             query: view.source.query ?? "",
             milestoneRepo: view.source.milestone?.repo ?? "",
-            milestoneTitle: view.source.milestone?.title ?? "",
+            milestoneIdentifier: view.source.milestone?.title ?? "",
+            milestoneTitle: view.source.milestone?.title,
             milestoneNumber: view.source.milestone?.number,
             includeMerged: view.source.milestone?.includeMerged ?? true,
             additionalQuery: view.source.milestone?.additionalQuery ?? "",
@@ -366,8 +387,15 @@ enum SavedViewsDraftValidator {
             } else if repo.split(separator: "/").count != 2 {
                 issues.append(.invalidRepo(repo))
             }
-            if draft.milestoneTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let milestone = draft.milestoneIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+            if milestone.isEmpty {
                 issues.append(.missingMilestoneTitle)
+            } else if let number = Int(milestone),
+                      draft.milestoneResolvedFor != milestone
+                        || (draft.milestoneTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                // Digits name a milestone only through the title filtering compares, so a number
+                // nobody has looked up is refused instead of saved as a view that can never match.
+                issues.append(.milestoneNumberUnresolved(number))
             }
         case .builtin:
             break
@@ -387,10 +415,19 @@ enum SavedViewsDraftValidator {
         case .search:
             source.query = draft.query.trimmingCharacters(in: .whitespacesAndNewlines)
         case .milestone:
+            // The one field drives both facts: digits are a number whose title the lookup supplied,
+            // text *is* the title. A text identifier that was not edited keeps the stored number,
+            // so renaming a view leaves its milestone binding — and its counters — untouched.
+            let milestone = draft.milestoneIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+            let typedNumber = Int(milestone)
+            let title = typedNumber == nil ? milestone : (draft.milestoneTitle ?? "")
+            let number = typedNumber != nil
+                ? draft.milestoneNumber
+                : (milestone == draft.milestoneResolvedFor ? draft.milestoneNumber : nil)
             source.milestone = MilestoneBinding(
                 repo: draft.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines),
-                title: draft.milestoneTitle.trimmingCharacters(in: .whitespacesAndNewlines),
-                number: draft.milestoneNumber,
+                title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+                number: number,
                 includeMerged: draft.includeMerged,
                 additionalQuery: draft.additionalQuery.nilIfBlank
             )

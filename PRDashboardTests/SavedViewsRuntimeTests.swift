@@ -718,4 +718,92 @@ final class SavedViewsRuntimeTests: XCTestCase {
                           "the view set `allowReadyWithoutReview: false`, which overrides the profile")
         XCTAssertEqual(stage, PRStage.inReview.rawValue)
     }
+
+    // MARK: - Milestone membership
+
+    private func milestoneRow(
+        number: Int,
+        repository: String = "Kong/kong",
+        milestoneTitle: String?,
+        milestoneKnown: Bool? = true
+    ) -> LocalPRSnapshot {
+        var row = LocalPRSnapshot(
+            id: number, section: .authored, repository: repository, number: number,
+            title: "A PR", author: "author", url: "https://github.com/\(repository)/pull/\(number)",
+            state: "open", isDraft: false, isPinned: false, hasBaseConflicts: false,
+            unresolvedCount: 0, ciStatus: nil, checkSuccessCount: 0, checkFailureCount: 0,
+            checkPendingCount: 0, ciIsRunning: false, approvalCount: 0, changesRequestedCount: nil,
+            myReviewStatus: nil, jiraTicket: nil, ciWorkflows: nil, updatedAt: now, mergedAt: nil
+        )
+        row.milestoneTitle = milestoneTitle
+        row.milestoneKnown = milestoneKnown
+        return row
+    }
+
+    private func milestoneView(
+        id: String = "release", repo: String = "Kong/kong", title: String = "v2.4", number: Int? = nil
+    ) -> SavedViewDefinition {
+        SavedViewDefinition(
+            id: id, name: id, kind: .milestone,
+            source: SavedViewSource(milestone: MilestoneBinding(repo: repo, title: title, number: number))
+        )
+    }
+
+    /// The title alone is not enough: a same-named milestone in another repository is another
+    /// milestone, and a sibling milestone in the same repository is not this one.
+    func testAMilestoneViewMatchesOnlyItsRepositoryAndTitle() {
+        let snapshot = localSnapshot(authored: [
+            milestoneRow(number: 1, milestoneTitle: "v2.4"),
+            milestoneRow(number: 2, milestoneTitle: "v2.5"),
+            milestoneRow(number: 3, repository: "Kong/other", milestoneTitle: "v2.4")
+        ])
+
+        let rows = SavedViewsBridge.membershipRows(of: milestoneView(), in: snapshot)
+
+        XCTAssertEqual(rows?.map(\.number), [1])
+    }
+
+    /// "No milestone" is a fact worth excluding on; "not collected" is not. Without the evidence
+    /// bit, a pull request that moved off the milestone would keep matching forever.
+    func testAMilestoneViewExcludesAConfirmedAbsenceButAnUnansweredRowMakesItUnknown() {
+        let answered = localSnapshot(authored: [
+            milestoneRow(number: 1, milestoneTitle: "v2.4"),
+            milestoneRow(number: 2, milestoneTitle: nil)
+        ])
+        XCTAssertEqual(SavedViewsBridge.membershipRows(of: milestoneView(), in: answered)?.map(\.number), [1],
+                       "a pull request the read says has no milestone is not a member")
+
+        let unanswered = localSnapshot(authored: [
+            milestoneRow(number: 1, milestoneTitle: "v2.4"),
+            milestoneRow(number: 2, milestoneTitle: nil, milestoneKnown: nil)
+        ])
+        XCTAssertNil(SavedViewsBridge.membershipRows(of: milestoneView(), in: unanswered),
+                     "one unread row makes the whole view unknown, never 'not a member'")
+    }
+
+    func testAMilestoneViewForARepositoryWithNoTrackedRowsIsUnknownNotEmpty() {
+        let snapshot = localSnapshot(authored: [milestoneRow(number: 1, milestoneTitle: "v2.4")])
+
+        XCTAssertNil(SavedViewsBridge.membershipRows(of: milestoneView(repo: "Kong/never-collected"),
+                                                     in: snapshot),
+                     "nothing tracked from that repository says nothing about its milestones")
+    }
+
+    /// A snapshot written before the field existed carries no evidence, and must read as unknown
+    /// rather than as a confident absence.
+    func testASnapshotRowWithoutMilestoneFieldsDecodesAsUnknown() throws {
+        let encoded = try JSONEncoder().encode(milestoneRow(number: 1, milestoneTitle: "v2.4"))
+        var object = try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        object.removeValue(forKey: "milestoneTitle")
+        object.removeValue(forKey: "milestoneKnown")
+
+        let decoded = try JSONDecoder().decode(
+            LocalPRSnapshot.self,
+            from: JSONSerialization.data(withJSONObject: object)
+        )
+
+        XCTAssertNil(decoded.milestoneKnown, "an old file answered nothing")
+        let snapshot = localSnapshot(authored: [decoded])
+        XCTAssertNil(SavedViewsBridge.membershipRows(of: milestoneView(), in: snapshot))
+    }
 }

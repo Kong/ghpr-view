@@ -236,3 +236,199 @@ final class SettingsTeamMembersModelTests: XCTestCase {
         XCTAssertEqual(model.display?.state, .members(stale: false))
     }
 }
+
+/// Editing the team configuration writes through `ProfileStore`, so the page can be wrong in two
+/// ways that matter: it can refuse a configuration the file would have refused anyway, or it can
+/// write an answer that belongs to a configuration the human has already left. These pin the write
+/// path, not the view.
+@MainActor
+final class SettingsTeamMembersEditingTests: XCTestCase {
+    private var directory: URL!
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("team-edit-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: directory)
+        directory = nil
+        try super.tearDownWithError()
+    }
+
+    private func store() -> ProfileStore { ProfileStore(directory: directory, clock: { self.now }) }
+
+    private func seed(_ profiles: [Profile], active: String) throws {
+        let store = store()
+        var document = ProfilesDocument(profiles: profiles)
+        document.activeProfileID = active
+        _ = try store.applyProfiles(document, expectedRevision: store.snapshot().revision)
+    }
+
+    private func model() -> SettingsTeamMembersModel {
+        SettingsTeamMembersModel(store: store(), now: { self.now })
+    }
+
+    private func profile(id: String, name: String, context: TeamContext?) -> Profile {
+        Profile(id: id, name: name, kind: .team, teamContext: context)
+    }
+
+    func testAddMemberIsCaseInsensitivelyUnique() throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "Ann")]))], active: "team")
+        let model = model()
+
+        XCTAssertFalse(model.addMember("ann"), "a login that differs only in case is the same person")
+        XCTAssertTrue(model.addMember("  bob  "), "whitespace is trimmed, not part of the login")
+        XCTAssertEqual(model.draft?.members, ["Ann", "bob"])
+        XCTAssertFalse(model.addMember("   "), "an empty field is not a member")
+    }
+
+    func testSavePersistsMembersAndTheirSLAAndSurvivesReopen() throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "ann")]))], active: "team")
+        let model = model()
+
+        XCTAssertTrue(model.addMember("bob"))
+        model.setSLA(24, for: "bob")
+        XCTAssertTrue(model.hasChanges, "the draft differs from what was loaded")
+        XCTAssertTrue(model.save(), "a valid draft is written")
+        XCTAssertFalse(model.hasChanges, "after a write the draft is the saved state")
+
+        let reopened = self.model()
+        XCTAssertEqual(reopened.draft?.members, ["ann", "bob"], "members come back after a reopen")
+        XCTAssertEqual(reopened.draft?.slaHours["bob"], 24, "so does the SLA")
+        XCTAssertNil(reopened.draft?.slaHours["ann"], "a member without an SLA stays without one")
+    }
+
+    func testAnEmptyHandWrittenRosterIsRefusedBeforeAnythingIsWritten() throws {
+        // Seeded remote, then switched to hand-written: the store refuses a manual roster with
+        // nobody in it, so the page must refuse it before the click, not after.
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .githubTeam,
+            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway", lastSyncedAt: now, logins: ["ann"])
+        ))], active: "team")
+        let model = model()
+
+        model.setMemberSource(.manual)
+        XCTAssertFalse(model.addMember(""))
+        XCTAssertFalse(model.issues.isEmpty, "the page explains why before the click")
+        XCTAssertFalse(model.save(), "the store would refuse this, so the page must too")
+        XCTAssertNotNil(model.message)
+
+        let context = store().snapshot().document.profiles.first { $0.id == "team" }?.teamContext
+        XCTAssertEqual(context?.memberSource, .githubTeam, "nothing was written")
+        XCTAssertEqual(context?.members, [], "nothing was written")
+    }
+
+    func testSaveSeedsTheTeamCacheSoAFreshConfigurationCanActuallySync() throws {
+        // A team profile pointed at the remote roster but with no team named yet: the sync path
+        // only follows a cache that already names the team it should ask for, so a configuration
+        // the page accepts without seeding one would look set up and stay `.upToDate` forever.
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(memberSource: .githubTeam))], active: "team")
+        let model = model()
+
+        XCTAssertEqual(model.draft?.org, "", "a configuration gap starts with no org to show")
+        model.setOrg("Kong")
+        model.setSlug("gateway")
+        XCTAssertTrue(model.issues.isEmpty)
+        XCTAssertTrue(model.save())
+
+        let context = store().snapshot().document.profiles.first { $0.id == "team" }?.teamContext
+        XCTAssertEqual(context?.githubTeam?.org, "Kong")
+        XCTAssertEqual(context?.githubTeam?.slug, "gateway")
+    }
+
+    func testSwitchingToAManualRosterKeepsTheRemoteTeamAsReadOnlyHistory() throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .githubTeam,
+            members: [TeamMemberEntry(login: "ann")],
+            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway", lastSyncedAt: now, logins: ["ann", "bob"])
+        ))], active: "team")
+        let model = model()
+
+        model.setMemberSource(.manual)
+        XCTAssertTrue(model.issues.isEmpty, "the hand-written list is already non-empty")
+        XCTAssertTrue(model.save())
+
+        let context = store().snapshot().document.profiles.first { $0.id == "team" }?.teamContext
+        XCTAssertEqual(context?.memberSource, .manual)
+        XCTAssertEqual(context?.githubTeam?.slug, "gateway", "switching to manual does not erase the recorded team")
+    }
+
+    // MARK: - A sync answer belongs to the configuration that asked for it
+
+    func testRefreshAsksForTheDraftsTeamAndReportsTheCount() async throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .githubTeam,
+            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+        ))], active: "team")
+        let model = model()
+        var asked: [String] = []
+        model.refresher = { _, org, slug in
+            asked = [org, slug]
+            return .success(2)
+        }
+
+        await model.refresh()
+
+        XCTAssertEqual(asked, ["Kong", "gateway"], "the fetch is for the team on screen, not a guess")
+        XCTAssertEqual(model.message, "Synced 2 members.")
+        XCTAssertFalse(model.isRefreshing)
+    }
+
+    func testARefreshAnswerThatLandedAfterAProfileSwitchIsNotShown() async throws {
+        try seed([
+            profile(id: "team-a", name: "Team A", context: TeamContext(
+                memberSource: .githubTeam,
+                githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+            )),
+            profile(id: "team-b", name: "Team B", context: TeamContext(
+                memberSource: .githubTeam,
+                githubTeam: GitHubTeamCache(org: "Kong", slug: "other")
+            )),
+        ], active: "team-a")
+        let model = model()
+        model.refresher = { _, _, _ in
+            // The human switches profile while the fetch is out.
+            let store = self.store()
+            _ = try? store.use(profileID: "team-b", expectedRevision: store.snapshot().revision)
+            return .success(5)
+        }
+
+        await model.refresh()
+
+        XCTAssertNil(model.message, "an answer for page A is not reported on page B")
+        XCTAssertEqual(model.profileName, "Team A", "the page was not reloaded onto the new profile behind the human's back")
+    }
+
+    func testAHandWrittenRosterNeverAsksGitHub() async throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "ann")]))], active: "team")
+        let model = model()
+        var called = false
+        model.refresher = { _, _, _ in
+            called = true
+            return .success(1)
+        }
+
+        await model.refresh()
+
+        XCTAssertFalse(called, "manual means these people, full stop")
+    }
+
+    func testTheRefreshBacksOffWhenTheTeamIsNotFilledIn() async throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(memberSource: .githubTeam))], active: "team")
+        let model = model()
+        var called = false
+        model.refresher = { _, _, _ in
+            called = true
+            return .success(1)
+        }
+
+        await model.refresh()
+
+        XCTAssertFalse(called, "no org or slug: there is no team to ask for")
+        XCTAssertEqual(model.message, "Enter the GitHub organization for the team.")
+    }
+}

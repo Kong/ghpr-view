@@ -447,7 +447,7 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertEqual(issues.first { $0 == .missingName }?.code, "missing_name")
         XCTAssertFalse(try! XCTUnwrap(issues.first { $0 == .missingName }).message.isEmpty)
 
-        let milestone = SavedViewDraft(name: "发版", kind: .milestone, milestoneRepo: "kong", milestoneTitle: "")
+        let milestone = SavedViewDraft(name: "发版", kind: .milestone, milestoneRepo: "kong", milestoneIdentifier: "")
         guard case .invalid(let milestoneIssues) = SavedViewsDraftValidator.validate(milestone, existing: nil) else {
             return XCTFail("expected invalid")
         }
@@ -712,7 +712,7 @@ final class SavedViewsTests: XCTestCase {
             model.editor?.name = "Normal \(kind.rawValue)"
             model.editor?.query = "is:pr"
             model.editor?.milestoneRepo = "Kong/kong"
-            model.editor?.milestoneTitle = "Next"
+            model.editor?.milestoneIdentifier = "Next"
             model.commitEditing()
             XCTAssertNil(model.editor, "a valid \(kind) needs no template label")
             XCTAssertEqual(model.draftSlots.pinnedViewIDs(), originalSlots)
@@ -1853,4 +1853,139 @@ final class SlotReadingGapRelevanceTests: XCTestCase {
         XCTAssertEqual(reading?.coverage, .incomplete)
     }
 
+}
+
+/// The one milestone field: a number or a title, with the lookup and the refusals that keep a
+/// view from saving as something that can never match.
+@MainActor
+final class MilestoneIdentifierTests: XCTestCase {
+    private func store(with definitions: [SavedViewDefinition] = []) -> SavedViewsStore {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("milestone-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = SavedViewsStore(directory: directory)
+        _ = try? store.applyViews(definitions, expectedRevision: 0)
+        return store
+    }
+
+    private func milestoneDefinition(
+        id: String = "release", name: String = "Release", title: String = "aigw-2.4.1", number: Int? = 42
+    ) -> SavedViewDefinition {
+        SavedViewDefinition(
+            id: id, name: name, kind: .milestone,
+            source: SavedViewSource(milestone: MilestoneBinding(repo: "Kong/kong", title: title, number: number))
+        )
+    }
+
+    func testANumberWithNoKnownTitleIsRefused() {
+        let draft = SavedViewDraft(
+            name: "Release", kind: .milestone, milestoneRepo: "Kong/kong", milestoneIdentifier: "42"
+        )
+
+        guard case .invalid(let issues) = SavedViewsDraftValidator.validate(draft, existing: nil) else {
+            return XCTFail("a number with no title cannot be a milestone view yet")
+        }
+        XCTAssertTrue(issues.contains(.milestoneNumberUnresolved(42)))
+    }
+
+    func testATypedTitleSavesItselfWithoutAnyLookup() {
+        var lookups = 0
+        let model = SettingsViewsModel(store: store(), milestoneResolver: { _, _ in
+            lookups += 1
+            return .success("unused")
+        })
+        model.beginNewView(kind: .milestone)
+        model.editor?.name = "Release"
+        model.editor?.milestoneRepo = "Kong/kong"
+        model.editor?.milestoneIdentifier = "aigw-2.4.1"
+
+        model.commitEditing()
+
+        XCTAssertNil(model.editor, "a title is the fact filtering compares, so nothing was missing")
+        let saved = model.draft.first { $0.id == "release" }
+        XCTAssertEqual(saved?.source.milestone?.title, "aigw-2.4.1")
+        XCTAssertNil(saved?.source.milestone?.number, "a title alone names no number")
+        XCTAssertEqual(lookups, 0)
+    }
+
+    /// Renaming a view is not a milestone edit. The stored title and number must come back
+    /// untouched, and no read may be attempted — this has to work with no network at all.
+    func testRenamingAViewKeepsItsMilestoneTitleAndNumber() {
+        var lookups = 0
+        let model = SettingsViewsModel(store: store(with: [milestoneDefinition(name: "Old name")]),
+                                       milestoneResolver: { _, _ in
+            lookups += 1
+            return .failure(.init("the test must not read the network"))
+        })
+
+        model.beginEdit("release")
+        XCTAssertEqual(model.editor?.milestoneIdentifier, "aigw-2.4.1")
+        model.editor?.name = "New name"
+        model.commitEditing()
+
+        XCTAssertNil(model.editor)
+        let saved = model.draft.first { $0.id == "release" }
+        XCTAssertEqual(saved?.name, "New name")
+        XCTAssertEqual(saved?.source.milestone?.title, "aigw-2.4.1")
+        XCTAssertEqual(saved?.source.milestone?.number, 42)
+        XCTAssertEqual(lookups, 0, "the identifier did not change, so nothing needed looking up")
+    }
+
+    func testATypedNumberIsLookedUpBeforeItCanBeSaved() async throws {
+        let model = SettingsViewsModel(store: store(), milestoneResolver: { repo, number in
+            XCTAssertEqual(repo, "Kong/kong")
+            XCTAssertEqual(number, 42)
+            return .success("aigw-2.4.1")
+        })
+        model.beginNewView(kind: .milestone)
+        model.editor?.name = "Release"
+        model.editor?.milestoneRepo = "Kong/kong"
+        model.editor?.milestoneIdentifier = "42"
+
+        model.commitEditing()
+        XCTAssertNotNil(model.editor, "the number is refused until its title arrives")
+        XCTAssertTrue(model.editorIssues.contains(.milestoneNumberUnresolved(42)))
+
+        for _ in 0..<200 where model.editor?.milestoneTitle == nil {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+
+        XCTAssertEqual(model.editor?.milestoneTitle, "aigw-2.4.1")
+        model.commitEditing()
+        XCTAssertNil(model.editor)
+        let saved = model.draft.first { $0.id == "release" }
+        XCTAssertEqual(saved?.source.milestone?.title, "aigw-2.4.1")
+        XCTAssertEqual(saved?.source.milestone?.number, 42)
+    }
+
+    /// The preview's `0 of 0 fetched, total unknown` was a true answer to the wrong question. A
+    /// title-only milestone never gets counters — they are keyed by number — so the page says that
+    /// instead of implying a refresh will supply them.
+    func testATitleOnlyMilestonePreviewSaysProgressIsNotCounted() {
+        let model = SettingsViewsModel(store: store()) { definition, _ in
+            SavedViewEvaluation(
+                id: definition.id,
+                name: definition.name,
+                kind: definition.kind.rawValue,
+                scope: definition.scope.rawValue,
+                isPinned: false,
+                isHidden: false,
+                lastSyncedAt: nil,
+                prs: [],
+                membershipKnown: true,
+                progress: nil,
+                incompleteSources: []
+            )
+        }
+        model.beginNewView(kind: .milestone)
+        model.editor?.name = "Release"
+        model.editor?.milestoneRepo = "Kong/kong"
+        model.editor?.milestoneIdentifier = "aigw-2.4.1"
+
+        model.requestPreview()
+
+        XCTAssertNotNil(model.preview)
+        XCTAssertEqual(model.previewNote?.contains("not counted"), true,
+                       "a title-only milestone has no counters, and no refresh will change that")
+    }
 }

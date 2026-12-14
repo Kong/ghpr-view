@@ -53,10 +53,15 @@ final class SettingsNavigation: ObservableObject {
 
     func viewsModel(
         previewProvider: SettingsViewsModel.PreviewProvider?,
+        milestoneResolver: SettingsViewsModel.MilestoneResolver? = nil,
         onSaved: (() -> Void)?
     ) -> SettingsViewsModel {
         if let storedViewsModel { return storedViewsModel }
-        let model = SettingsViewsModel(previewProvider: previewProvider, onSaved: onSaved)
+        let model = SettingsViewsModel(
+            previewProvider: previewProvider,
+            milestoneResolver: milestoneResolver,
+            onSaved: onSaved
+        )
         storedViewsModel = model
         return model
     }
@@ -168,6 +173,11 @@ struct SettingsView: View {
     var onSavedViewsChanged: (() -> Void)? = nil
     /// Injected by the app so the Views page reuses its own read-only evaluation for previews.
     var savedViewsPreview: SettingsViewsModel.PreviewProvider? = nil
+    /// Injected by the app so a typed milestone number can be turned into the title filtering
+    /// compares. The page never opens its own GitHub path.
+    var milestoneResolver: SettingsViewsModel.MilestoneResolver? = nil
+    /// Injected by the app so the Team page can ask for a roster without reaching GitHub itself.
+    var teamRosterRefresher: TeamRosterRefresher? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var launchAtLogin: Bool = SMAppService.mainApp.status == .enabled
@@ -183,7 +193,9 @@ struct SettingsView: View {
         SettingsContent(onSavedViewsChanged: onSavedViewsChanged,
                         draft: $draft, status: status, navigation: navigation, actions: actions,
                         raftExternalAgentIntegration: RaftExternalAgentIntegration.shared,
-                        savedViewsPreview: savedViewsPreview)
+                        savedViewsPreview: savedViewsPreview,
+                        milestoneResolver: milestoneResolver,
+                        teamRosterRefresher: teamRosterRefresher)
             .onAppear(perform: loadCurrentSettings)
             .onDisappear {
                 jiraConnectionTestTask?.cancel()
@@ -546,6 +558,11 @@ struct SettingsContent: View {
     var raftExternalAgentIntegration: RaftExternalAgentIntegration? = nil
     /// Injected by the app so the Views page reuses its own read-only evaluation for previews.
     var savedViewsPreview: SettingsViewsModel.PreviewProvider? = nil
+    /// Injected by the app so a typed milestone number resolves to its title without the page
+    /// reaching GitHub itself.
+    var milestoneResolver: SettingsViewsModel.MilestoneResolver? = nil
+    /// Injected by the app so the Team page can ask for a roster without reaching GitHub itself.
+    var teamRosterRefresher: TeamRosterRefresher? = nil
     @State private var showPATSwitchSheet = false
     @StateObject private var viewsLeave = SettingsViewsLeaveGuard()
     @State private var showLeaveConfirmation = false
@@ -637,9 +654,16 @@ struct SettingsContent: View {
         }
         .frame(minWidth: SettingsWindowMetrics.width, minHeight: SettingsWindowMetrics.height)
         .onAppear {
-            let model = navigation.viewsModel(previewProvider: savedViewsPreview, onSaved: onSavedViewsChanged)
+            let model = navigation.viewsModel(
+                previewProvider: savedViewsPreview,
+                milestoneResolver: milestoneResolver,
+                onSaved: onSavedViewsChanged
+            )
             viewsModel = model
             viewsLeave.isDirty = { model.hasUnsavedWork }
+            // The Team page reads and writes the same profiles file, so its fetch entry point is
+            // handed over here rather than found by the page itself.
+            teamMembers.refresher = teamRosterRefresher
         }
         .sheet(isPresented: $showPATSwitchSheet) { patSwitchSheet }
         .confirmationDialog(
@@ -1528,6 +1552,29 @@ final class SettingsViewsModel: ObservableObject {
 
     private let previewProvider: PreviewProvider?
 
+    /// Turns a milestone number into its title (`owner/name`, number → title). Injected for the
+    /// same reason as the preview: the page does not open its own GitHub path. Nil means this
+    /// build cannot look numbers up, and the editor says so instead of refusing silently.
+    typealias MilestoneResolver = (_ repo: String, _ number: Int) async -> Result<String, MilestoneLookupFailure>
+
+    /// Why a number could not be turned into a title, in words the editor can show.
+    struct MilestoneLookupFailure: Error, Equatable {
+        var message: String
+        init(_ message: String) { self.message = message }
+    }
+
+    private let milestoneResolver: MilestoneResolver?
+
+    /// What the milestone-number lookup is doing, shown beside the field it belongs to.
+    enum MilestoneLookup: Equatable {
+        case idle
+        case lookingUp(Int)
+        case resolved(Int, title: String)
+        case failed(Int, message: String)
+    }
+    @Published private(set) var milestoneLookup: MilestoneLookup = .idle
+    private var milestoneLookupTask: Task<Void, Never>?
+
     /// The profile this editor writes to, named for the page header (errata (b)).
     ///
     /// Read from `store.editingProfileID` — the same pinned id the write path uses — so the label
@@ -1535,10 +1582,16 @@ final class SettingsViewsModel: ObservableObject {
     /// Nil when the store does not edit a named profile (the legacy single-file store).
     var editingProfileTitle: String? { store.editingProfileName }
 
-    init(store: (any ViewsCatalogStore)? = nil, previewProvider: PreviewProvider? = nil, onSaved: (() -> Void)? = nil) {
+    init(
+        store: (any ViewsCatalogStore)? = nil,
+        previewProvider: PreviewProvider? = nil,
+        milestoneResolver: MilestoneResolver? = nil,
+        onSaved: (() -> Void)? = nil
+    ) {
         self.store = store ?? Self.defaultStore()
         // An explicitly requested Debug fixture takes precedence over the wired app provider.
         self.previewProvider = Self.fixturePreviewProvider() ?? previewProvider
+        self.milestoneResolver = milestoneResolver
         self.onSaved = onSaved
         reload()
     }
@@ -1695,7 +1748,11 @@ final class SettingsViewsModel: ObservableObject {
         templateRequestsOneLabel = false
         editorIssues = []
         preview = nil
+        previewNote = nil
         previewUnavailable = false
+        milestoneLookup = Self.milestoneLookupState(for: draft)
+        milestoneLookupTask?.cancel()
+        milestoneLookupTask = nil
         // The previous draft's preview verdict does not carry over: this editor may be for a view
         // whose profile is perfectly fine, and the notice says otherwise.
         previewTargetMissing = false
@@ -1704,8 +1761,12 @@ final class SettingsViewsModel: ObservableObject {
 
     func cancelEditing() {
         editor = nil
+        milestoneLookupTask?.cancel()
+        milestoneLookupTask = nil
+        milestoneLookup = .idle
         editorIssues = []
         preview = nil
+        previewNote = nil
         previewUnavailable = false
         previewTargetMissing = false
         // A cancelled template drop must not leave a slot waiting: otherwise the next unrelated
@@ -1717,6 +1778,10 @@ final class SettingsViewsModel: ObservableObject {
     /// The preview of the editor's current draft, or nil before one was asked for. It only
     /// reads: no write, no reminder, no request of its own.
     @Published private(set) var preview: SavedViewDraftPreview?
+    /// Why the preview is not simply a match count: a milestone nobody has read yet, or a round
+    /// that did not cover every open pull request. Shown under the summary, so "0 of 0 fetched,
+    /// total unknown" is explained instead of left to look like a broken answer.
+    @Published private(set) var previewNote: String?
     /// True when this build has no provider, so the page must say so instead of showing 0.
     @Published private(set) var previewUnavailable = false
     /// True when the profile this draft was opened for no longer exists. Distinct from
@@ -1732,12 +1797,14 @@ final class SettingsViewsModel: ObservableObject {
 
     func requestPreview() {
         guard let editor else { return }
+        if requiresMilestoneLookup(editor) { resolveMilestoneIfNeeded() }
         guard case .ok(let definition, _) = SavedViewsDraftValidator.validate(editor, existing: currentDocument, takenIDs: draftIDs) else {
             editorIssues = {
                 if case .invalid(let issues) = SavedViewsDraftValidator.validate(editor, existing: currentDocument, takenIDs: draftIDs) { return issues }
                 return []
             }()
             preview = nil
+            previewNote = nil
             previewUnavailable = false
             previewTargetMissing = false
             return
@@ -1749,6 +1816,7 @@ final class SettingsViewsModel: ObservableObject {
         let pinned = store.editingProfileDefaults
         if case .missing = pinned {
             preview = nil
+            previewNote = nil
             previewUnavailable = false
             previewTargetMissing = true
             return
@@ -1757,10 +1825,126 @@ final class SettingsViewsModel: ObservableObject {
         previewTargetMissing = false
         guard let previewProvider, let evaluation = previewProvider(definition, pinned.rules) else {
             preview = nil
+            previewNote = nil
             previewUnavailable = true
             return
         }
-        preview = SavedViewDraftPreview(evaluation: evaluation)
+        let draftPreview = SavedViewDraftPreview(evaluation: evaluation)
+        preview = draftPreview
+        previewNote = Self.previewNote(for: draftPreview, definition: definition)
+    }
+
+    /// The sentence under the summary. "0 of 0 fetched, total unknown" is a true answer to a
+    /// question the person did not ask; these say which reason produced it.
+    ///
+    /// A title-only milestone view is a permanent state, not a wait: counters are keyed by
+    /// `owner/repo#number`, so no refresh will ever produce progress for a view that has no
+    /// number. The note says that instead of promising a total later.
+    private static func previewNote(for preview: SavedViewDraftPreview, definition: SavedViewDefinition) -> String? {
+        if !preview.isComplete {
+            return "This round did not read every open pull request, so the preview cannot give a total."
+        }
+        if definition.kind == .milestone {
+            if definition.source.milestone?.number == nil {
+                return "This view has no milestone number, so delivery progress is not counted. The list is filtered by milestone title."
+            }
+            if preview.total == 0 {
+                return "No tracked pull request in this repository carries this milestone title this round."
+            }
+        }
+        return nil
+    }
+
+    /// True when the draft's milestone field holds a number whose title the editor does not have.
+    /// Digits alone cannot filter — filtering compares titles — so this is the one state that
+    /// needs a read before the view can mean anything.
+    private func requiresMilestoneLookup(_ draft: SavedViewDraft) -> Bool {
+        guard draft.kind == .milestone else { return false }
+        let identifier = draft.milestoneIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Int(identifier) != nil else { return false }
+        return draft.milestoneResolvedFor != identifier
+            || (draft.milestoneTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Reads one milestone's title by its number, when the field asks for it.
+    ///
+    /// The answer is written only if the editor still holds the repository and identifier the read
+    /// was started for: a person who types `42`, then changes the repository before the answer
+    /// lands, must not receive a title from the repository they left.
+    func resolveMilestoneIfNeeded() {
+        guard let editor, editor.kind == .milestone else { return }
+        let identifier = editor.milestoneIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let number = Int(identifier) else {
+            milestoneLookupTask?.cancel()
+            milestoneLookupTask = nil
+            milestoneLookup = .idle
+            return
+        }
+        guard requiresMilestoneLookup(editor) else {
+            milestoneLookup = .resolved(number, title: editor.milestoneTitle ?? "")
+            return
+        }
+        guard let resolver = milestoneResolver else {
+            milestoneLookup = .failed(
+                number,
+                message: "This build cannot look up milestone numbers. Type the milestone title instead."
+            )
+            return
+        }
+        let repo = editor.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard repo.split(separator: "/").count == 2 else {
+            milestoneLookup = .failed(
+                number,
+                message: "Enter the repository as owner/name before looking up milestone #\(number)."
+            )
+            return
+        }
+        if case .lookingUp(let inFlight) = milestoneLookup, inFlight == number { return }
+        milestoneLookupTask?.cancel()
+        milestoneLookup = .lookingUp(number)
+        milestoneLookupTask = Task { @MainActor [weak self] in
+            let result = await resolver(repo, number)
+            guard !Task.isCancelled, let self else { return }
+            guard var current = self.editor,
+                  current.kind == .milestone,
+                  current.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines) == repo,
+                  current.milestoneIdentifier.trimmingCharacters(in: .whitespacesAndNewlines) == identifier
+            else { return }
+            switch result {
+            case .success(let title):
+                current.milestoneTitle = title
+                current.milestoneNumber = number
+                current.milestoneResolvedFor = identifier
+                self.editor = current
+                self.milestoneLookup = .resolved(number, title: title)
+                // The refusal this number produced no longer applies.
+                self.refreshEditorIssues()
+            case .failure(let message):
+                self.milestoneLookup = .failed(number, message: message.message)
+            }
+        }
+    }
+
+    /// Re-runs validation after a lookup changed the draft, so a refusal does not outlive its cause.
+    private func refreshEditorIssues() {
+        guard let editor else { return }
+        if case .invalid(let issues) = SavedViewsDraftValidator.validate(
+            editor, existing: currentDocument, takenIDs: draftIDs
+        ) {
+            editorIssues = issues
+        } else {
+            editorIssues = []
+        }
+    }
+
+    /// What the field says about the number it already holds, for an editor that opens on one.
+    private static func milestoneLookupState(for draft: SavedViewDraft) -> MilestoneLookup {
+        guard draft.kind == .milestone else { return .idle }
+        let identifier = draft.milestoneIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let number = Int(identifier),
+              draft.milestoneResolvedFor == identifier,
+              let title = draft.milestoneTitle, !title.isEmpty else { return .idle }
+        return .resolved(number, title: title)
     }
 
     /// Validates the whole draft in one pass and puts the result into the page's draft.
@@ -1817,6 +2001,9 @@ final class SettingsViewsModel: ObservableObject {
 
     func commitEditing() {
         guard let editor else { return }
+        // A number that has not been looked up cannot be saved as a milestone, so pressing Commit
+        // starts the read instead of only refusing: the person is told once what is happening.
+        if requiresMilestoneLookup(editor) { resolveMilestoneIfNeeded() }
         // A label template is one label, not a search box: anything that would produce zero or
         // several labels is refused here, so an "empty" label view can never reach the bar.
         if templateRequestsOneLabel {
@@ -2287,16 +2474,26 @@ private struct SettingsViewEditor: View {
     /// fields below it does, so the editor hands the field focus when it appears: the field
     /// the user came for is the field they type into.
     @FocusState private var nameHasFocus: Bool
+    /// Leaving the milestone field triggers its number lookup, so the person does not have to
+    /// discover that pressing Commit first is what starts it.
+    @FocusState private var milestoneHasFocus: Bool
 
     var body: some View {
         if let draft = model.editor {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 16) {
                 Text(draft.existingID == nil ? "New view" : "Edit \(draft.existingID ?? "")")
                     .font(.headline)
 
-                TextField("Name", text: binding(\.name, fallback: ""))
-                    .focused($nameHasFocus)
-                    .accessibilityIdentifier("settings-view-editor-name")
+                Text("Fields marked * are required.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                fieldRow("Name", required: true) {
+                    TextField("e.g. Release blockers", text: binding(\.name, fallback: ""))
+                        .textFieldStyle(.roundedBorder)
+                        .focused($nameHasFocus)
+                        .accessibilityIdentifier("settings-view-editor-name")
+                }
 
                 Picker("Kind", selection: binding(\.kind, fallback: .search)) {
                     Text("Search").tag(SavedViewKind.search)
@@ -2305,10 +2502,15 @@ private struct SettingsViewEditor: View {
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("settings-view-editor-kind")
 
+                Divider()
+
                 switch draft.kind {
                 case .search:
-                    TextField("Query", text: binding(\.query, fallback: ""))
-                        .accessibilityIdentifier("settings-view-editor-query")
+                    fieldRow("Query", required: true) {
+                        TextField("e.g. is:pr is:open label:bug", text: binding(\.query, fallback: ""))
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityIdentifier("settings-view-editor-query")
+                    }
                     // The same query seen as conditions. Both directions write through the one
                     // raw string, so what the user typed and what the form shows never diverge.
                     Picker("State", selection: conditionsBinding(\.state, fallback: nil)) {
@@ -2324,26 +2526,48 @@ private struct SettingsViewEditor: View {
                            isOn: conditionsBinding(\.reviewRequestedFromViewer, fallback: false))
                         .accessibilityIdentifier("settings-view-editor-review-requested")
                 case .milestone:
-                    TextField("Repository (owner/name)", text: binding(\.milestoneRepo, fallback: ""))
-                        .accessibilityIdentifier("settings-view-editor-milestone-repo")
-                    TextField("Milestone", text: binding(\.milestoneTitle, fallback: ""))
-                        .accessibilityIdentifier("settings-view-editor-milestone-title")
-                    TextField("Milestone number", value: binding(\.milestoneNumber, fallback: nil),
-                              format: .number)
-                        .accessibilityIdentifier("settings-view-editor-milestone-number")
+                    fieldRow("Repository", required: true) {
+                        TextField("owner/name", text: binding(\.milestoneRepo, fallback: ""))
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityIdentifier("settings-view-editor-milestone-repo")
+                    }
+                    // One field, because "which milestone" is one choice: GitHub's number and the
+                    // title people know it by name the same thing, and asking for both invited a
+                    // number to be typed into a text role (or the reverse).
+                    fieldRow("Milestone (title or number)", required: true,
+                             hint: "Type the milestone title, e.g. aigw-2.4.1, or GitHub's number, e.g. 42.") {
+                        TextField("aigw-2.4.1 or 42", text: binding(\.milestoneIdentifier, fallback: ""))
+                            .textFieldStyle(.roundedBorder)
+                            .focused($milestoneHasFocus)
+                            .accessibilityIdentifier("settings-view-editor-milestone")
+                            .onSubmit { model.resolveMilestoneIfNeeded() }
+                            .onChange(of: milestoneHasFocus) { focused in
+                                guard !focused else { return }
+                                model.resolveMilestoneIfNeeded()
+                            }
+                    }
+                    milestoneLookupStatus
                     Toggle("Count merged pull requests", isOn: binding(\.includeMerged, fallback: true))
                         .accessibilityIdentifier("settings-view-editor-include-merged")
-                    TextField("Additional query", text: binding(\.additionalQuery, fallback: ""))
-                        .accessibilityIdentifier("settings-view-editor-additional-query")
+                    fieldRow("Additional query") {
+                        TextField("Optional", text: binding(\.additionalQuery, fallback: ""))
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityIdentifier("settings-view-editor-additional-query")
+                    }
                 case .builtin:
                     EmptyView()
                 }
 
+                Divider()
+
                 ForEach(model.editorIssues, id: \.code) { issue in
-                    Text(issue.message).foregroundStyle(.red)
+                    Text(issue.message)
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                        .accessibilityIdentifier("settings-view-editor-issue-\(issue.code)")
                 }
 
-                HStack {
+                HStack(spacing: 10) {
                     Button("Commit") { model.commitEditing() }
                         .accessibilityIdentifier("settings-view-editor-commit")
                     Button("Cancel") { model.cancelEditing() }
@@ -2366,11 +2590,17 @@ private struct SettingsViewEditor: View {
                     Text(preview.summary)
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("settings-view-preview-summary")
+                    if let note = model.previewNote {
+                        Text(note)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("settings-view-preview-note")
+                    }
                     ForEach(Array(preview.shown.enumerated()), id: \.offset) { index, pr in
                         Text("\(pr.repository)#\(pr.number) \(pr.title)")
                             .accessibilityIdentifier("settings-view-preview-row-\(index)")
                     }
-                    if !preview.isComplete {
+                    if !preview.isComplete, model.previewNote == nil {
                         Text("This list may be incomplete.")
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("settings-view-preview-incomplete")
@@ -2388,6 +2618,63 @@ private struct SettingsViewEditor: View {
                 guard !Task.isCancelled else { return }
                 nameHasFocus = true
             }
+        }
+    }
+
+    /// One labelled input. The border is the point: an unstyled field inside a Form reads as text
+    /// on the page, so the person cannot see where typing goes or that a field is waiting for them.
+    private func fieldRow<Content: View>(
+        _ label: String,
+        required: Bool = false,
+        hint: String? = nil,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                Text(label)
+                    .font(.subheadline)
+                    .fontWeight(.medium)
+                if required {
+                    Text("*")
+                        .font(.subheadline)
+                        .foregroundStyle(.red)
+                } else {
+                    Text("Optional")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            content()
+                .frame(maxWidth: .infinity)
+            if let hint {
+                Text(hint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// What the milestone lookup is doing, said where the number was typed. Silence here would
+    /// leave the person guessing why Commit keeps refusing a number that looks fine.
+    @ViewBuilder private var milestoneLookupStatus: some View {
+        switch model.milestoneLookup {
+        case .idle:
+            EmptyView()
+        case .lookingUp(let number):
+            Text("Looking up milestone #\(number)…")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("settings-view-editor-milestone-looking-up")
+        case .resolved(let number, let title):
+            Text("Milestone #\(number) is “\(title)”.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("settings-view-editor-milestone-resolved")
+        case .failed(_, let message):
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(.red)
+                .accessibilityIdentifier("settings-view-editor-milestone-lookup-failed")
         }
     }
 

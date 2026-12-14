@@ -8,8 +8,9 @@ import Foundation
 //
 // * **A view's membership comes from that view's rules.** The snapshot arrives in sections
 //   (authored, review requests, mentions, merged today); a builtin view maps to the sections that
-//   define it. A search or milestone view has no section, so its membership is *unknown* this
-//   round — handing it another view's PRs would be a plausible-looking lie, and the service refuses
+//   define it. A milestone view names every fact its membership needs — a repository and a
+//   milestone title — so it filters the tracked rows itself. A search view's rules are not applied
+//   here: handing it another view's PRs would be a plausible-looking lie, and the service refuses
 //   to answer such a view rather than inventing its contents.
 // * **Nothing is inferred.** Turn, stage, blockers and milestone counters belong to #18's mapping.
 //   Until that lands they are unknown here, and the missing sources are named as incomplete by the
@@ -151,9 +152,34 @@ enum SavedViewsBridge {
                 // failing and a draft all at once. Unknown until the runtime has evaluated them.
                 return nil
             default:
-                // A builtin view this build does not know is still a builtin view, and a custom
-                // search or milestone has rules only its own evaluation can apply.
+                // A milestone view names the pull requests it contains — a repository and a
+                // milestone title — so its membership can be read off the tracked rows. A custom
+                // search has rules only its own evaluation can apply, and an unknown builtin is
+                // still a builtin.
+                if definition.kind == .milestone { return milestoneRows(of: definition) }
                 return nil
+            }
+        }
+
+        /// The tracked pull requests in the repository a milestone view names whose milestone
+        /// title is the one it names.
+        ///
+        /// Unknown rather than empty when the evidence cannot answer: with no tracked row from
+        /// that repository, nothing says whether the repository is watched at all; and a tracked
+        /// row whose own milestone was never recorded cannot be excluded, because dropping it
+        /// would turn "not collected" into "not a member". `milestoneKnown` is what makes that
+        /// difference readable — a row from a current snapshot always answered the question, so a
+        /// pull request that has left a milestone stops matching instead of lingering.
+        private func milestoneRows(of definition: SavedViewDefinition) -> [LocalPRSnapshot]? {
+            guard let binding = definition.source.milestone else { return nil }
+            let repo = binding.repo.trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = binding.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !repo.isEmpty, !title.isEmpty, let pool = openRows else { return nil }
+            let inRepo = pool.filter { $0.repository.caseInsensitiveCompare(repo) == .orderedSame }
+            guard !inRepo.isEmpty, inRepo.allSatisfy({ $0.milestoneKnown == true }) else { return nil }
+            return inRepo.filter { row in
+                guard let milestone = row.milestoneTitle else { return false }
+                return milestone.caseInsensitiveCompare(title) == .orderedSame
             }
         }
 

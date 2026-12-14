@@ -656,6 +656,13 @@ struct LocalPRSnapshot: Codable, Equatable {
     let changesRequestedCount: Int?
     let myReviewStatus: String?
     let jiraTicket: String?
+    /// The pull request's milestone title, when this round read one.
+    ///
+    /// `nil` alone cannot be read: it is both "this pull request has no milestone" and "this
+    /// snapshot was written before the field existed". `milestoneKnown` holds that difference —
+    /// `true` means the collection answered the question, `nil` means the file predates it.
+    var milestoneTitle: String? = nil
+    var milestoneKnown: Bool? = nil
     let ciWorkflows: [LocalCIWorkflowSnapshot]?
     let updatedAt: Date
     let mergedAt: Date?

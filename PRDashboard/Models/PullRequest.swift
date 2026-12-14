@@ -154,6 +154,21 @@ struct GitHubMilestone: Codable, Equatable, Hashable {
     let title: String
 }
 
+/// What a read told us about a pull request's milestone.
+///
+/// Three states, because "no title" is not one fact: a successful answer that said "no milestone"
+/// and a read that could not answer are different, and only the first may exclude the pull request
+/// from a milestone view. `String` raw values so the state survives `pr_cache.json`; `missing` (a
+/// cache written before this field existed) decodes as `nil` and is read as `.unknown`.
+enum MilestoneEvidence: String, Codable, Equatable {
+    /// The answer was a milestone, whose title `githubMilestone` carries.
+    case known
+    /// The answer was "no milestone".
+    case confirmedNone
+    /// No answer: the field was rejected, malformed, or never asked in this read.
+    case unknown
+}
+
 struct PullRequest: Identifiable, Codable, Equatable {
     let id: Int
     var graphqlNodeId: String? = nil
@@ -207,6 +222,9 @@ struct PullRequest: Identifiable, Codable, Equatable {
     var mentionCount: Int? = nil
     var githubLabels: [GitHubLabel]? = nil
     var githubMilestone: GitHubMilestone? = nil
+    /// Nil in a cache written before this field existed; read that as `.unknown`, never as "no
+    /// milestone", so an old cache cannot silently drop rows from a milestone view.
+    var milestoneEvidence: MilestoneEvidence? = nil
     var jiraProjectKey: String? = nil
  
 
