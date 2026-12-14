@@ -717,6 +717,133 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
         XCTAssertEqual(members(of: "team"), ["dave"], "and the other writer's roster is untouched")
     }
 
+    /// A clean page gets the same rule as a dirty one: a sync answer refreshes what the file holds,
+    /// but the draft it was read from and the revision it is saved against stay where they were. A
+    /// write that lands after the sync's own write is still a conflict — only a Discard loads it.
+    func testACleanPageKeepsItsBaseWhenAWriteFollowsTheSyncsOwnWrite() async throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .githubTeam,
+            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+        ))], active: "team")
+        let model = model()
+        XCTAssertFalse(model.hasChanges, "the page is clean: nothing typed, nothing to lose")
+
+        model.refresher = { request in
+            let store = self.store()
+            let recorded = try? TeamMemberSync.record(
+                logins: ["ann"],
+                org: request.org,
+                slug: request.slug,
+                at: self.now,
+                store: store,
+                profileID: request.profileID,
+                expectedRevision: request.revision,
+                expectedActiveProfileID: request.profileID
+            )
+            // Someone writes after the sync landed but before the page hears about it.
+            var document = store.snapshot().document
+            document.profiles[0].teamContext?.members = [TeamMemberEntry(login: "dave")]
+            _ = try? store.applyProfiles(document, expectedRevision: store.snapshot().revision)
+            return .success(TeamRosterRefreshOutcome(
+                memberCount: 1,
+                revision: recorded?.writtenRevision
+            ))
+        }
+
+        await model.refresh()
+
+        XCTAssertEqual(model.message, "Synced 1 member.")
+        XCTAssertFalse(model.hasChanges, "the re-read does not replace the draft, clean or not")
+        XCTAssertTrue(model.addMember("carol"))
+        XCTAssertFalse(model.save(), "the file moved past the revision the sync wrote, so the draft is stale")
+        XCTAssertEqual(model.message, SettingsTeamMembersModel.staleDraftMessage,
+                       "the page says the file moved and that the edits are still here")
+        XCTAssertTrue(model.hasChanges)
+        XCTAssertEqual(members(of: "team"), ["dave"], "and the other writer's roster is untouched")
+
+        // Only an explicit Discard takes the file's version, draft and base together.
+        model.discard()
+        XCTAssertEqual(model.draft?.members, ["dave"])
+        XCTAssertFalse(model.hasChanges)
+        XCTAssertTrue(model.addMember("eve"))
+        XCTAssertTrue(model.save(), "after the discard the page saves onto what it now shows")
+        XCTAssertEqual(members(of: "team"), ["dave", "eve"])
+    }
+
+    /// The other half of the same rule: an answer that wrote nothing carries no revision, so it
+    /// cannot move the base onto a file somebody else has updated in the meantime.
+    func testACleanPageDoesNotAdoptARevisionItDidNotWrite() async throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .githubTeam,
+            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+        ))], active: "team")
+        let model = model()
+        let store = self.store()
+        model.refresher = { _ in
+            // The file already held this answer, so nothing was written: no revision comes back.
+            var document = store.snapshot().document
+            document.profiles[0].teamContext?.members = [TeamMemberEntry(login: "dave")]
+            _ = try? store.applyProfiles(document, expectedRevision: store.snapshot().revision)
+            return .success(TeamRosterRefreshOutcome(memberCount: 2, revision: nil))
+        }
+
+        await model.refresh()
+
+        XCTAssertFalse(model.hasChanges, "the re-read does not touch the draft")
+        XCTAssertTrue(model.addMember("carol"))
+        XCTAssertFalse(model.save(), "an answer that wrote nothing cannot move the base onto a newer file")
+        XCTAssertEqual(model.message, SettingsTeamMembersModel.staleDraftMessage)
+        XCTAssertTrue(model.hasChanges)
+        XCTAssertEqual(members(of: "team"), ["dave"], "the other writer's roster is untouched")
+    }
+
+    /// A save shows what the file now holds, built from the transaction that wrote it: the typed
+    /// text is normalised on the way in, and a save that just landed is not an unsaved edit.
+    func testASaveShowsTheStoredConfigurationAndLeavesNothingUnsaved() throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .githubTeam,
+            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+        ))], active: "team")
+        let model = model()
+        model.setOrg("  Kong  ")
+        XCTAssertTrue(model.hasChanges)
+
+        XCTAssertTrue(model.save())
+
+        XCTAssertEqual(model.message, "Saved.")
+        XCTAssertEqual(model.draft?.org, "Kong", "the page shows what the file holds, not what was typed")
+        XCTAssertEqual(model.draft?.slug, "gateway")
+        XCTAssertFalse(model.hasChanges, "a save that just landed is not an unsaved edit")
+    }
+
+    /// Saving does not read the file again: a write that lands after the transaction stays somebody
+    /// else's, so the page keeps showing what it saved and the next save has to conflict.
+    func testAWriteThatLandsAfterASaveIsNotTakenAsPartOfIt() throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .manual,
+            members: [TeamMemberEntry(login: "ann")]
+        ))], active: "team")
+        let model = model()
+        XCTAssertTrue(model.addMember("carol"))
+        XCTAssertTrue(model.save())
+        let shown = model.display?.rows.map(\.login)
+        XCTAssertEqual(shown, ["ann", "carol"], "the page shows what the save wrote")
+
+        // Someone writes after our save landed, before the person looks at the page again.
+        let store = self.store()
+        var document = store.snapshot().document
+        document.profiles[0].teamContext?.members = [TeamMemberEntry(login: "dave")]
+        _ = try store.applyProfiles(document, expectedRevision: store.snapshot().revision)
+
+        XCTAssertEqual(model.display?.rows.map(\.login), shown, "saving does not read the file again")
+        XCTAssertFalse(model.hasChanges)
+        XCTAssertTrue(model.addMember("erin"))
+        XCTAssertFalse(model.save(), "the base is the revision this page's own save wrote")
+        XCTAssertEqual(model.message, SettingsTeamMembersModel.staleDraftMessage)
+        XCTAssertEqual(model.draft?.members, ["ann", "carol", "erin"], "the draft survives the refusal")
+        XCTAssertEqual(members(of: "team"), ["dave"], "and the other writer's roster is untouched")
+    }
+
     /// A failure that still recorded itself (`lastFailure`) wrote the file. The page has to move
     /// with it, or the person is told their next save is stale and sent off to lose their edits.
     func testAFailureThatRecordedItselfStillLetsTheDraftBeSaved() async throws {
