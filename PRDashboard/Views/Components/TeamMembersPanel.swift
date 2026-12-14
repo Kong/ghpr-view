@@ -268,17 +268,24 @@ final class SettingsTeamMembersModel: ObservableObject {
     /// person left them — a sync writes the team cache, never the members or their SLAs, so a re-read
     /// has nothing to say about what is on screen, and replacing the draft would only throw away
     /// edits the answer is not about.
-    private func refreshCommittedState(adoptingRevision: UInt64?) {
-        loadCommittedState(store.snapshot())
+    /// The same, drawn from a snapshot the caller already took. One read decides both what the page
+    /// may show and whether it may show anything: a second read would let the profile change between
+    /// the two, and the page would name one profile while the draft holds another.
+    private func refreshCommittedState(in snapshot: ProfilesSnapshot, adoptingRevision: UInt64?) {
+        loadCommittedState(snapshot, viewing: draftProfileID)
         guard let adoptingRevision else { return }
         loadedRevision = adoptingRevision
     }
 
     /// Draws the committed side of the file: the roster and the sentence about its last sync. It
     /// never touches the draft, which is why a sync answer can call it without risking an edit.
-    private func loadCommittedState(_ snapshot: ProfilesSnapshot) {
+    ///
+    /// `profileID` is the profile to draw: the one the draft belongs to, when the caller has one. A
+    /// page that edits its own profile keeps showing that profile even if the file's active profile
+    /// has moved on — the title, the roster and the draft have to name the same thing.
+    private func loadCommittedState(_ snapshot: ProfilesSnapshot, viewing profileID: String? = nil) {
         problem = snapshot.diagnostics.map(\.message).first ?? snapshot.problem.map { String(describing: $0) }
-        guard let active = snapshot.document.profile(id: snapshot.activeProfileID) else {
+        guard let active = snapshot.document.profile(id: profileID ?? snapshot.activeProfileID) else {
             profileName = nil
             display = nil
             return
@@ -463,7 +470,7 @@ final class SettingsTeamMembersModel: ObservableObject {
             // the base. Nothing is read again — a re-read could already carry a write that landed
             // after this one, and the page would show someone else's roster under "Saved." and hand
             // the next save a base it does not own.
-            loadCommittedState(written)
+            loadCommittedState(written, viewing: profileID)
             let writtenContext = written.document.profile(id: profileID)?.teamContext
             // Draft and saved draft come from the same snapshot, or the page would call itself
             // changed the moment it finished saving: the store normalises what it writes (trimmed
@@ -554,7 +561,11 @@ final class SettingsTeamMembersModel: ObservableObject {
         isRefreshing = true
         defer { isRefreshing = false }
         let result = await refresher(request)
-        guard store.snapshot().activeProfileID == profileID else { return }
+        // One read answers both questions — is this still the page that asked, and what may it
+        // show. Two reads would let the profile move in between, and the page would then name one
+        // profile while the draft holds another.
+        let delivered = store.snapshot()
+        guard delivered.activeProfileID == profileID, draftProfileID == profileID else { return }
         // Past this point the page is still the page that asked, and still reading the same file: if
         // a discard (which re-reads) or a save moved the base while the read was out, the answer
         // belongs to a state nobody is looking at — the whole answer is dropped, its sentence and
@@ -567,14 +578,14 @@ final class SettingsTeamMembersModel: ObservableObject {
                 : "Synced \(answer.memberCount) member\(answer.memberCount == 1 ? "" : "s")."
             // The save base follows the write this answer made — the transaction's own revision, not
             // anything read afterwards — so the person can go on and save what they were editing.
-            refreshCommittedState(adoptingRevision: answer.revision)
+            refreshCommittedState(in: delivered, adoptingRevision: answer.revision)
         case .failure(let reason):
             message = reason.message
             // A failure that still recorded itself wrote the file, and the page has to move with it:
             // a base left behind would refuse the person's next save as stale and send them off to
             // reopen the page, which would lose the edits this whole path exists to keep. A failure
             // that wrote nothing carries no revision and moves nothing.
-            refreshCommittedState(adoptingRevision: reason.revision)
+            refreshCommittedState(in: delivered, adoptingRevision: reason.revision)
         }
     }
 

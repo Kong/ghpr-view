@@ -991,6 +991,42 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
         XCTAssertTrue(model.save(), "the base was not rolled back to the sync's revision")
         XCTAssertEqual(members(of: "team"), ["dave", "eve"])
     }
+
+    /// The answer is drawn from the same read that decides whether the page still owns it. A profile
+    /// switched underneath the window leaves the whole page as it was — title, roster and draft —
+    /// rather than naming one profile while the editor holds another.
+    func testAnAnswerForAProfileTheWindowHasLeftDoesNotRepaintThePage() async throws {
+        try seed([
+            profile(id: "team-a", name: "Gateway", context: TeamContext(
+                memberSource: .githubTeam,
+                githubTeam: GitHubTeamCache(
+                    org: "Kong",
+                    slug: "gateway",
+                    lastSyncedAt: now,
+                    logins: ["ann"]
+                )
+            )),
+            profile(id: "team-b", name: "Payments", context: TeamContext(
+                memberSource: .manual,
+                members: [TeamMemberEntry(login: "bob")]
+            ))
+        ], active: "team-a")
+        let model = model()
+        XCTAssertTrue(model.addMember("carol"))
+        model.refresher = { _ in
+            // Another window switches the active profile while the read is out.
+            let store = self.store()
+            _ = try? store.use(profileID: "team-b", expectedRevision: store.snapshot().revision)
+            return .success(TeamRosterRefreshOutcome(memberCount: 1, revision: nil))
+        }
+
+        await model.refresh()
+
+        XCTAssertEqual(model.profileName, "Gateway", "the page still names the profile it edits")
+        XCTAssertEqual(model.display?.rows.map(\.login), ["ann"], "and draws that profile's roster, not another's")
+        XCTAssertEqual(model.draft?.members, ["carol"], "the draft is untouched")
+        XCTAssertNil(model.message, "an answer for a page that is gone says nothing")
+    }
 }
 
 /// Holds an async answer open until the test lets it go.
