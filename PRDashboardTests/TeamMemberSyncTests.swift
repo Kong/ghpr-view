@@ -298,6 +298,78 @@ final class TeamMemberSyncTests: XCTestCase {
         XCTAssertEqual(result, .superseded)
     }
 
+    // MARK: - A page's request is pinned to the file it read
+
+    /// A manual sync answers a page, not a background loop: with the revision it read pinned, the
+    /// one CAS retry that helps a background refresh would be the bug — it would land the answer on
+    /// a file the person has since edited.
+    func testAPinnedAnswerRefusesAFileThatMovedInsteadOfRetrying() throws {
+        let store = store()
+        try seed(document(), into: store)
+        let read = store.snapshot().revision
+
+        var doc = store.snapshot().document
+        doc.profiles.append(Profile(id: "other", name: "Other", kind: .personal))
+        try store.applyProfiles(doc, expectedRevision: store.snapshot().revision)
+
+        let result = try TeamMemberSync.record(
+            logins: ["alice"], org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong",
+            expectedRevision: read
+        )
+
+        XCTAssertEqual(result, .superseded, "a moved file refuses the answer")
+        XCTAssertEqual(cache(store)?.logins, [], "nothing was written")
+    }
+
+    func testAPinnedAnswerOnTheSameRevisionStillWrites() throws {
+        let store = store()
+        try seed(document(), into: store)
+
+        let result = try TeamMemberSync.record(
+            logins: ["alice"], org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong",
+            expectedRevision: store.snapshot().revision,
+            expectedActiveProfileID: "team-kong"
+        )
+
+        XCTAssertEqual(result, .written)
+        XCTAssertEqual(cache(store)?.logins, ["alice"])
+    }
+
+    func testAPinnedAnswerIsRefusedOnceTheProfileIsNoLongerActive() throws {
+        let store = store()
+        try seed(document(), into: store)
+        let read = store.snapshot().revision
+
+        _ = try store.use(profileID: "personal-default", expectedRevision: store.snapshot().revision)
+
+        let result = try TeamMemberSync.record(
+            logins: ["alice"], org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong",
+            expectedRevision: read,
+            expectedActiveProfileID: "team-kong"
+        )
+
+        XCTAssertEqual(result, .superseded, "the page that asked is not the page in front of the person")
+        XCTAssertEqual(cache(store)?.logins, [])
+    }
+
+    func testAPinnedFailureIsRefusedOnceTheTeamChanged() throws {
+        let store = store()
+        try seed(document(), into: store)
+        let read = store.snapshot().revision
+
+        var doc = store.snapshot().document
+        doc.profiles[1].teamContext?.githubTeam?.slug = "other"
+        try store.applyProfiles(doc, expectedRevision: store.snapshot().revision)
+
+        let result = try TeamMemberSync.recordFailure(
+            reason: "rate limited", org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong",
+            expectedRevision: read
+        )
+
+        XCTAssertEqual(result, .superseded)
+        XCTAssertNil(cache(store)?.lastFailure, "a failure about the old team does not land on the new one")
+    }
+
     // MARK: - Recording a failure
 
     /// A fetch that fails keeps the roster and its timestamp: what the cache knows is still the best

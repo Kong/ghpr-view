@@ -781,6 +781,85 @@ final class SavedViewsRuntimeTests: XCTestCase {
                      "one unread row makes the whole view unknown, never 'not a member'")
     }
 
+    /// The upgrade path, straight through the real converter.
+    ///
+    /// A cache written before `milestoneEvidence` existed holds a title and no answer. Reading that
+    /// title as an answer would put the original bug back for one round: a pull request whose
+    /// milestone was removed on GitHub would keep matching until the next detail fetch landed.
+    /// The factory has to carry the title as a label and the question as unanswered, and the view
+    /// has to treat the round as unknown rather than as a membership.
+    func testALegacyCachedTitleWithoutEvidenceReachesTheViewAsUnknown() throws {
+        // The shape an older build actually wrote: the key is absent, not an explicit null.
+        let legacy = try decodeLegacyPullRequest(title: "v2.4")
+        XCTAssertEqual(legacy.githubMilestone?.title, "v2.4", "the label is still there")
+        XCTAssertNil(legacy.milestoneEvidence, "and the answer is not")
+
+        let snapshot = LocalSnapshotFactory.makeSnapshot(
+            input: LocalSnapshotInput(
+                appVersion: "1.9.0",
+                buildVersion: "41",
+                bundleIdentifier: "com.xiaocang.PRDashboard",
+                authState: .empty,
+                prList: PRList(lastUpdated: now, pullRequests: [legacy], isLoading: false, error: nil),
+                rateLimitInfo: .empty,
+                pinnedPRIdentifiers: [],
+                minimumApprovalsForReadyToMerge: 1,
+                refreshStatus: "idle",
+                refreshError: nil
+            ),
+            now: now
+        )
+        let row = try XCTUnwrap(snapshot.pullRequests.authored.first)
+        XCTAssertEqual(row.id, 1)
+        XCTAssertEqual(row.milestoneTitle, "v2.4", "the old title is kept as a label to show")
+        XCTAssertNil(row.milestoneKnown, "an old cache is not an answer")
+        XCTAssertNil(SavedViewsBridge.membershipRows(of: milestoneView(), in: snapshot),
+                     "the view must read the round as unknown, not as a membership")
+
+        // The positive control: the same row with an answer does reach the view, so the `nil` above
+        // is about the missing evidence and not about a chain that never matches anything.
+        var answered = legacy
+        answered.milestoneEvidence = .known
+        let answeredSnapshot = LocalSnapshotFactory.makeSnapshot(
+            input: LocalSnapshotInput(
+                appVersion: "1.9.0",
+                buildVersion: "41",
+                bundleIdentifier: "com.xiaocang.PRDashboard",
+                authState: .empty,
+                prList: PRList(lastUpdated: now, pullRequests: [answered], isLoading: false, error: nil),
+                rateLimitInfo: .empty,
+                pinnedPRIdentifiers: [],
+                minimumApprovalsForReadyToMerge: 1,
+                refreshStatus: "idle",
+                refreshError: nil
+            ),
+            now: now
+        )
+        XCTAssertEqual(SavedViewsBridge.membershipRows(of: milestoneView(), in: answeredSnapshot)?.map(\.number),
+                       [1])
+    }
+
+    /// One pull request as an older build's cache wrote it: a milestone title, no evidence key.
+    private func decodeLegacyPullRequest(title: String) throws -> PullRequest {
+        var pr = PullRequest(
+            id: 1, number: 1, title: "A PR", author: "author", authorAvatarURL: nil,
+            repositoryOwner: "Kong", repositoryName: "kong",
+            url: URL(string: "https://github.com/Kong/kong/pull/1")!,
+            state: .open, isDraft: false, createdAt: now, updatedAt: now, mergedAt: nil,
+            body: nil, conversationComments: [], lastCommitAt: now, headCommitOid: "abc123",
+            reviewThreads: [], category: .authored, hasBaseConflicts: false,
+            ciStatus: .success, checkSuccessCount: 0, checkFailureCount: 0, checkPendingCount: 0,
+            githubCIState: "SUCCESS", myLastReviewState: nil, myLastReviewAt: nil,
+            reviewRequestedAt: nil, myThreadsAllResolved: false, approvalCount: 0,
+            changesRequestedCount: 0, ciExtendedInfo: nil
+        )
+        pr.githubMilestone = GitHubMilestone(title: title)
+        let encoded = try JSONEncoder().encode(pr)
+        var object = try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        object.removeValue(forKey: "milestoneEvidence")
+        return try JSONDecoder().decode(PullRequest.self, from: JSONSerialization.data(withJSONObject: object))
+    }
+
     func testAMilestoneViewForARepositoryWithNoTrackedRowsIsUnknownNotEmpty() {
         let snapshot = localSnapshot(authored: [milestoneRow(number: 1, milestoneTitle: "v2.4")])
 

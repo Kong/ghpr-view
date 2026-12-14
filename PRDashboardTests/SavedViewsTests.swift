@@ -1931,6 +1931,30 @@ final class MilestoneIdentifierTests: XCTestCase {
         XCTAssertEqual(lookups, 0, "the identifier did not change, so nothing needed looking up")
     }
 
+    /// Two fields the local filter does not read are no longer drawn. Their values still belong to
+    /// the view, so a rename must carry them: dropping them would silently change what an existing
+    /// view says the moment someone fixed a typo in its name.
+    ///
+    /// The seeded values are deliberately **not** the defaults: `includeMerged` defaults to `true`
+    /// and `additionalQuery` to empty, so a draft that lost them would still answer with the
+    /// defaults and the assertion could never fail.
+    func testRenamingAViewKeepsItsUnusedMilestoneFilters() {
+        var definition = milestoneDefinition(name: "Old name")
+        definition.source.milestone?.includeMerged = false
+        definition.source.milestone?.additionalQuery = "label:do-not-merge"
+        let model = SettingsViewsModel(store: store(with: [definition]))
+
+        model.beginEdit("release")
+        model.editor?.name = "New name"
+        model.commitEditing()
+
+        let saved = model.draft.first { $0.id == "release" }
+        XCTAssertEqual(saved?.name, "New name")
+        XCTAssertEqual(saved?.source.milestone?.includeMerged, false,
+                       "the filter the page no longer draws keeps its value")
+        XCTAssertEqual(saved?.source.milestone?.additionalQuery, "label:do-not-merge")
+    }
+
     func testATypedNumberIsLookedUpBeforeItCanBeSaved() async throws {
         let model = SettingsViewsModel(store: store(), milestoneResolver: { repo, number in
             XCTAssertEqual(repo, "Kong/kong")

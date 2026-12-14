@@ -890,21 +890,24 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 },
                 // The Team page's "Sync now": the fetch is the only new part. Recording goes through
-                // TeamMemberSync so the org/slug check, the revision retry and the empty-answer
-                // refusal stay in the one place they already live.
-                teamRosterRefresher: { [weak self] profileID, org, slug in
+                // TeamMemberSync so the org/slug check and the empty-answer refusal stay in the one
+                // place they already live, and the request's pinned revision and active profile make
+                // a late answer land nowhere instead of onto a file the person has since changed.
+                teamRosterRefresher: { [weak self] request in
                     guard let self, let client = self.prManager?.apiClient else {
                         return .failure(TeamRosterRefreshFailure("Sign in to GitHub to read a team's members."))
                     }
                     do {
-                        let logins = try await client.fetchTeamMemberLogins(org: org, slug: slug)
+                        let logins = try await client.fetchTeamMemberLogins(org: request.org, slug: request.slug)
                         let recorded = try TeamMemberSync.record(
                             logins: logins,
-                            org: org,
-                            slug: slug,
+                            org: request.org,
+                            slug: request.slug,
                             at: Date(),
                             store: self.profileStore,
-                            profileID: profileID
+                            profileID: request.profileID,
+                            expectedRevision: request.revision,
+                            expectedActiveProfileID: request.profileID
                         )
                         switch recorded {
                         case .written, .unchanged:
@@ -913,8 +916,33 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                             return .failure(TeamRosterRefreshFailure("The team configuration changed while the read was out; nothing was written."))
                         }
                     } catch TeamMemberSync.RecordError.emptyRoster {
+                        // An empty answer is a failure to get a roster, so it is recorded as one:
+                        // the page says why now, and says it again when it is reopened.
+                        try? TeamMemberSync.recordFailure(
+                            reason: "the team returned no members",
+                            org: request.org,
+                            slug: request.slug,
+                            at: Date(),
+                            store: self.profileStore,
+                            profileID: request.profileID,
+                            expectedRevision: request.revision,
+                            expectedActiveProfileID: request.profileID
+                        )
                         return .failure(TeamRosterRefreshFailure("The team returned no members; the previous roster was kept."))
                     } catch {
+                        let reason = "could not read the team: \(error.localizedDescription)"
+                        // Recorded so the failure survives the page: reopening it must not look like
+                        // a team that simply has no members, and the 24h backoff has to know.
+                        try? TeamMemberSync.recordFailure(
+                            reason: reason,
+                            org: request.org,
+                            slug: request.slug,
+                            at: Date(),
+                            store: self.profileStore,
+                            profileID: request.profileID,
+                            expectedRevision: request.revision,
+                            expectedActiveProfileID: request.profileID
+                        )
                         return .failure(TeamRosterRefreshFailure("Could not read the team: \(error.localizedDescription)"))
                     }
                 }

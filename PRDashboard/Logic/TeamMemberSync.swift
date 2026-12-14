@@ -71,6 +71,12 @@ enum TeamMemberSync {
     /// The cache's org and slug are checked against the ones this fetch was for: a profile whose
     /// team configuration changed while the request was in flight must not receive an answer about
     /// the team it no longer points at.
+    ///
+    /// `expectedRevision` and `expectedActiveProfileID` pin the answer to the file and page that
+    /// asked for it. With them set there is no retry: a file that has moved means the person was
+    /// editing something else while the read was out, and their later state wins over this answer.
+    /// Without them the caller is a background refresh that has no page to protect, and it keeps
+    /// the one CAS retry that lets an answer race an unrelated write.
     @discardableResult
     static func record(
         logins: [String],
@@ -78,15 +84,21 @@ enum TeamMemberSync {
         slug: String,
         at date: Date,
         store: ProfileStore,
-        profileID: String
+        profileID: String,
+        expectedRevision: UInt64? = nil,
+        expectedActiveProfileID: String? = nil
     ) throws -> RecordResult {
         let cleaned = logins
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         guard !cleaned.isEmpty else { throw RecordError.emptyRoster }
 
-        for _ in 0..<2 {
+        for _ in 0..<(expectedRevision == nil ? 2 : 1) {
             let snapshot = store.snapshot()
+            if let expectedRevision, snapshot.revision != expectedRevision { return .superseded }
+            if let expectedActiveProfileID, snapshot.activeProfileID != expectedActiveProfileID {
+                return .superseded
+            }
             var document = snapshot.document
             guard let index = document.profiles.firstIndex(where: { $0.id == profileID }),
                   var context = document.profiles[index].teamContext else {
@@ -134,10 +146,16 @@ enum TeamMemberSync {
         slug: String,
         at date: Date,
         store: ProfileStore,
-        profileID: String
+        profileID: String,
+        expectedRevision: UInt64? = nil,
+        expectedActiveProfileID: String? = nil
     ) throws -> RecordResult {
-        for _ in 0..<2 {
+        for _ in 0..<(expectedRevision == nil ? 2 : 1) {
             let snapshot = store.snapshot()
+            if let expectedRevision, snapshot.revision != expectedRevision { return .superseded }
+            if let expectedActiveProfileID, snapshot.activeProfileID != expectedActiveProfileID {
+                return .superseded
+            }
             var document = snapshot.document
             guard let index = document.profiles.firstIndex(where: { $0.id == profileID }),
                   var context = document.profiles[index].teamContext,

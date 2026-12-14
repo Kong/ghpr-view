@@ -892,7 +892,7 @@ final class GitHubAPIClient: ObservableObject {
                 return CachedPRDetail(
                     prId: id,
                     indexSnapshot: snapshot,
-                    detail: pr,
+                    detail: Self.preservingMilestoneLabel(in: pr, from: hits[id]),
                     detailFetchedAt: now
                 )
             }
@@ -900,7 +900,9 @@ final class GitHubAPIClient: ObservableObject {
         }
 
         var combinedByID: [Int: PullRequest] = hits
-        combinedByID.merge(fetched) { _, new in new }
+        combinedByID.merge(fetched) { old, new in
+            Self.preservingMilestoneLabel(in: new, from: old)
+        }
         await applyWorkflowRunCompletionGuards(to: &combinedByID)
 
         let split = splitOpenMerged(byID: combinedByID)
@@ -2072,6 +2074,82 @@ final class GitHubAPIClient: ObservableObject {
             aliases.insert(first)
         }
         return aliases
+    }
+
+    /// The aliases whose only reported failures are the milestone (or a field under it).
+    ///
+    /// Every other field came back, so the pull request can still be built: the milestone is the one
+    /// question this answer does not settle, and the row must be kept with that question open rather
+    /// than dropped by the batch's ordinary alias handling.
+    static func milestoneOnlyErrorAliases(in data: Data) -> Set<String> {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let errors = object["errors"] as? [[String: Any]] else {
+            return []
+        }
+        var aliases = Set<String>()
+        for error in errors {
+            guard let path = error["path"] as? [Any],
+                  let first = path.first as? String,
+                  first.hasPrefix("pr_") else {
+                continue
+            }
+            let mentionsMilestone = path.contains { ($0 as? String) == "milestone" }
+            if !mentionsMilestone { return [] }
+            aliases.insert(first)
+        }
+        return aliases
+    }
+
+    /// True when this response reported any failure against a milestone field.
+    static func milestoneErrorSeen(in data: Data) -> Bool {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let errors = object["errors"] as? [[String: Any]] else {
+            return false
+        }
+        return errors.contains { error in
+            guard let path = error["path"] as? [Any] else { return false }
+            return path.contains { ($0 as? String) == "milestone" }
+        }
+    }
+
+    /// What a response's raw JSON says about each pull request's milestone, keyed by `databaseId`.
+    ///
+    /// Read from the JSON rather than from the decoded node, because "no `milestone` key at all"
+    /// and "`milestone: null`" both decode to `nil`, and only the second is an answer. A node the
+    /// probe does not recognise simply has no entry, and its caller reads that as unknown.
+    static func milestoneEvidenceByID(in data: Data) -> [Int: MilestoneEvidence] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) else { return [:] }
+        var found: [Int: MilestoneEvidence] = [:]
+        collectMilestoneEvidence(in: root, into: &found)
+        return found
+    }
+
+    private static func collectMilestoneEvidence(in value: Any, into found: inout [Int: MilestoneEvidence]) {
+        if let object = value as? [String: Any] {
+            // A pull-request node is the only object here that carries both identities. Comments and
+            // reviews have a `databaseId` but no `number`, so they are left alone.
+            if let databaseId = object["databaseId"] as? Int, object["number"] != nil {
+                found[databaseId] = milestoneEvidence(in: object)
+            }
+            for (key, nested) in object where key != "milestone" {
+                collectMilestoneEvidence(in: nested, into: &found)
+            }
+        } else if let array = value as? [Any] {
+            for element in array {
+                collectMilestoneEvidence(in: element, into: &found)
+            }
+        }
+    }
+
+    private static func milestoneEvidence(in object: [String: Any]) -> MilestoneEvidence {
+        guard let milestone = object["milestone"] else { return .unknown }
+        guard !(milestone is NSNull) else { return .confirmedNone }
+        guard let milestoneObject = milestone as? [String: Any],
+              let title = milestoneObject["title"] as? String,
+              !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return .unknown
+        }
+        return .known
     }
 
     private static func updatingPullRequest(
@@ -3755,11 +3833,11 @@ final class GitHubAPIClient: ObservableObject {
             reviewedBy: reviewedByResult.nodes,
             mergedInvolved: mergedResult.nodes,
             username: username,
-            authoredMilestoneRejected: authoredResult.milestoneRejected,
-            assignedMilestoneRejected: assignedResult.milestoneRejected,
-            reviewRequestedMilestoneRejected: reviewRequestedResult.milestoneRejected,
-            reviewedByMilestoneRejected: reviewedByResult.milestoneRejected,
-            mergedMilestoneRejected: mergedResult.milestoneRejected
+            authoredMilestoneEvidence: authoredResult.milestoneEvidence,
+            assignedMilestoneEvidence: assignedResult.milestoneEvidence,
+            reviewRequestedMilestoneEvidence: reviewRequestedResult.milestoneEvidence,
+            reviewedByMilestoneEvidence: reviewedByResult.milestoneEvidence,
+            mergedMilestoneEvidence: mergedResult.milestoneEvidence
         )
         await enrichIndexedLabels(&indexed)
         return indexed
@@ -3768,7 +3846,7 @@ final class GitHubAPIClient: ObservableObject {
     private func fetchIndexSearch(
         _ searchQuery: String,
         operation: String
-    ) async throws -> (nodes: [IndexSearchResponse.PRNode], milestoneRejected: Bool) {
+    ) async throws -> (nodes: [IndexSearchResponse.PRNode], milestoneEvidence: [Int: MilestoneEvidence]) {
         let query = buildIndexSearchQuery(searchQuery: searchQuery)
         let data = try await executeGraphQL(query: query, operation: operation)
         let decoder = JSONDecoder.githubDecoder
@@ -3784,11 +3862,14 @@ final class GitHubAPIClient: ObservableObject {
         // One milestone error lowers this response's milestone evidence for every node in it: the
         // error path carries array indexes into the raw node list, and rows the lenient decoder
         // dropped have already shifted those indexes, so a per-row mapping would be a guess.
-        let milestoneRejected = response.errors?.contains { $0.mentionsMilestone } ?? false
+        var evidence = Self.milestoneEvidenceByID(in: data)
+        let milestoneRejected = (response.errors?.contains { $0.mentionsMilestone } ?? false)
+            || Self.milestoneErrorSeen(in: data)
         if milestoneRejected {
             logger.warning("Index \(operation, privacy: .public) could not answer milestone; its rows stay unknown")
+            for key in evidence.keys { evidence[key] = .unknown }
         }
-        return (response.data.search.nodes, milestoneRejected)
+        return (response.data.search.nodes, evidence)
     }
 
     func buildIndexedPRs(
@@ -3798,11 +3879,11 @@ final class GitHubAPIClient: ObservableObject {
         reviewedBy: [IndexSearchResponse.PRNode],
         mergedInvolved: [IndexSearchResponse.PRNode],
         username: String,
-        authoredMilestoneRejected: Bool = false,
-        assignedMilestoneRejected: Bool = false,
-        reviewRequestedMilestoneRejected: Bool = false,
-        reviewedByMilestoneRejected: Bool = false,
-        mergedMilestoneRejected: Bool = false
+        authoredMilestoneEvidence: [Int: MilestoneEvidence] = [:],
+        assignedMilestoneEvidence: [Int: MilestoneEvidence] = [:],
+        reviewRequestedMilestoneEvidence: [Int: MilestoneEvidence] = [:],
+        reviewedByMilestoneEvidence: [Int: MilestoneEvidence] = [:],
+        mergedMilestoneEvidence: [Int: MilestoneEvidence] = [:]
     ) -> [IndexedPR] {
         let usernameLower = username.lowercased()
         // Dedupe by databaseId: the searches overlap (e.g. a PR can be
@@ -3821,7 +3902,7 @@ final class GitHubAPIClient: ObservableObject {
             category: PRCategory,
             viewerReviewRequested: Bool? = nil,
             isMerged: Bool,
-            milestoneRejected: Bool
+            milestoneEvidence: MilestoneEvidence?
         ) -> IndexedPR? {
             guard let databaseId = node.databaseId else { return nil }
             let lastCommit = node.commits?.nodes.first?.commit
@@ -3861,17 +3942,14 @@ final class GitHubAPIClient: ObservableObject {
                 unresolvedReviewThreadCount: sampledUnresolved,
                 hasBaseConflicts: hasBaseConflicts
             )
-            // A milestone object whose title the response could not give proves nothing, and a
-            // response that errored on the field proves nothing either. Only a missing object in a
-            // clean response is an answer: this pull request has no milestone.
-            let milestoneEvidence: MilestoneEvidence
-            if milestoneRejected {
-                milestoneEvidence = .unknown
-            } else if let milestone = node.milestone {
-                milestoneEvidence = milestone.title == nil ? .unknown : .known
-            } else {
-                milestoneEvidence = .confirmedNone
-            }
+            // The raw JSON decides: a key that is there with `null` is an answer, a key that is
+            // missing is not, and a response that errored on the field answered nothing at all.
+            // Without a probed answer the typed node is the fallback, which can only tell "no
+            // object" from "object", never the two kinds of `nil`.
+            let evidence = milestoneEvidence
+                ?? (node.milestone == nil
+                    ? .confirmedNone
+                    : (node.milestone?.title == nil ? .unknown : .known))
             return IndexedPR(
                 databaseId: databaseId,
                 graphqlNodeId: node.id,
@@ -3899,33 +3977,33 @@ final class GitHubAPIClient: ObservableObject {
                 githubMilestone: node.milestone?.milestone,
                 snapshot: snapshot,
                 viewerReviewRequested: viewerReviewRequested,
-                milestoneEvidence: milestoneEvidence
+                milestoneEvidence: evidence
             )
         }
 
         for node in authored {
-            if let ip = indexedFromNode(node, category: .authored, isMerged: false, milestoneRejected: authoredMilestoneRejected) {
+            if let ip = indexedFromNode(node, category: .authored, isMerged: false, milestoneEvidence: authoredMilestoneEvidence[node.databaseId ?? -1]) {
                 appendIfNew(ip)
             }
         }
         for node in assigned {
-            if let ip = indexedFromNode(node, category: .assigned, isMerged: false, milestoneRejected: assignedMilestoneRejected) {
+            if let ip = indexedFromNode(node, category: .assigned, isMerged: false, milestoneEvidence: assignedMilestoneEvidence[node.databaseId ?? -1]) {
                 appendIfNew(ip)
             }
         }
         for node in reviewRequested {
-            if let ip = indexedFromNode(node, category: .reviewRequest, viewerReviewRequested: true, isMerged: false, milestoneRejected: reviewRequestedMilestoneRejected) {
+            if let ip = indexedFromNode(node, category: .reviewRequest, viewerReviewRequested: true, isMerged: false, milestoneEvidence: reviewRequestedMilestoneEvidence[node.databaseId ?? -1]) {
                 appendIfNew(ip)
             }
         }
         for node in reviewedBy {
-            if let ip = indexedFromNode(node, category: .reviewRequest, viewerReviewRequested: false, isMerged: false, milestoneRejected: reviewedByMilestoneRejected) {
+            if let ip = indexedFromNode(node, category: .reviewRequest, viewerReviewRequested: false, isMerged: false, milestoneEvidence: reviewedByMilestoneEvidence[node.databaseId ?? -1]) {
                 appendIfNew(ip)
             }
         }
         for node in mergedInvolved {
             let resolved: PRCategory = (node.author?.login.lowercased() == usernameLower) ? .authored : .reviewRequest
-            if let ip = indexedFromNode(node, category: resolved, isMerged: true, milestoneRejected: mergedMilestoneRejected) {
+            if let ip = indexedFromNode(node, category: resolved, isMerged: true, milestoneEvidence: mergedMilestoneEvidence[node.databaseId ?? -1]) {
                 appendIfNew(ip)
             }
         }
@@ -4230,8 +4308,16 @@ final class GitHubAPIClient: ObservableObject {
         do {
             let response = try decoder.decode(GraphQLResponse.self, from: data)
             let excludeFilter = Self.loadCIStatusExcludeFilter()
+            let milestoneByID = Self.milestoneEvidenceByID(in: data)
+            let milestoneRejected = Self.milestoneErrorSeen(in: data)
             var prs = response.data.search.nodes.compactMap {
-                Self.makeSearchPullRequest(from: $0, category: category, excludeFilter: excludeFilter)
+                Self.makeSearchPullRequest(
+                    from: $0,
+                    category: category,
+                    excludeFilter: excludeFilter,
+                    milestoneEvidence: $0.databaseId.flatMap { milestoneByID[$0] },
+                    milestoneRejected: milestoneRejected
+                )
             }
             await enrichPullRequestLabels(&prs, nodes: response.data.search.nodes)
             return prs
@@ -4249,11 +4335,13 @@ final class GitHubAPIClient: ObservableObject {
     }
 
     /// Build a PullRequest from a search-shaped node for list, mention, and Follow requests.
-    private static func makeSearchPullRequest(
+    static func makeSearchPullRequest(
         from node: GraphQLResponse.PRNode,
         category: PRCategory,
         excludeFilter: String,
-        includeReviewAuthors: Bool = false
+        includeReviewAuthors: Bool = false,
+        milestoneEvidence: MilestoneEvidence? = nil,
+        milestoneRejected: Bool = false
     ) -> PullRequest? {
         guard let databaseId = node.databaseId else { return nil }
 
@@ -4362,11 +4450,14 @@ final class GitHubAPIClient: ObservableObject {
             ciExtendedInfo: derivedCI.extendedInfo,
             githubLabels: node.labels?.nodes.map { GitHubLabel(name: $0.name, color: $0.color) },
             githubMilestone: node.milestone?.milestone,
-            // This read asked for the milestone, so a missing object is an answer and an object
-            // without a title is not one.
-            milestoneEvidence: node.milestone == nil
-                ? .confirmedNone
-                : (node.milestone?.title == nil ? .unknown : .known)
+            // A response that errored on this field answered nothing, whatever its data says. With
+            // no error, a probed answer from the raw JSON is exact (it can tell a missing key from
+            // a `null`); without one, the typed node can only tell "no object" from "object".
+            milestoneEvidence: milestoneRejected
+                ? .unknown
+                : (milestoneEvidence ?? (node.milestone == nil
+                    ? .confirmedNone
+                    : (node.milestone?.title == nil ? .unknown : .known)))
         )
     }
 
@@ -4559,6 +4650,16 @@ final class GitHubAPIClient: ObservableObject {
         var reviewThreadEnrichment: [ReviewThreadEnrichmentInfo] = []
         var parsed: [Int: PullRequest] = [:]
 
+        // This batch asks for `milestone { title }` on every node, so the raw JSON can answer the
+        // one question the typed node cannot: whether the key was absent (no answer) or `null`
+        // (an answer). Without this a field-level error would read as "no milestone" and drop the
+        // pull request from a milestone view — and the wrong evidence would be cached with it.
+        let milestoneByID = Self.milestoneEvidenceByID(in: responseData)
+        let milestoneRejected = Self.milestoneErrorSeen(in: responseData)
+        if milestoneRejected {
+            logger.warning("Detail batch could not answer milestone; its rows stay unknown")
+        }
+
         for node in response.data.nodes {
             guard let dbId = node.databaseId,
                   let resolvedCategory = categoryByID[dbId] else { continue }
@@ -4569,7 +4670,9 @@ final class GitHubAPIClient: ObservableObject {
                 excludeFilter: excludeFilter,
                 enrichmentInfos: &ciEnrichment,
                 reviewThreadEnrichmentInfos: &reviewThreadEnrichment,
-                includeReviewAuthors: includeReviewAuthors
+                includeReviewAuthors: includeReviewAuthors,
+                milestoneEvidence: milestoneByID[dbId],
+                milestoneRejected: milestoneRejected
             ) {
                 parsed[dbId] = pr
             }
@@ -4743,6 +4846,20 @@ final class GitHubAPIClient: ObservableObject {
         return Self.mergeMentionedRefreshResults(existing: existing, refreshedByID: refreshedByID)
     }
 
+    /// A milestone this round could not read is a question, not an erasure.
+    ///
+    /// The fresh object replaces the cached one, so a field the response refused would otherwise
+    /// take the previous title with it. The title stays as a label; the evidence stays `.unknown`,
+    /// so no view decides anything with it.
+    static func preservingMilestoneLabel(in fresh: PullRequest, from previous: PullRequest?) -> PullRequest {
+        guard fresh.milestoneEvidence == .unknown,
+              fresh.githubMilestone == nil,
+              let title = previous?.githubMilestone else { return fresh }
+        var copy = fresh
+        copy.githubMilestone = title
+        return copy
+    }
+
     static func mergeMentionedRefreshResults(
         existing: [PullRequest],
         refreshedByID: [Int: PullRequest]
@@ -4764,6 +4881,14 @@ final class GitHubAPIClient: ObservableObject {
             updated.lastCommitAt = fresh.lastCommitAt
             updated.headCommitOid = fresh.headCommitOid
             updated.repositoryIsArchived = fresh.repositoryIsArchived
+            // The mention refresh asks for `milestone { title }` too, so its answer has to travel:
+            // without these two a mention-only pull request keeps its first reading for ever, and a
+            // field the response could not answer would never be recorded as a question either.
+            // A rejected field keeps the old title as a label, the same way the detail path does.
+            updated.githubMilestone = fresh.milestoneEvidence == .unknown
+                ? (fresh.githubMilestone ?? old.githubMilestone)
+                : fresh.githubMilestone
+            updated.milestoneEvidence = fresh.milestoneEvidence
             result.append(updated)
         }
         var seen = Set<Int>()
@@ -4816,12 +4941,23 @@ final class GitHubAPIClient: ObservableObject {
         if Self.hasGraphQLErrors(in: responseData) && erroredAliases.isEmpty {
             throw APIError.unknown("GitHub returned partial errors for \(operation)")
         }
-        let nodes = response.data.nodesByAlias.compactMap { alias, node in
-            erroredAliases.contains(alias) ? nil : node
+        // An alias whose only failures are the milestone still has everything needed to build the
+        // pull request: keep the row and leave the milestone a question, instead of dropping the
+        // row and losing the fields that did come back. Any other failure keeps the old handling.
+        let milestoneOnlyAliases = Self.milestoneOnlyErrorAliases(in: responseData)
+        let kept = response.data.nodesByAlias.compactMap { alias, node -> (alias: String, node: GraphQLResponse.PRNode)? in
+            if erroredAliases.contains(alias) && !milestoneOnlyAliases.contains(alias) { return nil }
+            return (alias, node)
         }
+        let nodes = kept.map(\.node)
         let excludeFilter = Self.loadCIStatusExcludeFilter()
-        var prs = nodes.compactMap {
-            Self.makeSearchPullRequest(from: $0, category: .mentioned, excludeFilter: excludeFilter)
+        var prs = kept.compactMap { entry in
+            Self.makeSearchPullRequest(
+                from: entry.node,
+                category: .mentioned,
+                excludeFilter: excludeFilter,
+                milestoneRejected: milestoneOnlyAliases.contains(entry.alias)
+            )
         }
         await enrichPullRequestLabels(&prs, nodes: nodes)
         await enrichMentionedCIContexts(&prs, from: nodes, excludeFilter: excludeFilter)
@@ -5169,7 +5305,9 @@ final class GitHubAPIClient: ObservableObject {
         excludeFilter: String,
         enrichmentInfos: inout [CIEnrichmentInfo],
         reviewThreadEnrichmentInfos: inout [ReviewThreadEnrichmentInfo],
-        includeReviewAuthors: Bool = false
+        includeReviewAuthors: Bool = false,
+        milestoneEvidence: MilestoneEvidence? = nil,
+        milestoneRejected: Bool = false
     ) -> PullRequest? {
         guard let databaseId = node.databaseId else { return nil }
         let usernameLower = username?.lowercased()
@@ -5341,11 +5479,14 @@ final class GitHubAPIClient: ObservableObject {
             ciExtendedInfo: ciExtendedInfo,
             githubLabels: node.labels?.nodes.map { GitHubLabel(name: $0.name, color: $0.color) },
             githubMilestone: node.milestone?.milestone,
-            // This read asked for the milestone, so a missing object is an answer and an object
-            // without a title is not one.
-            milestoneEvidence: node.milestone == nil
-                ? .confirmedNone
-                : (node.milestone?.title == nil ? .unknown : .known)
+            // A response that errored on this field answered nothing, whatever its data says. With
+            // no error, a probed answer from the raw JSON is exact (it can tell a missing key from
+            // a `null`); without one, the typed node can only tell "no object" from "object".
+            milestoneEvidence: milestoneRejected
+                ? .unknown
+                : (milestoneEvidence ?? (node.milestone == nil
+                    ? .confirmedNone
+                    : (node.milestone?.title == nil ? .unknown : .known)))
         )
     }
 

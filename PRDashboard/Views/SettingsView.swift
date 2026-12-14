@@ -2547,13 +2547,10 @@ private struct SettingsViewEditor: View {
                             }
                     }
                     milestoneLookupStatus
-                    Toggle("Count merged pull requests", isOn: binding(\.includeMerged, fallback: true))
-                        .accessibilityIdentifier("settings-view-editor-include-merged")
-                    fieldRow("Additional query") {
-                        TextField("Optional", text: binding(\.additionalQuery, fallback: ""))
-                            .textFieldStyle(.roundedBorder)
-                            .accessibilityIdentifier("settings-view-editor-additional-query")
-                    }
+                    // "Count merged pull requests" and "Additional query" are not drawn: nothing in
+                    // the local milestone filter reads them, so a control here would look like it
+                    // did something. The values still travel through the draft, so an existing
+                    // view keeps them across a rename or a title change.
                 case .builtin:
                     EmptyView()
                 }

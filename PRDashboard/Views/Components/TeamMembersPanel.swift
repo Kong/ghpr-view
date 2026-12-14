@@ -142,7 +142,20 @@ struct TeamRosterRefreshFailure: Error, Equatable {
     init(_ message: String) { self.message = message }
 }
 
-typealias TeamRosterRefresher = (_ profileID: String, _ org: String, _ slug: String) async -> Result<Int, TeamRosterRefreshFailure>
+/// One "Sync now", frozen when the person clicked it.
+///
+/// The answer travels back through a fetch that takes seconds, so it must be able to say what it
+/// was for. The revision is the file the page had read: a write of this answer onto a later file
+/// would be an answer about a configuration nobody is looking at any more — and the page's own
+/// guard could only stop it from being *shown*, not from landing.
+struct TeamRosterRequest: Equatable {
+    let profileID: String
+    let org: String
+    let slug: String
+    let revision: UInt64
+}
+
+typealias TeamRosterRefresher = (_ request: TeamRosterRequest) async -> Result<Int, TeamRosterRefreshFailure>
 
 @MainActor
 final class SettingsTeamMembersModel: ObservableObject {
@@ -351,20 +364,27 @@ final class SettingsTeamMembersModel: ObservableObject {
         context.members = draft.members.map { TeamMemberEntry(login: $0) }
         for login in draft.members {
             let key = login.lowercased()
-            var override = context.memberOverrides[login]
-                ?? context.memberOverrides.first { $0.key.lowercased() == key }?.value
-                ?? MemberOverride()
+            // Write under the key the file already uses for this person. Choosing the login as
+            // typed would leave "Ann" and "ann" side by side as two overrides for one member.
+            let writeKey = context.memberOverrides.keys.first { $0.lowercased() == key } ?? login
+            var override = context.memberOverrides[writeKey] ?? MemberOverride()
             override.slaHours = draft.slaHours[key]
-            context.memberOverrides[login] = override
+            context.memberOverrides[writeKey] = override
         }
         if draft.memberSource != .manual {
             // The sync path only follows a cache that already names the team it should ask for.
             // Seeding it here is what makes the configuration the page just accepted syncable at
             // all; without it the profile looks configured and stays `.upToDate` forever.
-            var cache = context.githubTeam ?? GitHubTeamCache(org: "", slug: "")
-            cache.org = draft.org.trimmingCharacters(in: .whitespacesAndNewlines)
-            cache.slug = draft.slug.trimmingCharacters(in: .whitespacesAndNewlines)
-            context.githubTeam = cache
+            let org = draft.org.trimmingCharacters(in: .whitespacesAndNewlines)
+            let slug = draft.slug.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let existing = context.githubTeam, existing.org == org, existing.slug == slug {
+                // Same team: what the cache knows is still about this team.
+            } else {
+                // A different team: the members, the sync time and the failure all belong to the
+                // team it no longer names. Keeping them would show the old roster as fresh for up
+                // to a day, and hold a failure over a team that never had one.
+                context.githubTeam = GitHubTeamCache(org: org, slug: slug)
+            }
         }
         profile.teamContext = context
         document.profiles[index] = profile
@@ -420,13 +440,23 @@ final class SettingsTeamMembersModel: ObservableObject {
             message = problems[0]
             return
         }
+        // The request is frozen here, before the await: the profile, the team and the file the
+        // page is showing are what this answer is about, and the write is refused if any of them
+        // has moved by the time it comes back.
+        let snapshot = store.snapshot()
+        guard snapshot.activeProfileID == profileID else {
+            message = "The team on this page is no longer the active profile."
+            return
+        }
+        let request = TeamRosterRequest(
+            profileID: profileID,
+            org: draft.org.trimmingCharacters(in: .whitespacesAndNewlines),
+            slug: draft.slug.trimmingCharacters(in: .whitespacesAndNewlines),
+            revision: snapshot.revision
+        )
         isRefreshing = true
         defer { isRefreshing = false }
-        let result = await refresher(
-            profileID,
-            draft.org.trimmingCharacters(in: .whitespacesAndNewlines),
-            draft.slug.trimmingCharacters(in: .whitespacesAndNewlines)
-        )
+        let result = await refresher(request)
         guard store.snapshot().activeProfileID == profileID else { return }
         switch result {
         case .success(let count):

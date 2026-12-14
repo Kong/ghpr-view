@@ -357,6 +357,46 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
         XCTAssertEqual(context?.githubTeam?.slug, "gateway", "switching to manual does not erase the recorded team")
     }
 
+    func testChangingTheTeamRebuildsTheCacheInsteadOfKeepingTheOldRoster() throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .githubTeam,
+            githubTeam: GitHubTeamCache(
+                org: "Kong", slug: "gateway",
+                lastSyncedAt: now.addingTimeInterval(-1800),
+                logins: ["ann", "bob"],
+                lastFailure: TeamSyncFailure(reason: "rate limited", at: now.addingTimeInterval(-60))
+            )
+        ))], active: "team")
+        let model = model()
+        XCTAssertTrue(model.syncSummary.hasPrefix("Last attempt failed"),
+                      "the recorded failure is what the page starts on")
+
+        model.setSlug("payments")
+        XCTAssertTrue(model.issues.isEmpty)
+        XCTAssertTrue(model.save())
+
+        let cache = store().snapshot().document.profiles.first { $0.id == "team" }?.teamContext?.githubTeam
+        XCTAssertEqual(cache?.slug, "payments")
+        XCTAssertEqual(cache?.logins, [], "another team's members are not this team's")
+        XCTAssertNil(cache?.lastSyncedAt, "and its sync time says nothing about this one")
+        XCTAssertNil(cache?.lastFailure, "nor does its failure")
+        XCTAssertEqual(model.display?.state, .unavailable, "the page says it has not read this team yet")
+    }
+
+    func testSavingAnSLAReusesTheFilesKeyForThatPersonInsteadOfAddingACaseVariant() throws {
+        var context = TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "Ann")])
+        context.memberOverrides["Ann"] = MemberOverride(slaHours: 8)
+        try seed([profile(id: "team", name: "Gateway", context: context)], active: "team")
+        let model = model()
+
+        model.setSLA(12, for: "Ann")
+        XCTAssertTrue(model.save())
+
+        let overrides = store().snapshot().document.profiles.first { $0.id == "team" }?.teamContext?.memberOverrides
+        XCTAssertEqual(overrides?.count, 1, "one person, one override")
+        XCTAssertEqual(overrides?["Ann"]?.slaHours, 12)
+    }
+
     // MARK: - A sync answer belongs to the configuration that asked for it
 
     func testRefreshAsksForTheDraftsTeamAndReportsTheCount() async throws {
@@ -365,15 +405,16 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
             githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
         ))], active: "team")
         let model = model()
-        var asked: [String] = []
-        model.refresher = { _, org, slug in
-            asked = [org, slug]
+        var seen: TeamRosterRequest?
+        model.refresher = { request in
+            seen = request
             return .success(2)
         }
 
         await model.refresh()
 
-        XCTAssertEqual(asked, ["Kong", "gateway"], "the fetch is for the team on screen, not a guess")
+        XCTAssertEqual(seen?.org, "Kong", "the fetch is for the team on screen, not a guess")
+        XCTAssertEqual(seen?.slug, "gateway")
         XCTAssertEqual(model.message, "Synced 2 members.")
         XCTAssertFalse(model.isRefreshing)
     }
@@ -390,7 +431,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
             )),
         ], active: "team-a")
         let model = model()
-        model.refresher = { _, _, _ in
+        model.refresher = { _ in
             // The human switches profile while the fetch is out.
             let store = self.store()
             _ = try? store.use(profileID: "team-b", expectedRevision: store.snapshot().revision)
@@ -407,7 +448,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
         try seed([profile(id: "team", name: "Gateway", context: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "ann")]))], active: "team")
         let model = model()
         var called = false
-        model.refresher = { _, _, _ in
+        model.refresher = { _ in
             called = true
             return .success(1)
         }
@@ -421,7 +462,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
         try seed([profile(id: "team", name: "Gateway", context: TeamContext(memberSource: .githubTeam))], active: "team")
         let model = model()
         var called = false
-        model.refresher = { _, _, _ in
+        model.refresher = { _ in
             called = true
             return .success(1)
         }
@@ -430,5 +471,89 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
 
         XCTAssertFalse(called, "no org or slug: there is no team to ask for")
         XCTAssertEqual(model.message, "Enter the GitHub organization for the team.")
+    }
+
+    func testTheRefreshRequestIsFrozenAtClickTimeWithTheProfilesRevision() async throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .githubTeam,
+            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+        ))], active: "team")
+        let model = model()
+        var seen: TeamRosterRequest?
+        model.refresher = { request in
+            seen = request
+            return .success(1)
+        }
+
+        await model.refresh()
+
+        XCTAssertEqual(seen?.profileID, "team", "the answer says which profile asked for it")
+        XCTAssertEqual(seen?.revision, store().snapshot().revision,
+                       "and which file the page was showing, so a later file refuses it")
+    }
+
+    /// The page's guard can only stop a late answer from being *shown*. The write itself has to
+    /// refuse it, or a roster fetched for one moment lands on a file the person has since changed.
+    func testARefreshAnswerLandingOnAMovedFileWritesNothing() async throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .githubTeam,
+            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+        ))], active: "team")
+        let model = model()
+        var recorded: TeamMemberSync.RecordResult?
+        model.refresher = { request in
+            // Something else writes the same file while the read is out: a second tab, another
+            // page, a reminder. The answer is still about the file this request read.
+            let store = self.store()
+            var document = store.snapshot().document
+            document.profiles[0].name = "Renamed meanwhile"
+            _ = try? store.applyProfiles(document, expectedRevision: store.snapshot().revision)
+            recorded = try? TeamMemberSync.record(
+                logins: ["ann", "bob"],
+                org: request.org,
+                slug: request.slug,
+                at: Date(),
+                store: store,
+                profileID: request.profileID,
+                expectedRevision: request.revision,
+                expectedActiveProfileID: request.profileID
+            )
+            return .failure(TeamRosterRefreshFailure("The team configuration changed while the read was out; nothing was written."))
+        }
+
+        await model.refresh()
+
+        XCTAssertEqual(recorded, .superseded, "the write refuses a file that moved under the request")
+        XCTAssertEqual(store().snapshot().document.profiles.first { $0.id == "team" }?.teamContext?.githubTeam?.logins, [],
+                       "nothing was written")
+        XCTAssertEqual(model.message, "The team configuration changed while the read was out; nothing was written.")
+    }
+
+    /// A failed sync is a fact about the team, and it has to survive the page that saw it: a
+    /// reopened page must not read like a team that simply has no members.
+    func testARecordedFailureIsStillVisibleWhenThePageIsReopened() throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .githubTeam,
+            members: [TeamMemberEntry(login: "carol")],
+            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+        ))], active: "team")
+        let store = self.store()
+        let recorded = try TeamMemberSync.recordFailure(
+            reason: "could not read the team: rate limited",
+            org: "Kong",
+            slug: "gateway",
+            at: now,
+            store: store,
+            profileID: "team"
+        )
+        XCTAssertEqual(recorded, .written)
+
+        let reopened = self.model()
+        XCTAssertTrue(reopened.syncSummary.hasPrefix("Last attempt failed"),
+                      "the status line says the last attempt failed, not 'never synced'")
+        XCTAssertTrue(reopened.syncSummary.contains("rate limited"), "and why")
+        XCTAssertEqual(reopened.display?.rows.map(\.login), ["carol"],
+                       "the roster falls back to the hand-written list, as a recorded failure means")
+        XCTAssertFalse(reopened.display?.notes.isEmpty ?? true, "the reason travels with the roster too")
     }
 }

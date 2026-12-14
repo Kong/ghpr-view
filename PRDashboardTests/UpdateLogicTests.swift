@@ -6034,3 +6034,165 @@ final class RaftHeldDraftErrorTests: XCTestCase {
         XCTAssertFalse(error.localizedDescription.contains("do not echo this text"), "Raw CLI draft content must not be echoed")
     }
 }
+
+/// A milestone the collection could not read is a question, not "no milestone".
+///
+/// Three places have to agree for that to hold: the raw JSON probe (the only thing that can tell an
+/// explicit `null` from a key the response never sent), the parser that turns a node into a pull
+/// request, and the mention refresh's merge, which used to drop or overwrite the answer entirely.
+final class MilestoneEvidencePathTests: XCTestCase {
+
+    // MARK: - The raw JSON is the only place that can tell `null` from absent
+
+    func testTheRawProbeTellsAnExplicitNullFromAMissingKey() throws {
+        let json = """
+        {"data":{"search":{"nodes":[
+          {"databaseId":1,"number":11,"milestone":{"title":"v2.4"}},
+          {"databaseId":2,"number":12,"milestone":{"title":null}},
+          {"databaseId":3,"number":13,"milestone":null},
+          {"databaseId":4,"number":14}
+        ]}}}
+        """
+        let evidence = GitHubAPIClient.milestoneEvidenceByID(in: Data(json.utf8))
+        XCTAssertEqual(evidence[1], .known)
+        XCTAssertEqual(evidence[2], .unknown, "an object whose title was withheld proves nothing")
+        XCTAssertEqual(evidence[3], .confirmedNone, "only an explicit null is an answer")
+        XCTAssertEqual(evidence[4], .unknown, "a key that was never sent is not an answer")
+    }
+
+    func testAFieldErrorAnywhereOnTheMilestonePathCounts() {
+        let deep = #"{"data":{},"errors":[{"message":"x","path":["pr_0","pullRequest","milestone","title"]}]}"#
+        XCTAssertTrue(GitHubAPIClient.milestoneErrorSeen(in: Data(deep.utf8)),
+                      "a failure reported for the subfield is still a failure to read the milestone")
+        let other = #"{"data":{},"errors":[{"message":"x","path":["pr_0","pullRequest","labels"]}]}"#
+        XCTAssertFalse(GitHubAPIClient.milestoneErrorSeen(in: Data(other.utf8)))
+        XCTAssertFalse(GitHubAPIClient.milestoneErrorSeen(in: Data(#"{"data":{}}"#.utf8)))
+    }
+
+    func testOnlyAliasesWhoseEveryFailureIsTheMilestoneAreKept() {
+        let milestoneOnly = #"{"data":{},"errors":[{"message":"x","path":["pr_0","pullRequest","milestone"]}]}"#
+        XCTAssertEqual(GitHubAPIClient.milestoneOnlyErrorAliases(in: Data(milestoneOnly.utf8)), ["pr_0"])
+
+        let mixed = """
+        {"data":{},"errors":[
+          {"message":"x","path":["pr_0","pullRequest","milestone"]},
+          {"message":"y","path":["pr_0","pullRequest","title"]}
+        ]}
+        """
+        XCTAssertEqual(GitHubAPIClient.milestoneOnlyErrorAliases(in: Data(mixed.utf8)), [],
+                       "another field failed too, so the batch's ordinary handling applies")
+    }
+
+    // MARK: - The parser keeps the row and leaves the milestone a question
+
+    func testAPullRequestWhoseMilestoneWasRejectedKeepsItsRowWithUnknownEvidence() throws {
+        let node = try decodeSearchNode()
+        let rejected = GitHubAPIClient.makeSearchPullRequest(
+            from: node, category: .mentioned, excludeFilter: "", milestoneRejected: true
+        )
+        let pr = try XCTUnwrap(rejected, "the row is kept: every other field came back")
+        XCTAssertEqual(pr.milestoneEvidence, .unknown,
+                       "a field the response refused is not 'this pull request has no milestone'")
+        XCTAssertNil(pr.githubMilestone)
+    }
+
+    func testACleanAnswerIsReadThroughTheProbeSoAMissingKeyStaysUnknown() throws {
+        let node = try decodeSearchNode()
+        let missingKey = GitHubAPIClient.makeSearchPullRequest(
+            from: node, category: .mentioned, excludeFilter: "", milestoneEvidence: .unknown
+        )
+        XCTAssertEqual(try XCTUnwrap(missingKey).milestoneEvidence, .unknown)
+
+        let confirmed = GitHubAPIClient.makeSearchPullRequest(
+            from: node, category: .mentioned, excludeFilter: "", milestoneEvidence: .confirmedNone
+        )
+        XCTAssertEqual(try XCTUnwrap(confirmed).milestoneEvidence, .confirmedNone)
+    }
+
+    // MARK: - The mention refresh merge
+
+    func testTheMentionRefreshWritesACleanAnswerButNotARejectedOne() {
+        var old = makePullRequest(id: 1, number: 1)
+        old.githubMilestone = GitHubMilestone(title: "v2.4")
+        old.milestoneEvidence = .known
+
+        var rejected = old
+        rejected.githubMilestone = nil
+        rejected.milestoneEvidence = .unknown
+        var merged = GitHubAPIClient.mergeMentionedRefreshResults(existing: [old], refreshedByID: [1: rejected])
+        XCTAssertEqual(merged.first?.githubMilestone?.title, "v2.4",
+                       "the previous title stays as a label for the view to show")
+        XCTAssertEqual(merged.first?.milestoneEvidence, .unknown, "and it decides nothing this round")
+
+        var cleared = old
+        cleared.githubMilestone = nil
+        cleared.milestoneEvidence = .confirmedNone
+        merged = GitHubAPIClient.mergeMentionedRefreshResults(existing: [old], refreshedByID: [1: cleared])
+        XCTAssertNil(merged.first?.githubMilestone, "a clean 'no milestone' is an answer and replaces the title")
+        XCTAssertEqual(merged.first?.milestoneEvidence, .confirmedNone)
+
+        var moved = old
+        moved.githubMilestone = GitHubMilestone(title: "v3.0")
+        moved.milestoneEvidence = .known
+        merged = GitHubAPIClient.mergeMentionedRefreshResults(existing: [old], refreshedByID: [1: moved])
+        XCTAssertEqual(merged.first?.githubMilestone?.title, "v3.0", "a mention-only pull request can change milestone")
+        XCTAssertEqual(merged.first?.milestoneEvidence, .known)
+    }
+
+    // MARK: - Helpers
+
+    private func decodeSearchNode() throws -> GraphQLResponse.PRNode {
+        let json = """
+        {"data":{"search":{"nodes":[{
+          "number": 11,
+          "title": "Fix the thing",
+          "url": "https://github.com/owner/repo/pull/11",
+          "state": "OPEN",
+          "isDraft": false,
+          "createdAt": "2026-12-01T00:00:00Z",
+          "updatedAt": "2026-12-02T00:00:00Z",
+          "databaseId": 1101,
+          "repository": {"owner": {"login": "owner"}, "name": "repo"}
+        }],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}
+        """
+        let response = try JSONDecoder.githubDecoder.decode(GraphQLResponse.self, from: Data(json.utf8))
+        return try XCTUnwrap(response.data.search.nodes.first)
+    }
+
+    private func makePullRequest(id: Int, number: Int) -> PullRequest {
+        PullRequest(
+            id: id,
+            number: number,
+            title: "PR #\(number)",
+            author: "tester",
+            authorAvatarURL: nil,
+            repositoryOwner: "owner",
+            repositoryName: "repo",
+            url: URL(string: "https://github.com/owner/repo/pull/\(number)")!,
+            state: .open,
+            isDraft: false,
+            createdAt: Date(timeIntervalSince1970: 1_713_666_000),
+            updatedAt: Date(timeIntervalSince1970: 1_713_666_108),
+            mergedAt: nil,
+            body: nil,
+            conversationComments: [],
+            lastCommitAt: Date(timeIntervalSince1970: 1_713_666_108),
+            headCommitOid: "abc123",
+            reviewThreads: [],
+            category: .mentioned,
+            hasBaseConflicts: false,
+            ciStatus: .unknown,
+            checkSuccessCount: 0,
+            checkFailureCount: 0,
+            checkPendingCount: 0,
+            githubCIState: nil,
+            myLastReviewState: nil,
+            myLastReviewAt: nil,
+            reviewRequestedAt: nil,
+            myThreadsAllResolved: false,
+            approvalCount: 0,
+            changesRequestedCount: 0,
+            ciExtendedInfo: nil
+        )
+    }
+}
