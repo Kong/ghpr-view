@@ -4453,6 +4453,9 @@ final class GitHubAPIClient: ObservableObject {
             // A response that errored on this field answered nothing, whatever its data says. With
             // no error, a probed answer from the raw JSON is exact (it can tell a missing key from
             // a `null`); without one, the typed node can only tell "no object" from "object".
+            // That last fallback is for the callers that request the field and cannot probe (the
+            // Follow list): there a missing object really is an answer. Every other caller passes
+            // the probe, so an absent key never reaches it.
             milestoneEvidence: milestoneRejected
                 ? .unknown
                 : (milestoneEvidence ?? (node.milestone == nil
