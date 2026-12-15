@@ -69,6 +69,26 @@ final class SettingsWindowSaveTests: XCTestCase {
         SettingsWindowSave.installReceipts(views: views, team: team)
     }
 
+    private func wire(
+        _ views: SettingsViewsModel,
+        _ team: SettingsTeamMembersModel,
+        _ profiles: ProfileSettingsModel
+    ) {
+        SettingsWindowSave.installReceipts(views: views, team: team, profiles: profiles)
+    }
+
+    private func profileModel(_ store: ProfileStore) -> ProfileSettingsModel {
+        let model = ProfileSettingsModel(store: store)
+        model.reload()
+        return model
+    }
+
+    private func writeTemporaryPackage(_ data: Data) -> URL {
+        let url = directory.appendingPathComponent("package-\(UUID().uuidString).json")
+        try? data.write(to: url)
+        return url
+    }
+
     private func store(in directory: URL) -> ProfileStore {
         ProfileStore(directory: directory, clock: { self.now })
     }
@@ -114,6 +134,114 @@ final class SettingsWindowSaveTests: XCTestCase {
         let index = try XCTUnwrap(document.profiles.firstIndex { $0.id == "team-kong" })
         document.profiles[index].teamContext?.members = logins.map { TeamMemberEntry(login: $0) }
         return try store.applyProfiles(document, expectedRevision: current.revision).revision
+    }
+
+    // MARK: - The Profiles page shares the same file
+
+    func testACreateOnTheProfilesPageDoesNotMakeADirtyRosterLookStale() throws {
+        let store = store()
+        try seed(into: store)
+        let team = rosterModel(store)
+        dirtRoster(team)
+        let views = catalogModel(store)
+        let profiles = profileModel(store)
+        wire(views, team, profiles)
+
+        profiles.beginCreate()
+        profiles.updateForm {
+            $0.id = "team-ops"
+            $0.name = "Team Ops"
+        }
+        XCTAssertTrue(profiles.violations.isEmpty)
+        profiles.saveForm()
+        XCTAssertNil(profiles.form, "the create committed")
+
+        XCTAssertNil(
+            SettingsWindowSave(views: views, team: team).run(),
+            "the roster draft was based on the revision the create replaced, so it must not be stale"
+        )
+        XCTAssertEqual(members(store, "team-kong"), ["ann", "bob"])
+        XCTAssertFalse(team.hasChanges)
+    }
+
+    func testAnOutsideWriteStillRefusesTheRosterWithProfilesWired() throws {
+        let store = store()
+        try seed(into: store)
+        let team = rosterModel(store)
+        dirtRoster(team)
+        let views = catalogModel(store)
+        let profiles = profileModel(store)
+        wire(views, team, profiles)
+
+        let outside = ProfileStore(directory: directory, clock: { self.now })
+        var document = outside.snapshot().document
+        document.profiles.append(Profile(id: "outside", name: "Outside", kind: .personal))
+        _ = try outside.applyProfiles(document, expectedRevision: outside.snapshot().revision)
+
+        XCTAssertEqual(SettingsWindowSave(views: views, team: team).run(), .team)
+        XCTAssertEqual(members(store, "team-kong"), ["ann"], "the refused roster was not written")
+        XCTAssertTrue(team.hasChanges, "the draft stays in hand")
+    }
+
+    func testImportKeepsAnOpenFormAndMovesItsBaseToWhatTheImportReplaced() throws {
+        let store = store()
+        try seed(into: store)
+        let profiles = profileModel(store)
+        let package = try store.exportPackage(profileID: "team-kong")
+        profiles.chooseImportFile = { self.writeTemporaryPackage(package) }
+
+        profiles.beginCreate()
+        profiles.updateForm {
+            $0.id = "mine"
+            $0.name = "Mine"
+        }
+        profiles.importFromFile()
+
+        XCTAssertNotNil(profiles.form, "an import appends a profile; it must not close the open form")
+        XCTAssertEqual(profiles.form?.name, "Mine", "the typed values survive")
+
+        profiles.saveForm()
+        XCTAssertNil(profiles.form, "the form's base advanced with the import")
+        let ids = store.snapshot().document.profiles.map(\.id)
+        XCTAssertTrue(ids.contains("team-kong-imported"), "the import landed as its own profile")
+        XCTAssertTrue(ids.contains("mine"), "and the form's profile saved on top of it")
+    }
+
+    func testImportAfterAnOutsideWriteLeavesTheOpenFormStale() throws {
+        let store = store()
+        try seed(into: store)
+        let profiles = profileModel(store)
+        let package = try store.exportPackage(profileID: "team-kong")
+        profiles.chooseImportFile = { self.writeTemporaryPackage(package) }
+
+        profiles.beginCreate()
+        profiles.updateForm {
+            $0.id = "mine"
+            $0.name = "Mine"
+        }
+
+        let outside = ProfileStore(directory: directory, clock: { self.now })
+        var document = outside.snapshot().document
+        document.profiles.append(Profile(id: "outside", name: "Outside", kind: .personal))
+        _ = try outside.applyProfiles(document, expectedRevision: outside.snapshot().revision)
+
+        profiles.importFromFile()
+        XCTAssertNotNil(profiles.form)
+        XCTAssertTrue(
+            store.snapshot().document.profiles.contains { $0.id == "team-kong-imported" },
+            "the import really appended; a failed import must fail this test, not pass it"
+        )
+        XCTAssertTrue(
+            profiles.message?.contains("Imported") == true,
+            "the page reported a successful import: \(profiles.message ?? "nil")"
+        )
+
+        profiles.saveForm()
+        XCTAssertNotNil(
+            profiles.form,
+            "the import replaced a revision this form never saw, so the form still refuses"
+        )
+        XCTAssertFalse(store.snapshot().document.profiles.contains { $0.id == "mine" })
     }
 
     // MARK: - Saving what the window owns

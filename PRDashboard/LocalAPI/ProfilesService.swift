@@ -283,7 +283,7 @@ enum ProfilesService {
             return .failure(code: .invalidRequest, message: "package is not valid UTF-8.")
         }
         do {
-            let (snapshot, importedID) = try store.importProfile(data)
+            let (snapshot, importedID, _) = try store.importProfile(data)
             onWritten(snapshot)
             return .success(
                 profiles: payload(from: snapshot, now: now),

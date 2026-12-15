@@ -721,7 +721,7 @@ struct SettingsContent: View {
             // here never makes the other page's draft look stale — and a revision neither page saw
             // still does. The wiring is one shared function (also driven by the tests) that only
             // connects them when both resolve to the same `profiles.json`.
-            SettingsWindowSave.installReceipts(views: model, team: teamMembers)
+            SettingsWindowSave.installReceipts(views: model, team: teamMembers, profiles: profileSettings)
         }
         .sheet(isPresented: $showPATSwitchSheet) { patSwitchSheet }
         .confirmationDialog(
@@ -2335,16 +2335,50 @@ struct SettingsWindowSave {
     /// the files hold identical bytes and so an identical revision. Both the window's `onAppear`
     /// and the regression tests call this one function, so a test exercises the production wiring
     /// rather than a copy of it.
-    static func installReceipts(views: SettingsViewsModel?, team: SettingsTeamMembersModel) {
-        guard let views,
-              SettingsViewsModel.sameProfilesFile(views.profilesFileURL, team.profilesFileURL) else {
-            return
+    static func installReceipts(
+        views: SettingsViewsModel?,
+        team: SettingsTeamMembersModel,
+        profiles: ProfileSettingsModel? = nil
+    ) {
+        let viewsURL = views?.profilesFileURL
+        let teamURL = team.profilesFileURL
+        let profilesURL = profiles?.profilesFileURL
+
+        // Installed from `onAppear`, which can run more than once; clearing first stops a second
+        // pass from stacking adopters onto the closures.
+        views?.onOwnWrite = nil
+        team.onOwnWrite = nil
+        profiles?.onOwnWrite = nil
+
+        // Every pair is connected only when both pages resolve to the same `profiles.json`. A
+        // matching revision is not proof of a shared file, so the file check comes first.
+        if let views {
+            views.onOwnWrite = { [weak team, weak profiles] before, written in
+                if SettingsViewsModel.sameProfilesFile(viewsURL, teamURL) {
+                    team?.adoptOwnWrite(from: before, to: written)
+                }
+                if SettingsViewsModel.sameProfilesFile(viewsURL, profilesURL) {
+                    profiles?.adoptOwnWrite(from: before, to: written)
+                }
+            }
         }
-        team.onOwnWrite = { [weak views] before, written in
-            views?.adoptOwnWrite(from: before, to: written)
+        team.onOwnWrite = { [weak views, weak profiles] before, written in
+            if SettingsViewsModel.sameProfilesFile(teamURL, viewsURL) {
+                views?.adoptOwnWrite(from: before, to: written)
+            }
+            if SettingsViewsModel.sameProfilesFile(teamURL, profilesURL) {
+                profiles?.adoptOwnWrite(from: before, to: written)
+            }
         }
-        views.onOwnWrite = { [weak team] before, written in
-            team?.adoptOwnWrite(from: before, to: written)
+        if let profiles {
+            profiles.onOwnWrite = { [weak views, weak team] before, written in
+                if SettingsViewsModel.sameProfilesFile(profilesURL, viewsURL) {
+                    views?.adoptOwnWrite(from: before, to: written)
+                }
+                if SettingsViewsModel.sameProfilesFile(profilesURL, teamURL) {
+                    team?.adoptOwnWrite(from: before, to: written)
+                }
+            }
         }
     }
 

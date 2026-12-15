@@ -76,6 +76,22 @@ final class ProfileSettingsModel: ObservableObject {
     private var formRevision: UInt64 = 0
     private let store: ProfileStore
 
+    /// The `profiles.json` this page writes, for proving the Settings window's pages share a file.
+    var profilesFileURL: URL? { store.fileURL }
+
+    /// Called once this page's own write has committed, with the revision that write replaced and
+    /// the one it produced. The window's other pages write the same file; handing them this pair
+    /// keeps their drafts from looking stale after a write the person just made here.
+    var onOwnWrite: ((_ before: UInt64, _ written: UInt64) -> Void)?
+
+    /// Moves this page's base onto a revision the same window wrote, and only when the page is
+    /// based on the revision that write replaced. Any other base means something this page never
+    /// saw also moved the file, and the next save still has to be refused as stale.
+    func adoptOwnWrite(from before: UInt64, to written: UInt64) {
+        if currentRevision == before { currentRevision = written }
+        if formRevision == before { formRevision = written }
+    }
+
     /// Handed the document that was just written, so the app adopts the same bytes the store
     /// committed (the panel's accent bar, the status menu's list) instead of re-reading a file that
     /// may have moved on since.
@@ -225,6 +241,9 @@ final class ProfileSettingsModel: ObservableObject {
             }
             // Adopt the bytes that were just committed: the panel's bar and the status menu show
             // what the store actually wrote, not a second read that could have moved on.
+            // The receipt goes out before the re-read so it names this transaction, not anything
+            // that landed after it.
+            onOwnWrite?(formRevision, snapshot.revision)
             adoptCommittedProfiles?(snapshot.document)
             self.form = nil
             self.editingID = nil
@@ -244,6 +263,15 @@ final class ProfileSettingsModel: ObservableObject {
         do {
             let data = try Data(contentsOf: url)
             let result = try store.importProfile(data)
+            // An import appends a profile without replacing anything, so it has no expected
+            // revision of its own. The store reports the revision it actually replaced under its
+            // lock; that is the only base another page may safely adopt.
+            onOwnWrite?(result.replacedRevision, result.snapshot.revision)
+            // Import can run while a create/edit form is open. The form's typing survives, and its
+            // pinned base advances only when it was based on exactly what the import replaced.
+            if form != nil, formRevision == result.replacedRevision {
+                formRevision = result.snapshot.revision
+            }
             adoptCommittedProfiles?(result.snapshot.document)
             message = String(localized: "Imported “\(result.importedID)” as a new profile. Notifications are off for it.")
             reload()

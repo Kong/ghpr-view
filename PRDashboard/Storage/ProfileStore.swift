@@ -711,7 +711,9 @@ final class ProfileStore {
     /// roster in a single click. A collision therefore gets a new id rather than the old profile's
     /// grave.
     @discardableResult
-    func importProfile(_ data: Data) throws -> (snapshot: ProfilesSnapshot, importedID: String) {
+    func importProfile(
+        _ data: Data
+    ) throws -> (snapshot: ProfilesSnapshot, importedID: String, replacedRevision: UInt64) {
         let package: Package
         do {
             package = try ProfilesCodec.decode(package: data)
@@ -740,18 +742,23 @@ final class ProfileStore {
             imported.badgePolicy = BadgePolicy(includeViewIds: [], countMode: .default)
         }
 
+        var replacedRevision: UInt64 = 0
         let snapshot: ProfilesSnapshot
         do {
-            snapshot = try mutate(expectedRevision: nil, materialiseWithoutChange: true) { current, _ in
-                let takenIDs = Set(current.profiles.map(\.id))
-                let takenNames = Set(current.profiles.map(\.name))
+            snapshot = try mutate(expectedRevision: nil, materialiseWithoutChange: true) { document, current in
+                // The revision this import is about to replace, read under the same lock as the
+                // write. A Settings window uses it to tell its other page "this was this window's
+                // write", instead of letting that page call the move an outside edit.
+                replacedRevision = current.revision
+                let takenIDs = Set(document.profiles.map(\.id))
+                let takenNames = Set(document.profiles.map(\.name))
                 var candidate = imported
                 // Both collisions are decided independently: a package whose id is free but whose
                 // name is taken still needs a name that reads differently, or the list shows two
                 // identical names and the person cannot tell which is theirs.
                 candidate.id = Self.uniqueIdentifier(base: imported.id, taken: takenIDs)
                 candidate.name = Self.uniqueName(base: imported.name, taken: takenNames)
-                var next = current
+                var next = document
                 next.profiles.append(candidate)
                 // Activating someone else's setup unasked is a surprise; §2.7 keeps imports inactive.
                 return next
@@ -761,7 +768,7 @@ final class ProfileStore {
             throw ProfilesStoreError.importRejected(violations)
         }
         let importedID = snapshot.document.profiles.last?.id ?? imported.id
-        return (snapshot, importedID)
+        return (snapshot, importedID, replacedRevision)
     }
 
     private static func uniqueIdentifier(base: String, taken: Set<String>) -> String {
