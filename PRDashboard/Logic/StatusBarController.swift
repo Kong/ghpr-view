@@ -12,6 +12,13 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     private let onMarkAllAsRead: () -> Void
     private let defaultPopoverBehavior: NSPopover.Behavior
     private var latestPRList: PRList = .empty
+    /// The profile list the status-item right-click splices in at its top. `nil` — or a provider
+    /// that returns `nil` — keeps the menu exactly as it was before profiles existed, which is what
+    /// one profile should look like.
+    var profileSectionProvider: (() -> ProfileMenuContent?)?
+    /// The profile items' action targets. `NSMenuItem.target` is weak and the menu is rebuilt on
+    /// every right-click, so the previous targets stay here until the next menu replaces them.
+    private var retainedProfileTargets: [AnyObject] = []
 
     private var eventMonitor: Any?
     private var hoverDetailVisibilityObserver: NSObjectProtocol?
@@ -83,6 +90,16 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         // override the explicit state set on the mark-all item below.
         menu.autoenablesItems = false
 
+        // The profile list sits at the very top: switching is the one thing people reach for in a
+        // menu about many profiles, and a flat list is one aim away.
+        if let section = profileSectionProvider?() {
+            retainedProfileTargets = section.retained
+            for item in section.items {
+                menu.addItem(item)
+            }
+            menu.addItem(NSMenuItem.separator())
+        }
+
         // Version info
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
@@ -148,6 +165,13 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         } else {
             togglePopover(sender)
         }
+    }
+
+    /// Ends the status-item menu if it is still tracking. A menu command that opens a window calls
+    /// this so the panel is not opened behind a menu that is closing.
+    func closeMenu() {
+        statusItem.menu?.cancelTracking()
+        statusItem.menu = nil
     }
 
     private func setupEventMonitor() {

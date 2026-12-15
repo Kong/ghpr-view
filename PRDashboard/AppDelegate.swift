@@ -321,6 +321,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.prManager?.markAllAuthoredReviewCommentsRead()
             }
         )
+        // The status-item right-click shares the panel's list: one set of items, one active mark,
+        // one `switchProfile` entry behind every choice. The list is spliced into the top of the
+        // menu rather than hidden behind a submenu.
+        statusBarController?.profileSectionProvider = { [weak self] in
+            guard let self else { return nil }
+            return ProfileSwitchMenu.makeContent(model: self.profilePill) { [weak self] in
+                self?.statusBarController?.closeMenu()
+                self?.presentationCoordinator?.present(.settings(.profiles))
+            }
+        }
         panelInteraction.onRequestClose = { [weak self] in
             guard let statusBar = self?.statusBarController else { return }
             statusBar.hidePopover(statusBar, restoringFocus: true)
@@ -976,6 +986,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                             revision: recorded?.writtenRevision
                         ))
                     }
+                },
+                adoptCommittedProfiles: { [weak self] document in
+                    // The page hands over the document it just wrote, so the accent bar and the
+                    // status menu adopt exactly those bytes instead of re-reading a file that may
+                    // have moved on since.
+                    self?.adoptCommittedProfiles(document)
                 }
             )
             let hostingController = NSHostingController(rootView: settingsView)

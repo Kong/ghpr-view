@@ -64,6 +64,10 @@ struct SavedViewsFilterRail: View {
     /// not saved yet would promise something the panel does not do.
     var keyHint: ((String) -> Int?)? = nil
     var drag: RailDragSupport? = nil
+    /// Draw the glass pill at its destination even when the slots change (a Profile switch). Set by
+    /// the menu bar's cross-dissolve; Settings' preview and ordinary in-Profile changes leave it off
+    /// so the pill slides.
+    var snapFrames: Bool = false
 
     private let cellSpacing: CGFloat = 2
     private let inkInset: CGFloat = 8
@@ -129,7 +133,8 @@ struct SavedViewsFilterRail: View {
                     hovered: hoveredID,
                     pressed: pressedID,
                     reduceMotion: reduceMotion,
-                    increasedContrast: contrast == .increased
+                    increasedContrast: contrast == .increased,
+                    snapFrames: snapFrames
                 )
                 .allowsHitTesting(false)
             }

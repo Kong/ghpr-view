@@ -10,16 +10,6 @@ import Foundation
 // store owns `createdAt` / `updatedAt` (see `ProfilesCodec`), and nothing in this file reads a
 // clock, an environment or a file.
 
-enum ProfileKind: String, Codable, Sendable, CaseIterable {
-    case personal
-    case team
-}
-
-enum NotificationMode: String, Codable, Sendable, CaseIterable {
-    case normal
-    case focusMute = "focus_mute"
-}
-
 // MARK: Inactive behaviour
 
 /// What a non-active profile is allowed to do. Every default is the quiet option: a profile
