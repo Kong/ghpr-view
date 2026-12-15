@@ -392,17 +392,15 @@ struct MonitorCISnapshot: Codable, Equatable {
 
 // MARK: - CI requiredness for notification delivery
 
-/// How firmly one failed check is known not to block the merge. Three values and no more, because
-/// "unknown" is the absence of a value: guessing either way is how a required failure gets silenced or
-/// an optional one starts nagging.
+/// What the rollup said about one failed check. Two values and no more, because "unknown" is the
+/// absence of a value: guessing either way is how a required failure gets silenced, or an optional one
+/// starts nagging. A rollup that omits `isRequired` is unknown even when it is `UNSTABLE` — that state
+/// describes the merge, not this check's requiredness.
 enum CIFailureRequiredness: Equatable, Sendable {
     /// GitHub said the check is required. It stays deliverable.
     case required
     /// The rollup answered `isRequired: false` for this check.
     case optional
-    /// Requiredness is unknown, but the rollup is `UNSTABLE` — a state GitHub reports only when every
-    /// required check passed and a non-required one failed.
-    case notRequired
 }
 
 enum CIFailureClassification {
@@ -411,10 +409,13 @@ enum CIFailureClassification {
     /// caller keeps the failure deliverable.
     ///
     /// The event names the check the monitor saw. A GraphQL check run or status context keeps its node
-    /// id (`check-…`, `status-…`), which is the rollup entry's own id. An Actions job carries
-    /// `job-<REST id>`, and that REST id is the rollup entry's `databaseID` — the same join
-    /// `SavedViewDetailJoin` uses. A job borrows an entry only when exactly one entry for the same head
-    /// carries that `databaseID`; two candidates is an ambiguity, not a match.
+    /// id (`check-…`, `status-…`), which is the rollup entry's own id.
+    ///
+    /// An Actions job carries `job-<REST job id>`, and that number is **not** a check-run id: the job's
+    /// own entry in the same capture holds the check-run id parsed from its `check_run_url`
+    /// (`databaseID`). So a job resolves in two hops — job id → that job's check-run id → the rollup
+    /// entry with the same check-run id for the same head — and any hop with zero or several candidates
+    /// is unknown, not a guess.
     static func requiredness(
         checkID: String?,
         headOID: String?,
@@ -428,22 +429,34 @@ enum CIFailureClassification {
             guard let entryHead = entry.headOID else { return true }
             return entryHead == headOID
         }
-        guard let entry = matchedEntry(checkID: checkID, in: entries) else { return nil }
+        guard let entry = matchedEntry(checkID: checkID, in: entries, jobs: capture.checks) else { return nil }
         switch entry.isRequired {
         case .some(true):
             return .required
         case .some(false):
             return .optional
         case .none:
-            return capture.rollupState?.uppercased() == "UNSTABLE" ? .notRequired : nil
+            return nil
         }
     }
 
-    private static func matchedEntry(checkID: String?, in entries: [MonitorCheckRun]) -> MonitorCheckRun? {
+    private static func matchedEntry(
+        checkID: String?,
+        in entries: [MonitorCheckRun],
+        jobs: [MonitorCheckRun]
+    ) -> MonitorCheckRun? {
         guard let checkID, !checkID.isEmpty else { return nil }
         if checkID.hasPrefix("job-") {
-            guard let databaseID = Int(checkID.dropFirst("job-".count)) else { return nil }
-            let matches = entries.filter { $0.databaseID == databaseID }
+            // `job-<REST job id>` names the job entry itself. Its `databaseID` is the check-run id the
+            // capture parsed from that job's `check_run_url`; two jobs pointing at one check run is an
+            // ambiguity (a re-run leaves both), so neither may borrow the entry.
+            let jobsByID = jobs.filter { $0.origin == .actionsJob && $0.id == checkID }
+            guard jobsByID.count == 1, let checkRunID = jobsByID[0].databaseID else { return nil }
+            // A re-run leaves several jobs pointing at one check run; the entry could then describe
+            // another attempt, so no job is allowed to borrow it.
+            let claimants = jobs.filter { $0.origin == .actionsJob && $0.databaseID == checkRunID }
+            guard claimants.count == 1 else { return nil }
+            let matches = entries.filter { $0.databaseID == checkRunID }
             return matches.count == 1 ? matches[0] : nil
         }
         let matches = entries.filter { $0.id == checkID }
@@ -929,6 +942,23 @@ struct PRActivityAccountState: Codable, Equatable {
     var digest: DigestSchedulerState
     /// Coverage of the most recent discovery pass, keyed per origin search.
     var discoveryCoverage: MonitorDiscoveryCoverage?
+    /// Source events this account's own CI captures proved are non-required failures. Persisted so a
+    /// later batch, an automatic or manual retry, and a recovered pending batch all read the same
+    /// decision after the capture that proved it is gone. An event that was never proved simply stays
+    /// out of this set, which keeps it deliverable.
+    ///
+    /// Optional rather than an empty set so a history written before this field existed still decodes:
+    /// synthesized `Codable` decodes a missing key as nil for an `Optional`, and would throw — turning
+    /// every existing checkpoint into a "corrupt file" — for anything else.
+    var provenNonRequiredCIEventIDs: Set<String>?
+
+    /// The decisions, empty when the field predates this build.
+    var provenNonRequiredCI: Set<String> { provenNonRequiredCIEventIDs ?? [] }
+
+    /// Stores the decisions, writing "nothing proven" as nil so the file does not grow by an empty key.
+    mutating func storeProvenNonRequiredCI(_ ids: Set<String>) {
+        provenNonRequiredCIEventIDs = ids.isEmpty ? nil : ids
+    }
     /// Set once the first complete observation per PR has silently established a baseline.
     var hasEstablishedBaseline: Bool
     var updatedAt: Date
@@ -943,6 +973,7 @@ struct PRActivityAccountState: Codable, Equatable {
         self.actionItems = []
         self.digest = .empty
         self.discoveryCoverage = nil
+        self.provenNonRequiredCIEventIDs = nil
         self.hasEstablishedBaseline = false
         self.updatedAt = updatedAt
     }

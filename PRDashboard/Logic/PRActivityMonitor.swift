@@ -1489,6 +1489,7 @@ final class PRActivityMonitor: ObservableObject {
         stop()
         viewer = nil
         state = nil
+        latestCICaptures = [:]
         storeErrorMessage = nil
         publish()
     }
@@ -1620,6 +1621,8 @@ final class PRActivityMonitor: ObservableObject {
         }
 
         let targets = observationTargets(from: candidate.monitoredPRs, now: now)
+        // A pass that observes nothing captured nothing: the old evidence belongs to an earlier round.
+        latestCICaptures = [:]
         var newEvents: [PRActivityEvent] = []
         if !targets.isEmpty {
             let outcome = await acquisition.fetchMonitorObservations(
@@ -1629,9 +1632,8 @@ final class PRActivityMonitor: ObservableObject {
             )
             guard passGeneration == generation else { return }
             apply(observations: outcome, to: &candidate, viewer: identity, newEvents: &newEvents, now: now)
-            // Keep the same pass's CI evidence for the delivery decision below. Only the PRs this pass
-            // actually captured are replaced; a capture that stopped coming back is dropped rather than
-            // reused, because a stale head would answer about a revision nobody is looking at.
+            // Keep this pass's CI evidence, and only this pass's: a capture is replaced every pass, so a
+            // head that is no longer read cannot answer about a revision nobody is looking at.
             latestCICaptures = Dictionary(
                 outcome.captures.map { ($0.prNodeID, $0) },
                 uniquingKeysWith: { first, _ in first }
@@ -1654,6 +1656,8 @@ final class PRActivityMonitor: ObservableObject {
             viewer: identity,
             now: now
         )
+        // After the items exist, so this pass's new failures are judged too.
+        absorbProvenNonRequiredCI(in: &candidate, now: now)
         candidate.events.append(contentsOf: newEvents)
         candidate.actionItems = PRActivityEngine.retireActionItems(
             candidate.actionItems,
@@ -1959,7 +1963,7 @@ final class PRActivityMonitor: ObservableObject {
         // the app-wide switch, and the active profile's `notificationMode`. `focus_mute` silences
         // *delivery* only — the pass that got here has already observed, recorded events and
         // committed state, so collection keeps running and unmuting resumes on the next digest.
-        guard let state else { return }
+        guard var state = state else { return }
         if !configuration.notificationsEnabled || notificationMode() != .normal {
             // The events are still recorded — with the reason they were held — because the Activity
             // Center's `All Events` is where a person goes to ask "what did I miss, and why".
@@ -1972,6 +1976,16 @@ final class PRActivityMonitor: ObservableObject {
             return
         }
         let now = clock()
+        // Fold this round's capture into the account before deciding. A digest can run before the next
+        // observation, and the decision must not depend on that ordering.
+        if !latestCICaptures.isEmpty {
+            let before = state.provenNonRequiredCI
+            absorbProvenNonRequiredCI(in: &state, now: now)
+            if state.provenNonRequiredCI != before {
+                state.updatedAt = now
+                guard commit(state) else { return }
+            }
+        }
         let windowElapsed = state.digest.lastAutoDigestAt.map { now.timeIntervalSince($0) >= Self.digestWindow } ?? true
         let available = channels.filter(\.isAvailable)
         guard !available.isEmpty else { return }
@@ -2148,10 +2162,26 @@ final class PRActivityMonitor: ObservableObject {
                     state: current,
                     at: clock()
                 )
+                // Persist the narrower coverage before anything is sent. A first channel that fails, or
+                // a restart before the retry, must not put an event already proven intercepted back
+                // into the batch: the stored batch is what a retry reads.
+                if let trimmed = PRActivityEngine.deliverableBatch(
+                    batch,
+                    invalidated: Set(nonRequiredCI.keys),
+                    events: current.events,
+                    items: current.actionItems
+                ), trimmed.coveredEventIDs != batch.coveredEventIDs {
+                    commitBookkeeping(for: sendAccount) { candidate in
+                        guard let index = candidate.digest.batches.firstIndex(where: { $0.id == batchID }) else { return }
+                        candidate.digest.batches[index].coveredEventIDs = trimmed.coveredEventIDs
+                        candidate.digest.batches[index].entries = trimmed.entries
+                    }
+                    continue
+                }
             }
             guard let sendable = PRActivityEngine.deliverableBatch(
                 batch,
-                invalidated: invalidated.union(nonRequiredCI.keys),
+                invalidated: invalidated.union(Set(nonRequiredCI.keys)),
                 events: current.events,
                 items: current.actionItems
             ) else {
@@ -2236,15 +2266,18 @@ final class PRActivityMonitor: ObservableObject {
         var result: [String: NotificationSuppressionReason] = [:]
         for id in eventIDs {
             guard let event = eventsByID[id], event.kind == .ciCheckFailed else { continue }
-            let requiredness = CIFailureClassification.requiredness(
+            // A decision already persisted for this account counts even without this round's capture;
+            // a fresh capture can only prove it again.
+            if state.provenNonRequiredCI.contains(id) {
+                result[id] = .optionalCI
+                continue
+            }
+            if CIFailureClassification.requiredness(
                 checkID: event.revision.checkID,
                 headOID: event.revision.headOID,
                 capture: latestCICaptures[event.prNodeID]
-            )
-            switch requiredness {
-            case .some(.optional): result[id] = .optionalCI
-            case .some(.notRequired): result[id] = .notRequiredCI
-            case .some(.required), .none: continue
+            ) == .optional {
+                result[id] = .optionalCI
             }
         }
         return result
@@ -2277,6 +2310,30 @@ final class PRActivityMonitor: ObservableObject {
         }
         guard !events.isEmpty else { return }
         record(events, date, state.account)
+    }
+
+    /// Persists the CI failures this pass's own captures proved are non-required, keyed by source event
+    /// and scoped to this account. New batches, automatic retries, manual retries and recovered pending
+    /// batches all read this set, so a decision survives the capture that produced it.
+    private func absorbProvenNonRequiredCI(in candidate: inout PRActivityAccountState, now: Date) {
+        guard !latestCICaptures.isEmpty else { return }
+        let eventsByID = Dictionary(candidate.events.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var proven = candidate.provenNonRequiredCI
+        // The ring eventually evicts events; a decision about one of them is dead weight.
+        proven.formIntersection(eventsByID.keys)
+        for item in candidate.actionItems where item.isActionable(now: now) {
+            for id in item.pendingEventIDs {
+                guard let event = eventsByID[id], event.kind == .ciCheckFailed else { continue }
+                if CIFailureClassification.requiredness(
+                    checkID: event.revision.checkID,
+                    headOID: event.revision.headOID,
+                    capture: latestCICaptures[event.prNodeID]
+                ) == .optional {
+                    proven.insert(id)
+                }
+            }
+        }
+        candidate.storeProvenNonRequiredCI(proven)
     }
 
     /// Records already-covered events as intercepted, keeping the ledger key they will need if the same

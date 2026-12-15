@@ -269,6 +269,32 @@ final class PRActivityModelsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), data, "The mismatched file remains untouched for diagnosis")
     }
 
+    /// A history written before the non-required CI decision existed must still decode. An
+    /// `Optional` decodes a missing key as nil; a non-optional one would throw and the store would
+    /// report the user's own checkpoint as a corrupt file.
+    func testAStateWrittenBeforeTheNonRequiredCIDecisionStillDecodes() throws {
+        var state = PRActivityAccountState(account: account(), updatedAt: Date())
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        var json = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: try encoder.encode(state)) as? [String: Any]
+        )
+        json.removeValue(forKey: "provenNonRequiredCIEventIDs")
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(
+            PRActivityAccountState.self,
+            from: try JSONSerialization.data(withJSONObject: json)
+        )
+        XCTAssertTrue(decoded.provenNonRequiredCI.isEmpty, "an absent field means nothing was proven")
+
+        state.storeProvenNonRequiredCI(["evt-ci"])
+        XCTAssertEqual(state.provenNonRequiredCI, ["evt-ci"])
+        state.storeProvenNonRequiredCI([])
+        XCTAssertNil(state.provenNonRequiredCIEventIDs, "an empty decision set is not written")
+    }
+
     func testAccountIdentityUsesEndpointAndNodeIDButIgnoresLoginChanges() {
         let account = self.account(nodeID: "U_SAME", login: "old-name", endpoint: "https://ghe.example.com/api/graphql")
         let renamed = self.account(nodeID: "U_SAME", login: "new-name", endpoint: "https://ghe.example.com/api/graphql")

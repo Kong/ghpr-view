@@ -1366,6 +1366,149 @@ final class PRActivityMonitorTests: XCTestCase {
                        "A covered event attaches to its own PR, not the entry that is iterating")
     }
 
+    /// The decision is stored with the account, so a later round that no longer has the capture cannot
+    /// put the same failure back into a new batch.
+    func testAProvenNonRequiredCIFailureStaysInterceptedAfterTheCaptureIsGone() async throws {
+        let ciEvent = ciFailureEvent(id: "evt-ci", checkID: "job-4321")
+        var state = PRActivityAccountState(
+            account: MonitorAccountKey(endpoint: "", viewerNodeID: viewer.nodeID, login: viewer.login),
+            updatedAt: now
+        )
+        state.events = [ciEvent]
+        state.actionItems = [
+            makeItem(id: "item-ci", reason: .authoredPRCIFailure, action: .fixCI, eventIDs: [ciEvent.id])
+        ]
+        state.monitoredPRs = [makeMonitoredPR()]
+
+        let channel = deliveredChannel()
+        let (monitor, _) = makeMonitor(configuration: .default, channels: [channel])
+        monitor.onNotificationDecisions = { _, _, _ in }
+        monitor.setStateForTesting(state, viewer: viewer)
+        monitor.setCICapturesForTesting([
+            ciCapture(entries: [rollupEntry(id: "check-900", databaseID: 8123, isRequired: false)],
+                      jobs: [jobEntry(id: "job-4321", checkRunID: 8123)])
+        ])
+
+        monitor.runDigestForTesting()
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(channel.attemptCount, 0, "nothing to deliver: the only failure is non-required")
+        XCTAssertEqual(monitor.currentStateForTesting()?.provenNonRequiredCI ?? [], [ciEvent.id],
+                       "the decision is persisted with the account")
+
+        // Next round: the capture is gone. Without the stored decision this would become "unknown" and
+        // ship on the next window.
+        monitor.setCICapturesForTesting([])
+        now = now.addingTimeInterval(PRActivityMonitor.digestWindow + 300)
+        monitor.runDigestForTesting()
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(channel.attemptCount, 0, "a missing capture never resurrects a proven interception")
+        XCTAssertTrue(monitor.currentStateForTesting()?.digest.batches.isEmpty ?? false)
+    }
+
+    /// The decision belongs to the account that made it: a second account monitoring the same pull
+    /// request and head does not inherit it and still gets the failure.
+    func testAProvenNonRequiredCIDecisionDoesNotCrossAccounts() async throws {
+        let ciEvent = ciFailureEvent(id: "evt-ci", checkID: "job-4321")
+        let accountA = MonitorAccountKey(endpoint: "", viewerNodeID: "U_A", login: "a@example.com")
+        let accountB = MonitorAccountKey(endpoint: "", viewerNodeID: "U_B", login: "b@example.com")
+
+        var stateA = PRActivityAccountState(account: accountA, updatedAt: now)
+        stateA.events = [ciEvent]
+        stateA.actionItems = [
+            makeItem(id: "item-ci", reason: .authoredPRCIFailure, action: .fixCI, eventIDs: [ciEvent.id])
+        ]
+        stateA.monitoredPRs = [makeMonitoredPR()]
+        stateA.provenNonRequiredCIEventIDs = [ciEvent.id]
+
+        let channel = deliveredChannel()
+        let (monitor, _) = makeMonitor(configuration: .default, channels: [channel])
+        var recorded: [NotificationEvent] = []
+        monitor.onNotificationDecisions = { events, _, _ in recorded.append(contentsOf: events) }
+        monitor.setStateForTesting(stateA, viewer: viewer)
+        monitor.setCICapturesForTesting([])
+
+        // Same event ids, same head, other account, no capture and no stored decision.
+        var stateB = stateA
+        stateB.account = accountB
+        stateB.provenNonRequiredCIEventIDs = nil
+        monitor.setStateForTesting(stateB, viewer: viewer)
+        monitor.runDigestForTesting()
+        await waitForDelivery(channel)
+
+        XCTAssertEqual(Set(recorded.compactMap(\.sourceEventID)), ["evt-ci"],
+                       "account B has no evidence, so the failure stays deliverable for it")
+        XCTAssertTrue(recorded.allSatisfy { event in event.deliveries.contains { $0.outcome.isSent } })
+    }
+
+    /// A batch queued before the evidence arrived is narrowed on disk, so a failed first channel or a
+    /// restart cannot put the proven failure back into the retry.
+    func testAQueuedBatchPersistsTheNarrowedCoverage() async throws {
+        let ciEvent = ciFailureEvent(id: "evt-ci", checkID: "job-4321")
+        let reviewEvent = storedEvent(id: "evt-review", kind: .reviewRequested)
+        var state = PRActivityAccountState(
+            account: MonitorAccountKey(endpoint: "", viewerNodeID: viewer.nodeID, login: viewer.login),
+            updatedAt: now
+        )
+        state.events = [ciEvent, reviewEvent]
+        state.actionItems = [
+            makeItem(id: "item-ci", reason: .authoredPRCIFailure, action: .fixCI, eventIDs: [ciEvent.id]),
+            makeItem(id: "item-review", reason: .reviewRequestedDirectly, action: .review, eventIDs: [reviewEvent.id])
+        ]
+        state.monitoredPRs = [makeMonitoredPR()]
+        // Built before this pass's capture existed: it still covers both events.
+        state.digest.batches = [
+            DigestBatch(
+                id: "batch-queued",
+                createdAt: now,
+                entries: [
+                    DigestEntry(
+                        prNodeID: "PR_42",
+                        reference: reference,
+                        title: "Add feature",
+                        reasons: [.authoredPRCIFailure, .reviewRequestedDirectly],
+                        actionKinds: [.fixCI, .review],
+                        changeKinds: [.ciCheckFailed, .reviewRequested],
+                        eventCount: 2,
+                        actionItemIDs: ["item-ci", "item-review"],
+                        evidenceURLs: []
+                    )
+                ],
+                coveredEventIDs: [ciEvent.id, reviewEvent.id],
+                coveredActionItemIDs: ["item-ci", "item-review"],
+                omittedEntryCount: 0,
+                deliveries: [
+                    DigestDelivery(
+                        channel: .macOS,
+                        status: .pending,
+                        attemptedAt: nil,
+                        completedAt: nil,
+                        receipt: nil,
+                        failureMessage: nil,
+                        targetWorkspace: nil,
+                        targetUserID: nil
+                    )
+                ]
+            )
+        ]
+
+        let channel = deliveredChannel()
+        let (monitor, _) = makeMonitor(configuration: .default, channels: [channel])
+        monitor.onNotificationDecisions = { _, _, _ in }
+        monitor.setStateForTesting(state, viewer: viewer)
+        monitor.setCICapturesForTesting([
+            ciCapture(entries: [rollupEntry(id: "check-900", databaseID: 8123, isRequired: false)],
+                      jobs: [jobEntry(id: "job-4321", checkRunID: 8123)])
+        ])
+
+        monitor.runDigestForTesting()
+        await waitForDelivery(channel)
+
+        let stored = try XCTUnwrap(monitor.currentStateForTesting()?.digest.batches.first { $0.id == "batch-queued" })
+        XCTAssertEqual(stored.coveredEventIDs, [reviewEvent.id],
+                       "the narrowed coverage is what a retry reads, not the original pair")
+        XCTAssertEqual(channel.attemptCount, 1, "and the rest of the batch still went out")
+    }
+
     // MARK: - What may appear in the ledger
 
     /// Only a channel that returned a receipt becomes a `sent` row. The system sound rides on the macOS
@@ -1445,13 +1588,10 @@ final class PRActivityMonitorTests: XCTestCase {
             .required
         )
 
-        // No `isRequired` in the answer: only an UNSTABLE rollup proves the remaining failures are
-        // non-required, because GitHub reports it only when every required check passed.
+        // No `isRequired` in the answer stays unknown. `UNSTABLE` describes the merge, not this
+        // check's requiredness, so it must not turn a failure into an intercepted one.
         let unstable = ciCapture(entries: [rollupEntry(id: "check-900", isRequired: nil)], rollupState: "UNSTABLE")
-        XCTAssertEqual(
-            CIFailureClassification.requiredness(checkID: "check-900", headOID: "sha1", capture: unstable),
-            .notRequired
-        )
+        XCTAssertNil(CIFailureClassification.requiredness(checkID: "check-900", headOID: "sha1", capture: unstable))
         let clean = ciCapture(entries: [rollupEntry(id: "check-900", isRequired: nil)], rollupState: "CLEAN")
         XCTAssertNil(CIFailureClassification.requiredness(checkID: "check-900", headOID: "sha1", capture: clean))
 
@@ -1461,32 +1601,41 @@ final class PRActivityMonitorTests: XCTestCase {
                      "a capture taken for another head answers about another revision")
     }
 
-    /// An Actions job's identity is `job-<REST id>`; the rollup entry it belongs to carries the same
-    /// number as `databaseID`. The join needs that number *and* a single candidate for the same head.
-    func testAnActionsJobJoinsItsRollupEntryByDatabaseID() {
-        let capture = ciCapture(entries: [
-            rollupEntry(id: "check-900", databaseID: 4321, isRequired: false),
-            rollupEntry(id: "check-901", name: "lint", databaseID: 9999, isRequired: true)
-        ])
+    /// An Actions job's identity is `job-<REST job id>`; the rollup joins on the **check-run** id from
+    /// that job's `check_run_url`, which is a different number. Two hops, and an ambiguity at either one
+    /// is unknown rather than a guess.
+    func testAnActionsJobJoinsItsRollupEntryByItsCheckRunID() {
+        let capture = ciCapture(
+            entries: [
+                rollupEntry(id: "check-900", databaseID: 8123, isRequired: false),
+                rollupEntry(id: "check-901", name: "lint", databaseID: 9999, isRequired: true)
+            ],
+            jobs: [jobEntry(id: "job-4321", checkRunID: 8123), jobEntry(id: "job-4322", checkRunID: 9999)]
+        )
         XCTAssertEqual(
             CIFailureClassification.requiredness(checkID: "job-4321", headOID: "sha1", capture: capture),
             .optional,
-            "the job borrows the requiredness of the one entry that carries its check-run id"
+            "the job's check-run id — not its own REST id — finds the rollup entry"
         )
         XCTAssertEqual(
-            CIFailureClassification.requiredness(checkID: "job-9999", headOID: "sha1", capture: capture),
+            CIFailureClassification.requiredness(checkID: "job-4322", headOID: "sha1", capture: capture),
             .required
         )
         XCTAssertNil(CIFailureClassification.requiredness(checkID: "job-1234", headOID: "sha1", capture: capture),
-                     "a job with no rollup entry has no requiredness")
-
-        let ambiguous = ciCapture(entries: [
-            rollupEntry(id: "check-900", databaseID: 4321, isRequired: false),
-            rollupEntry(id: "check-902", name: "build (rerun)", databaseID: 4321, isRequired: true)
-        ])
+                     "a job the capture did not read has no requiredness")
         XCTAssertNil(
-            CIFailureClassification.requiredness(checkID: "job-4321", headOID: "sha1", capture: ambiguous),
-            "two candidates for one check-run id is an ambiguity, not a match"
+            CIFailureClassification.requiredness(checkID: "check-8123", headOID: "sha1", capture: capture),
+            "a job's REST id is not a rollup entry id"
+        )
+
+        // A re-run leaves two jobs pointing at one check run: neither may borrow the entry.
+        let rerun = ciCapture(
+            entries: [rollupEntry(id: "check-900", databaseID: 8123, isRequired: false)],
+            jobs: [jobEntry(id: "job-4321", checkRunID: 8123), jobEntry(id: "job-4400", checkRunID: 8123)]
+        )
+        XCTAssertNil(
+            CIFailureClassification.requiredness(checkID: "job-4321", headOID: "sha1", capture: rerun),
+            "two jobs for one check run is an ambiguity, not a match"
         )
     }
 
@@ -1512,10 +1661,13 @@ final class PRActivityMonitorTests: XCTestCase {
         monitor.onNotificationDecisions = { events, _, _ in recorded.append(contentsOf: events) }
         monitor.setStateForTesting(state, viewer: viewer)
         monitor.setCICapturesForTesting([
-            ciCapture(entries: [
-                rollupEntry(id: "check-900", databaseID: 4321, isRequired: false),
-                rollupEntry(id: "check-901", name: "lint", databaseID: 9999, isRequired: true)
-            ])
+            ciCapture(
+                entries: [
+                    rollupEntry(id: "check-900", databaseID: 8123, isRequired: false),
+                    rollupEntry(id: "check-901", name: "lint", databaseID: 9999, isRequired: true)
+                ],
+                jobs: [jobEntry(id: "job-4321", checkRunID: 8123)]
+            )
         ])
 
         monitor.runDigestForTesting()
@@ -2000,8 +2152,36 @@ final class PRActivityMonitorTests: XCTestCase {
         )
     }
 
+    /// One Actions job as the monitor captures it: `id` is `job-<REST job id>`, and the `databaseID`
+    /// the rollup joins on is the **check-run** id parsed from its `check_run_url` — two different numbers.
+    private func jobEntry(
+        id: String,
+        checkRunID: Int,
+        headOID: String? = "sha1"
+    ) -> MonitorCheckRun {
+        MonitorCheckRun(
+            id: id,
+            origin: .actionsJob,
+            name: "build",
+            workflowName: "CI",
+            runID: "500",
+            runAttempt: 1,
+            headOID: headOID,
+            status: "COMPLETED",
+            conclusion: "FAILURE",
+            url: URL(string: "https://api.github.com/repos/o/r/check-runs/\(checkRunID)"),
+            startedAt: nil,
+            completedAt: nil,
+            isRequired: nil,
+            databaseID: MonitorCheckRun.checkRunDatabaseID(
+                from: URL(string: "https://api.github.com/repos/o/r/check-runs/\(checkRunID)")
+            )
+        )
+    }
+
     private func ciCapture(
         entries: [MonitorCheckRun],
+        jobs: [MonitorCheckRun] = [],
         rollupState: String? = nil,
         head: String? = "sha1"
     ) -> MonitorCICapture {
@@ -2009,7 +2189,7 @@ final class PRActivityMonitorTests: XCTestCase {
             prNodeID: "PR_42",
             headOID: head,
             rollupState: rollupState,
-            checks: entries,
+            checks: entries + jobs,
             evaluationChecks: entries
         )
     }
