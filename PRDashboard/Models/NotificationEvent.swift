@@ -88,6 +88,11 @@ struct NotificationEvent: Codable, Equatable, Identifiable, Sendable {
     /// Stable and unique per underlying change. Several channels updating one change share this id,
     /// so a receipt is an update, never a second row.
     let id: String
+    /// The upstream source event this record was produced from — the `PRActivityEvent.id` the digest
+    /// reports in `coveredEventIDs`. The ledger key above is the read/upsert identity; this is what a
+    /// click intersects to find the card that announced a batch. Optional so a record written before
+    /// this field existed still decodes, and so a synthetic event can fall back to `id`.
+    var sourceEventID: String?
     let pr: NotificationEventPR
     let triggeredAt: Date
     let reason: NotificationEventReason
@@ -104,6 +109,7 @@ struct NotificationEvent: Codable, Equatable, Identifiable, Sendable {
 
     init(
         id: String,
+        sourceEventID: String? = nil,
         pr: NotificationEventPR,
         triggeredAt: Date,
         reason: NotificationEventReason,
@@ -115,6 +121,7 @@ struct NotificationEvent: Codable, Equatable, Identifiable, Sendable {
         readAt: Date? = nil
     ) {
         self.id = id
+        self.sourceEventID = sourceEventID
         self.pr = pr
         self.triggeredAt = triggeredAt
         self.reason = reason

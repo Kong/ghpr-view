@@ -127,9 +127,19 @@ enum NotificationTimelineBuilder {
             // A card is read only when every event behind it is: one unread detail is still
             // something the person has not seen, and marking the card read would hide it.
             isRead: group.events.allSatisfy(\.isRead),
-            eventIDs: group.events.map(\.id),
+            // The upstream source ids (what the digest covered), newest first and deduped. The card's
+            // own `id` above is the ledger anchor for read state; these are what a click intersects.
+            eventIDs: orderedSourceEventIDs(of: group.events),
             details: group.events
         )
+    }
+
+    private static func orderedSourceEventIDs(of events: [NotificationEvent]) -> [String] {
+        var seen = Set<String>()
+        return events.compactMap { event in
+            let sourceID = event.sourceEventID ?? event.id
+            return seen.insert(sourceID).inserted ? sourceID : nil
+        }
     }
 }
 

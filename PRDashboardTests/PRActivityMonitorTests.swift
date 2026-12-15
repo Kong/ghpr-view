@@ -1216,6 +1216,113 @@ final class PRActivityMonitorTests: XCTestCase {
         )
     }
 
+    /// Data-contract fix from #63: the monitor must judge `isSelf`/`isBot` from the triggering
+    /// event's actor, not the pull request's author, and record one ledger entry per upstream source
+    /// event so the card can cite the real `PRActivityEvent.id`s the digest covered. A review by
+    /// someone else on the viewer's own PR still reaches Notified, and two same-second comments stay
+    /// two records rather than folding into one row.
+    func testASourceEventPerRecordAndTheCardCitesTheUpstreamDigestIDs() async throws {
+        let first = storedEvent(id: "comment-1", kind: .conversationCommentAdded)
+        let second = storedEvent(id: "comment-2", kind: .conversationCommentAdded)
+        let item = makeItem(id: "item-comment", reason: .authoredPRReviewFeedback, action: .reviewFeedback, eventIDs: [first.id, second.id])
+        var state = PRActivityAccountState(
+            account: MonitorAccountKey(endpoint: "", viewerNodeID: viewer.nodeID, login: viewer.login),
+            updatedAt: now
+        )
+        state.events = [first, second]
+        state.actionItems = [item]
+        // The PR author *is* the viewer, but the triggering actor is somebody else. The old code read
+        // `followedRow.author` here and wrongly hid both events as "self".
+        state.monitoredPRs = [
+            MonitoredPR(
+                prNodeID: "PR_42",
+                reference: reference,
+                origins: [.authored],
+                lifecycle: .open,
+                title: "Add feature",
+                followedRow: pullRequestAuthoredBy(viewer.login),
+                discoveredAt: now,
+                lastObservedAt: now
+            )
+        ]
+
+        let channel = deliveredChannel()
+        let (monitor, _) = makeMonitor(configuration: .default, channels: [channel])
+        var recorded: [NotificationEvent] = []
+        monitor.onNotificationDecisions = { events, _ in recorded.append(contentsOf: events) }
+        monitor.setStateForTesting(state, viewer: viewer)
+
+        monitor.runDigestForTesting()
+        await waitForDelivery(channel)
+
+        XCTAssertEqual(recorded.count, 2, "Two same-second comments are two source records, not one folded row")
+        XCTAssertEqual(Set(recorded.compactMap(\.sourceEventID)), ["comment-1", "comment-2"])
+        XCTAssertEqual(Set(recorded.map(\.id)).count, 2, "Each upstream source gets its own ledger key")
+        XCTAssertTrue(
+            recorded.allSatisfy { !$0.isSelf },
+            "An event authored by someone else is not self, even when the PR author is the viewer"
+        )
+        XCTAssertTrue(recorded.allSatisfy { !$0.isBot })
+
+        let covered = Set(monitor.currentStateForTesting()?.digest.batches.last?.coveredEventIDs ?? [])
+        XCTAssertEqual(covered, ["comment-1", "comment-2"], "The digest covers the real upstream event ids")
+
+        let timeline = NotificationTimelineBuilder.build(events: recorded)
+        let card = try XCTUnwrap(timeline.notified.first, "A delivered event must reach Notified")
+        XCTAssertEqual(card.count, 2)
+        XCTAssertEqual(
+            Set(card.eventIDs), covered,
+            "The card cites the upstream ids the UI intersects with the digest, not the ledger keys"
+        )
+        XCTAssertTrue(
+            Set(recorded.map(\.id)).contains(card.id),
+            "The card id stays the ledger anchor used for read state"
+        )
+        XCTAssertFalse(
+            covered.contains(card.id),
+            "The ledger anchor must never be mistaken for an upstream event id"
+        )
+    }
+
+    /// The gap between two windows, driven through the real digest path: two comments more than the
+    /// merge window apart are delivered in two batches and stay two cards, each citing its own
+    /// upstream id. Delivery time (not the event clock) is what the card groups on.
+    func testARealDigestAcrossTwoWindowsKeepsTheGapAsTwoCards() async throws {
+        let firstEvent = storedEvent(id: "evt-a", kind: .conversationCommentAdded)
+        var state = PRActivityAccountState(
+            account: MonitorAccountKey(endpoint: "", viewerNodeID: viewer.nodeID, login: viewer.login),
+            updatedAt: now
+        )
+        state.events = [firstEvent]
+        state.actionItems = [makeItem(id: "item-a", reason: .authoredPRReviewFeedback, action: .reviewFeedback, eventIDs: [firstEvent.id])]
+        state.monitoredPRs = [makeMonitoredPR()]
+
+        let channel = deliveredChannel()
+        let (monitor, _) = makeMonitor(configuration: .default, channels: [channel])
+        var recorded: [NotificationEvent] = []
+        monitor.onNotificationDecisions = { events, _ in recorded.append(contentsOf: events) }
+        monitor.setStateForTesting(state, viewer: viewer)
+
+        monitor.runDigestForTesting()
+        await waitForDelivery(channel)
+
+        // A second comment arrives well past the window: a fresh batch, a fresh card.
+        now = now.addingTimeInterval(PRActivityMonitor.digestWindow + 300)
+        let secondEvent = storedEvent(id: "evt-b", kind: .conversationCommentAdded)
+        var next = monitor.currentStateForTesting() ?? state
+        next.events.append(secondEvent)
+        next.actionItems.append(makeItem(id: "item-b", reason: .authoredPRReviewFeedback, action: .reviewFeedback, eventIDs: [secondEvent.id]))
+        monitor.setStateForTesting(next, viewer: viewer)
+        monitor.runDigestForTesting()
+        try? await Task.sleep(nanoseconds: 300_000_000)
+
+        XCTAssertEqual(recorded.count, 2, "Each window delivers its own source record")
+        XCTAssertEqual(Set(recorded.compactMap(\.sourceEventID)), ["evt-a", "evt-b"])
+        let timeline = NotificationTimelineBuilder.build(events: recorded)
+        XCTAssertEqual(timeline.notified.count, 2, "A gap wider than the merge window stays two cards")
+        XCTAssertEqual(Set(timeline.notified.flatMap(\.eventIDs)), ["evt-a", "evt-b"])
+    }
+
     func testRemindersCollapseItemsThatShareAnEventAndKeepDistinctEventsSeparate() {
         let shared = makeItem(id: "item-review", reason: .authoredPRReviewFeedback, action: .reviewFeedback, eventIDs: ["event-1"])
         let duplicate = makeItem(id: "item-tracked", reason: .explicitlyTracked, action: .reviewFeedback, eventIDs: ["event-1"])
@@ -1536,6 +1643,44 @@ final class PRActivityMonitorTests: XCTestCase {
             title: "Add feature",
             discoveredAt: now,
             lastObservedAt: now
+        )
+    }
+
+    /// A stored event with a chosen id and kind, from a non-viewer actor, for the source-record tests.
+    private func storedEvent(id: String, kind: PRActivityEventKind) -> PRActivityEvent {
+        PRActivityEvent(
+            id: id,
+            identityKey: "\(kind.rawValue):\(id)",
+            kind: kind,
+            prNodeID: "PR_42",
+            reference: reference,
+            actor: "alice",
+            actorNodeID: "U_ALICE",
+            isFromViewer: false,
+            subjectIsViewer: false,
+            isBotActor: false,
+            containsDirectMention: false,
+            occurredAt: now,
+            url: nil,
+            revision: PRActivityRevision(headOID: "sha1", reviewID: nil),
+            sourceChangeSequence: 1
+        )
+    }
+
+    /// A pull request row whose author is `author`, so a test can set `followedRow.author` to the
+    /// viewer and prove `isSelf` is judged from the event actor instead.
+    private func pullRequestAuthoredBy(_ author: String) -> PullRequest {
+        PullRequest(
+            id: 42, number: 42, title: "Add feature", author: author, authorAvatarURL: nil,
+            repositoryOwner: "owner", repositoryName: "repo",
+            url: URL(string: "https://github.com/owner/repo/pull/42")!,
+            state: .open, isDraft: false, createdAt: now, updatedAt: now,
+            mergedAt: nil, body: nil, conversationComments: [], lastCommitAt: now,
+            headCommitOid: "sha1",
+            reviewThreads: [], category: .authored, hasBaseConflicts: false, ciStatus: .success,
+            checkSuccessCount: 1, checkFailureCount: 0, checkPendingCount: 0, githubCIState: "success",
+            myLastReviewState: nil, myLastReviewAt: nil, reviewRequestedAt: nil,
+            myThreadsAllResolved: false, approvalCount: 0, changesRequestedCount: 0, ciExtendedInfo: nil
         )
     }
 

@@ -2179,20 +2179,50 @@ final class PRActivityMonitor: ObservableObject {
         )
     }
 
-    /// Stable per underlying change: the pass event ids, so a second channel updates this record
-    /// instead of adding a row, and two comments in one second stay two records.
+    /// The ledger key of one record: the single upstream source event. Two comments in one second are
+    /// two sources, so two records; the same source delivered on a second channel is the same key, so
+    /// an update. Never a concatenation — that would fold several sources into one row.
     private func notificationEventID(
         prNodeID: String,
         reason: NotificationEventReason,
-        eventIDs: [String]
+        sourceEventID: String?
     ) -> String {
-        let ids = eventIDs.isEmpty ? ["-"] : eventIDs.sorted()
-        return "\(prNodeID)|\(reason.rawValue)|\(ids.joined(separator: ","))"
+        let source = (sourceEventID?.isEmpty == false) ? sourceEventID! : "-"
+        return "\(prNodeID)|\(reason.rawValue)|\(source)"
     }
 
-    private func isSelfAuthored(_ author: String?) -> Bool {
-        guard let author, let viewerLogin = viewer?.login else { return false }
-        return author.caseInsensitiveCompare(viewerLogin) == .orderedSame
+    /// One `NotificationEvent` per upstream source event, so same-second comments stay independent
+    /// records and a multi-channel receipt upserts one. `isSelf`/`isBot` come from the event's own
+    /// actor, never the pull request's author: a change requested by someone else on the viewer's own
+    /// PR is not "self", and an unknown actor leaves the event in place rather than hiding it.
+    private func notificationEvents(
+        forEventIDs eventIDs: [String],
+        fallbackEventIDs: [String] = [],
+        prNodeID: String,
+        monitored: MonitoredPR,
+        reason: NotificationEventReason,
+        ruleHit: String?,
+        delivery: NotificationDeliveryRecord,
+        at date: Date,
+        eventsByID: [String: PRActivityEvent]
+    ) -> [NotificationEvent] {
+        let ids = eventIDs.isEmpty ? fallbackEventIDs : eventIDs
+        let sources: [String?] = ids.isEmpty ? [nil] : ids.map { Optional($0) }
+        return sources.map { sourceID in
+            let event = sourceID.flatMap { eventsByID[$0] }
+            return NotificationEvent(
+                id: notificationEventID(prNodeID: prNodeID, reason: reason, sourceEventID: sourceID),
+                sourceEventID: sourceID,
+                pr: notificationPR(monitored),
+                triggeredAt: date,
+                reason: reason,
+                ruleHit: ruleHit,
+                isSelf: event?.isFromViewer ?? false,
+                isBot: event?.isBotActor ?? false,
+                deliveries: [delivery],
+                resolution: .active
+            )
+        }
     }
 
     /// Records that these items were held, with the reason. Called only at the points where the
@@ -2205,23 +2235,22 @@ final class PRActivityMonitor: ObservableObject {
     ) {
         guard let record = onNotificationDecisions, !items.isEmpty else { return }
         let delivery = NotificationDeliveryRecord(channel: .macOS, outcome: .suppressed(suppression))
-        let events = items.compactMap { item -> NotificationEvent? in
+        let eventsByID = Dictionary(state.events.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var events: [NotificationEvent] = []
+        for item in items {
             guard let monitored = state.monitoredPRs.first(where: { $0.prNodeID == item.prNodeID }) else {
-                return nil
+                continue
             }
-            let reason = notificationReason(for: item.reasons)
-            let author = monitored.followedRow?.author
-            return NotificationEvent(
-                id: notificationEventID(prNodeID: item.prNodeID, reason: reason, eventIDs: item.eventIDs),
-                pr: notificationPR(monitored),
-                triggeredAt: date,
-                reason: reason,
+            events.append(contentsOf: notificationEvents(
+                forEventIDs: item.eventIDs,
+                prNodeID: item.prNodeID,
+                monitored: monitored,
+                reason: notificationReason(for: item.reasons),
                 ruleHit: item.reasons.map(\.rawValue).sorted().joined(separator: ", "),
-                isSelf: isSelfAuthored(author),
-                isBot: PRActivityEngine.isBotLogin(author),
-                deliveries: [delivery],
-                resolution: .active
-            )
+                delivery: delivery,
+                at: date,
+                eventsByID: eventsByID
+            ))
         }
         guard !events.isEmpty else { return }
         record(events, date)
@@ -2240,28 +2269,24 @@ final class PRActivityMonitor: ObservableObject {
         guard let record = onNotificationDecisions, !entries.isEmpty else { return }
         let channelName: NotificationChannel = channel == .slack ? .slack : .macOS
         let outcome = NotificationDeliveryRecord.Outcome.sent(receipt: receipt.messageTimestamp ?? batch.id)
+        let eventsByID = Dictionary(state.events.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let delivery = NotificationDeliveryRecord(channel: channelName, outcome: outcome)
         var events: [NotificationEvent] = []
         for entry in entries {
             guard let monitored = state.monitoredPRs.first(where: { $0.prNodeID == entry.prNodeID }) else { continue }
-            let reason = notificationReason(for: entry.reasons)
             let eventIDs = entry.actionItemIDs.flatMap { id in
                 state.actionItems.first { $0.id == id }?.eventIDs ?? []
             }
-            let author = monitored.followedRow?.author
-            events.append(NotificationEvent(
-                id: notificationEventID(
-                    prNodeID: entry.prNodeID,
-                    reason: reason,
-                    eventIDs: eventIDs.isEmpty ? batch.coveredEventIDs : eventIDs
-                ),
-                pr: notificationPR(monitored),
-                triggeredAt: date,
-                reason: reason,
+            events.append(contentsOf: notificationEvents(
+                forEventIDs: eventIDs,
+                fallbackEventIDs: batch.coveredEventIDs,
+                prNodeID: entry.prNodeID,
+                monitored: monitored,
+                reason: notificationReason(for: entry.reasons),
                 ruleHit: entry.reasons.map(\.rawValue).sorted().joined(separator: ", "),
-                isSelf: isSelfAuthored(author),
-                isBot: PRActivityEngine.isBotLogin(author),
-                deliveries: [NotificationDeliveryRecord(channel: channelName, outcome: outcome)],
-                resolution: .active
+                delivery: delivery,
+                at: date,
+                eventsByID: eventsByID
             ))
         }
         guard !events.isEmpty else { return }
