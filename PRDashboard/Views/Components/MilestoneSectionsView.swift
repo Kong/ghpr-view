@@ -24,15 +24,24 @@ struct MilestoneSectionsView: View {
     let now: Date
     var calendar: Calendar = .current
     var isFilterActive: Bool = false
+    var phase: SavedViewPhase = .ready
     let rowContent: (MilestoneRowViewData) -> AnyView
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let sources = MilestoneSectionsMessages.sourcesNotice(for: phase) {
+                notice(sources, identifier: "milestone-sources-incomplete")
+            }
+            if let unknown = MilestoneSectionsMessages.membershipNotice(for: phase) {
+                notice(unknown, identifier: "milestone-membership-unknown")
+            }
             if data.groupingMayBeIncomplete {
                 incompleteNotice
             }
             if data.sections.isEmpty {
-                emptyState
+                if let empty = MilestoneSectionsMessages.emptyState(for: phase, isFilterActive: isFilterActive) {
+                    emptyState(empty.title, detail: empty.detail)
+                }
             } else {
                 ForEach(data.sections) { section in
                     sectionView(section)
@@ -44,7 +53,9 @@ struct MilestoneSectionsView: View {
 
     private var incompleteNotice: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("Grouping may be incomplete: milestone evidence was not read for \(data.unplacedRowCount) open PR(s).")
+            if data.unplacedRowCount > 0 {
+                Text("Grouping may be incomplete: milestone evidence was not read for \(data.unplacedRowCount) open PR(s).")
+            }
             if data.droppedTrackedMilestones > 0 {
                 Text("\(data.droppedTrackedMilestones) tracked milestone(s) could not be placed.")
             }
@@ -54,12 +65,19 @@ struct MilestoneSectionsView: View {
         .accessibilityIdentifier("milestone-grouping-incomplete")
     }
 
-    private var emptyState: some View {
+    private func notice(_ text: String, identifier: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .accessibilityIdentifier(identifier)
+    }
+
+    private func emptyState(_ title: String, detail: String?) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(isFilterActive ? "No PRs match this filter" : "No milestones yet")
+            Text(title)
                 .font(.system(size: 12, weight: .medium))
-            if !isFilterActive {
-                Text("Milestones appear here when a tracked milestone exists or a collected open PR belongs to one.")
+            if let detail {
+                Text(detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -83,7 +101,7 @@ struct MilestoneSectionsView: View {
 
             if !isCollapsed {
                 if section.rows.isEmpty {
-                    Text(isFilterActive ? "No PRs match this filter" : "No open PRs in this milestone yet.")
+                    Text(MilestoneSectionsMessages.sectionEmptyMessage(isFilterActive: isFilterActive))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.leading, 16)
@@ -144,5 +162,53 @@ struct MilestoneSectionsView: View {
         .padding(.horizontal, 4)
         .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
         .contentShape(Rectangle())
+    }
+}
+
+/// The loading and emptiness wording the Milestones section layer shows, shared by the menu bar
+/// panel and the Workspace window.
+///
+/// Keeping the decisions as pure functions lets both surfaces (and their tests) agree that an
+/// unknown membership is never drawn as "no milestones", and that partial sources keep their
+/// notice while the sections that are known still render.
+enum MilestoneSectionsMessages {
+    static let noMilestones = "No milestones yet"
+    static let noMilestonesDetail = "Milestones appear here when a tracked milestone exists or a collected open PR belongs to one."
+    static let filteredEmpty = "No PRs match this filter"
+    static let membershipUnknown = "This view's PRs are unknown right now"
+    static let partialEmpty = "No PRs in the data collected so far."
+    static let sectionEmpty = "No open PRs in this milestone yet."
+
+    static func sourcesNotice(for phase: SavedViewPhase) -> String? {
+        if case .incomplete(let sources) = phase, !sources.isEmpty {
+            return "Some sources were not read: \(sources.joined(separator: ", "))"
+        }
+        return nil
+    }
+
+    static func membershipNotice(for phase: SavedViewPhase) -> String? {
+        phase == .membershipUnknown ? membershipUnknown : nil
+    }
+
+    static func emptyState(
+        for phase: SavedViewPhase,
+        isFilterActive: Bool
+    ) -> (title: String, detail: String?)? {
+        if isFilterActive { return (filteredEmpty, nil) }
+        switch phase {
+        case .membershipUnknown:
+            // The unknown notice above already says the state.
+            return nil
+        case .incomplete:
+            return (partialEmpty, nil)
+        case .ready:
+            return (noMilestones, noMilestonesDetail)
+        case .notYetEvaluated, .loading, .failed:
+            return (noMilestones, noMilestonesDetail)
+        }
+    }
+
+    static func sectionEmptyMessage(isFilterActive: Bool) -> String {
+        isFilterActive ? filteredEmpty : sectionEmpty
     }
 }

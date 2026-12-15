@@ -99,7 +99,7 @@ struct SavedViewWorkspaceView: View {
         let phase = columns?.phase ?? model.unevaluatedPhase
         return Group {
             if currentViewID == BuiltinViews.milestonesID, phase.showsMilestoneSections {
-                milestoneRows(model.milestones(for: currentViewID) ?? .empty)
+                milestoneRows(model.milestones(for: currentViewID) ?? .empty, phase: phase)
             } else {
                 switch phase {
                 case .notYetEvaluated:
@@ -133,7 +133,7 @@ struct SavedViewWorkspaceView: View {
         }
     }
 
-    private func milestoneRows(_ data: MilestoneViewData) -> some View {
+    private func milestoneRows(_ data: MilestoneViewData, phase: SavedViewPhase) -> some View {
         ScrollView {
             MilestoneSectionsView(
                 data: data,
@@ -141,10 +141,29 @@ struct SavedViewWorkspaceView: View {
                 collapseState: $milestoneCollapseState,
                 now: Date(),
                 isFilterActive: !model.milestoneFilter(for: currentViewID).isEmpty,
-                rowContent: { row in AnyView(rowView(row.savedViewRow)) }
+                phase: phase,
+                rowContent: { row in AnyView(milestoneRowView(row)) }
             )
             .padding(8)
         }
+    }
+
+    private func milestoneRowView(_ row: MilestoneRowViewData) -> some View {
+        let saved = row.savedViewRow
+        let open = { model.open(saved.ref, in: currentViewID) }
+        return Group {
+            if let pr = model.matchedMilestonePR(for: row.snapshot) {
+                PRRowView(pr: pr, onOpen: open, onOpenJira: { _ in }, onCopyURL: {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(saved.url.absoluteString, forType: .string)
+                }, isPinned: saved.isPinned, showJiraTicket: false,
+                savedViewBlockers: saved.blockers)
+            } else {
+                ExternalSavedPRRow(row: saved, onOpen: open)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("workspace-row-\(saved.ref.identifier)")
     }
 
     private func rowsList(_ rows: [SavedViewRow]) -> some View {

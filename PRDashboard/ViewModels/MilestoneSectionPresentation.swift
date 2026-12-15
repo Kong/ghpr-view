@@ -278,3 +278,62 @@ enum MilestoneDueLabel {
         return "Due in \(days)d"
     }
 }
+
+/// Builds one round's Milestones sections from the shared evaluation and the builder's winning
+/// observations.
+///
+/// The shared evaluation knows the winning observation of each pull request; its answer is reused
+/// rather than judging the list's first copy. When membership is withheld because some rows could
+/// not be placed, the sections that are still known keep their cards by judging just their winning
+/// rows through the same engine entry.
+@MainActor
+enum MilestoneRoundBuilder {
+    static func make(
+        runtime: SavedViewsRuntime,
+        profile: Profile?,
+        snapshot: LocalSnapshot?,
+        evaluation: SavedViewsEvaluation,
+        profileRules: BlockerRules,
+        viewer: ViewerContext?,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> MilestoneViewData {
+        let milestoneDefinition = profile?.views.first(where: { $0.id == BuiltinViews.milestonesID })
+        let milestoneRules = milestoneDefinition?.blockerRules.resolved(defaults: profileRules) ?? profileRules
+        var evaluations: [String: SavedViewEvaluationInput] = [:]
+        if let milestoneView = evaluation.views.first(where: { $0.id == BuiltinViews.milestonesID }),
+           milestoneView.membershipKnown {
+            for pr in milestoneView.prs {
+                evaluations["\(pr.repository)#\(pr.number)"] = SavedViewEvaluationInput(
+                    stageRaw: pr.stageRaw,
+                    actorRaw: pr.actorRaw,
+                    blockers: pr.blockers
+                )
+            }
+        } else if let viewer {
+            let winners = runtime.milestoneSections(
+                profile: profile,
+                snapshot: snapshot,
+                profileViewRows: [],
+                evaluations: [:]
+            )
+            let winningRows = winners.sections.flatMap { $0.rows.map(\.snapshot) }
+            evaluations = runtime.evaluations(
+                headers: winningRows,
+                rules: milestoneRules,
+                viewer: viewer,
+                now: now,
+                calendar: calendar
+            )
+        }
+        let result = runtime.milestoneSections(
+            profile: profile,
+            snapshot: snapshot,
+            profileViewRows: [],
+            evaluations: evaluations,
+            observationRound: { _ in nil },
+            isBlocked: { _ in false }
+        )
+        return MilestoneViewData(result)
+    }
+}

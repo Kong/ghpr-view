@@ -235,6 +235,9 @@ final class SavedViewsAppContext {
             snapshotRow: { [weak self] repository, number in
                 self?.lastRowIndex?.pullRequest(repository: repository, number: number)
             },
+            milestoneSnapshotRow: { [weak self] snapshot in
+                self?.lastRowIndex?.pullRequest(matching: snapshot)
+            },
             // The bar comes from the list this round saved, through the same adapter Settings uses:
             // one arrangement, produced once, read at draw time so a reload moves the bar with it.
             // One producer: the same `menuBarSlots` the status item reads.

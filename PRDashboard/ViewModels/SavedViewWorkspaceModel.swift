@@ -180,6 +180,13 @@ final class SavedViewWorkspaceModel: ObservableObject {
         rowIndex?.pullRequest(repository: row.ref.repository, number: row.ref.number)
     }
 
+    /// The pull request behind a Milestones row's winning observation, or nil when this round did
+    /// not carry that exact observation. The shared lookup keeps the last copy per key, which can be
+    /// older than the observation the sections chose.
+    func matchedMilestonePR(for snapshot: LocalPRSnapshot) -> PullRequest? {
+        rowIndex?.pullRequest(matching: snapshot)
+    }
+
     func roundDidChange() {
         revision &+= 1
     }

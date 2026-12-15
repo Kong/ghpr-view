@@ -46,6 +46,9 @@ struct PRPanelSavedViewsContext {
     /// the card draws it as not collected. Association is looked up here, once per row, and never
     /// re-derived in the view.
     var snapshotRow: ((_ repository: String, _ number: Int) -> PullRequest?)? = nil
+    /// The native pull request matching a Milestones row's winning observation. Milestones chooses
+    /// the newest copy of a pull request, which need not be the copy `snapshotRow` kept for the key.
+    var milestoneSnapshotRow: ((_ snapshot: LocalPRSnapshot) -> PullRequest?)? = nil
     /// The bar the saved list implies, in slot order.
     ///
     /// Produced by `PinnedSlotsAdapter.slots(from:)` from the list this round actually saved — the
@@ -537,7 +540,8 @@ struct PRPanelMilestoneBody: View {
             profileID: context.profileID(),
             collapseState: $collapseState,
             now: Date(),
-            isFilterActive: !view.filter.isEmpty,
+            isFilterActive: !view.filter.isEmpty || priorityIdentities != nil,
+            phase: view.phase,
             rowContent: rowContent
         )
     }
@@ -546,7 +550,7 @@ struct PRPanelMilestoneBody: View {
         let saved = row.savedViewRow
         let identifier = saved.ref.identifier
         let content: AnyView
-        if let matched = context.snapshotRow?(row.snapshot.repository, row.snapshot.number),
+        if let matched = context.milestoneSnapshotRow?(row.snapshot),
            let native = context.nativeRow {
             content = native(saved, matched, { onTogglePin(saved.ref) })
         } else {

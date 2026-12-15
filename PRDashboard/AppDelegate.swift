@@ -1270,7 +1270,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Milestones sections come from the same pass's local cache and the same profile's
         // milestone bindings. Blocking is the existing engine's judgement for this profile's
         // Milestones view, not a second rule set invented here.
-        let milestones = milestonesRound(local: local, document: document)
+        let milestones = milestonesRound(local: local, document: document, evaluation: evaluation)
         // One index for the round: both surfaces query the same table.
         context.refresh(
             evaluation: evaluation,
@@ -1317,34 +1317,21 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// Blockers are read from the existing `BlockerEngine` output for the active profile's
     /// Milestones view; the UI never re-judges a row. No request is made here: rows come from the
     /// cache the round already holds and counters from the milestone cache.
-    private func milestonesRound(local: LocalSnapshot, document: ProfilesDocument) -> MilestoneViewData {
+    private func milestonesRound(
+        local: LocalSnapshot,
+        document: ProfilesDocument,
+        evaluation: SavedViewsEvaluation
+    ) -> MilestoneViewData {
         let activeProfile = document.profile(id: document.activeProfileID)
         let profileRules = activeProfile?.defaultBlockerRules ?? BlockerRules()
-        let milestoneRules: BlockerRules
-        if let definition = activeProfile?.views.first(where: { $0.id == BuiltinViews.milestonesID }) {
-            milestoneRules = definition.blockerRules.resolved(defaults: profileRules)
-        } else {
-            milestoneRules = profileRules
-        }
-        let viewer = local.auth.username.map { ViewerContext(login: $0) }
-        var evaluations: [String: SavedViewEvaluationInput] = [:]
-        if let viewer {
-            let headers = SavedViewsRuntime.allRows(in: local)
-            evaluations = savedViewsRuntime.evaluations(
-                headers: headers,
-                rules: milestoneRules,
-                viewer: viewer,
-                now: Date(),
-                calendar: .current
-            )
-        }
-        let result = savedViewsRuntime.milestoneSections(
+        return MilestoneRoundBuilder.make(
+            runtime: savedViewsRuntime,
             profile: activeProfile,
             snapshot: local,
-            profileViewRows: [],
-            evaluations: evaluations
+            evaluation: evaluation,
+            profileRules: profileRules,
+            viewer: local.auth.username.map { ViewerContext(login: $0) }
         )
-        return MilestoneViewData(result)
     }
 
     /// Team Ops for this round: the snapshots come from the pass the evaluation already described
