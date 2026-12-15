@@ -94,4 +94,19 @@ final class InputSuggestionsTests: XCTestCase {
             "synced roster, then the draft's own edits, then collected authors — all sorted"
         )
     }
+
+    /// Reviewers are the one login the header rows cannot give: they come from the cache the Views
+    /// runtime already evaluates, and they join the same list instead of earning a second one.
+    func testReviewersAreOfferedWithAuthorsAndTheCachedRoster() {
+        let source = InputCandidateSource(
+            authors: ["alice"],
+            reviewers: ["bob", "Alice"],
+            cachedTeams: [.init(org: "Kong", slug: "core", logins: ["carol"])]
+        )
+        XCTAssertEqual(
+            source.members(inTeamSlug: "core", organization: "Kong"),
+            ["Alice", "bob", "carol"],
+            "a roster login, a requested/verdict reviewer and an author are one list; the reviewer's spelling wins, as it is the one seen first"
+        )
+    }
 }

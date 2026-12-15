@@ -24,6 +24,10 @@ struct CandidateField: View {
     /// Runs when the person submits (Return) or picks a row, so a caller can start work the same
     /// way the plain field did on `.onSubmit`.
     var submit: (() -> Void)?
+    /// Runs when a row is picked, with the picked text. A caller whose field means more than "fill
+    /// the text in" uses this instead of `submit`: picking a milestone title, for one, records that
+    /// title rather than starting the number lookup a Return in the same field starts.
+    var onChoose: ((String) -> Void)?
     /// Runs when the field gains or loses focus. The milestone editor starts its number lookup on
     /// the way out, which is work a plain `@FocusState` used to own in that view.
     var focusChanged: ((Bool) -> Void)?
@@ -70,7 +74,13 @@ struct CandidateField: View {
             ForEach(matches, id: \.self) { candidate in
                 Button {
                     text = candidate
-                    submit?()
+                    // Choosing is not typing: when the caller gave the choice its own meaning, the
+                    // submit path (which reads the field as the person left it) is not run.
+                    if let onChoose {
+                        onChoose(candidate)
+                    } else {
+                        submit?()
+                    }
                 } label: {
                     Text(candidate)
                         .lineLimit(1)

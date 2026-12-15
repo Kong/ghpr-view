@@ -60,6 +60,7 @@ final class SettingsNavigation: ObservableObject {
         milestoneSuggestions: SettingsViewsModel.MilestoneSuggestionProvider? = nil,
         milestoneOrganizations: SettingsViewsModel.OrganizationSuggestionProvider? = nil,
         milestoneRepositories: SettingsViewsModel.RepositorySuggestionProvider? = nil,
+        directory: InputDirectory? = nil,
         onSaved: (() -> Void)?
     ) -> SettingsViewsModel {
         if let storedViewsModel { return storedViewsModel }
@@ -69,6 +70,7 @@ final class SettingsNavigation: ObservableObject {
             milestoneSuggestions: milestoneSuggestions,
             milestoneOrganizations: milestoneOrganizations,
             milestoneRepositories: milestoneRepositories,
+            directory: directory,
             onSaved: onSaved
         )
         storedViewsModel = model
@@ -204,6 +206,9 @@ struct SettingsView: View {
     var milestoneOrganizations: SettingsViewsModel.OrganizationSuggestionProvider? = nil
     /// Injected by the app so the Repository field narrows to one organization's repositories.
     var milestoneRepositories: SettingsViewsModel.RepositorySuggestionProvider? = nil
+    /// Injected by the app so the Organization and Milestone fields can refresh the account's real
+    /// directories. Nil leaves them on the local lists, which is what an unsigned build shows.
+    var directory: InputDirectory? = nil
     /// Injected by the app so the Team page's fields can offer organizations, team slugs and logins
     /// the app has already seen. Asked when the window appears; never per keystroke.
     var inputCandidates: (() -> InputCandidateSource)? = nil
@@ -232,6 +237,7 @@ struct SettingsView: View {
                         milestoneSuggestions: milestoneSuggestions,
                         milestoneOrganizations: milestoneOrganizations,
                         milestoneRepositories: milestoneRepositories,
+                        directory: directory,
                         teamRosterRefresher: teamRosterRefresher,
                         adoptCommittedProfiles: adoptCommittedProfiles)
             .onAppear(perform: loadCurrentSettings)
@@ -607,6 +613,9 @@ struct SettingsContent: View {
     var milestoneOrganizations: SettingsViewsModel.OrganizationSuggestionProvider? = nil
     /// Injected by the app so the Repository field narrows to one organization's repositories.
     var milestoneRepositories: SettingsViewsModel.RepositorySuggestionProvider? = nil
+    /// Injected by the app so the Organization and Milestone fields can refresh the account's real
+    /// directories. Nil leaves both fields on their local lists.
+    var directory: InputDirectory? = nil
     /// Injected by the app so the Team page can ask for a roster without reaching GitHub itself.
     var teamRosterRefresher: TeamRosterRefresher? = nil
     /// Handed the document a profile write just committed, so the panel's accent bar and the status
@@ -728,6 +737,7 @@ struct SettingsContent: View {
                 milestoneSuggestions: milestoneSuggestions,
                 milestoneOrganizations: milestoneOrganizations,
                 milestoneRepositories: milestoneRepositories,
+                directory: directory,
                 onSaved: onSavedViewsChanged
             )
             viewsModel = model
@@ -735,6 +745,10 @@ struct SettingsContent: View {
             // The Team page reads and writes the same profiles file, so its fetch entry point is
             // handed over here rather than found by the page itself.
             teamMembers.refresher = teamRosterRefresher
+            // Its Organization and Team fields read the same account directories the milestone
+            // editor does — one session cache, not a second one per page.
+            teamMembers.directory = directory
+            teamMembers.restoreDirectoryCache()
             // Same reasoning for its text fields: one read of local state per window, not a
             // request per keystroke.
             teamMembers.candidateSource = inputCandidates?() ?? InputCandidateSource()
@@ -1669,9 +1683,20 @@ final class SettingsViewsModel: ObservableObject {
         guard let editor, editor.kind == .milestone, let provider = milestoneSuggestionProvider else {
             return []
         }
+        // A repository the person has not confirmed is still being typed: asking for its milestones
+        // would query the wrong repository on every keystroke, and offer titles from a repository
+        // they are about to leave.
+        guard isMilestoneRepositoryConfirmed else { return [] }
         let repo = editor.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !repo.isEmpty else { return [] }
-        return provider(repo)
+        return CandidateMatching.deduplicated(provider(repo) + directoryMilestoneTitles(for: repo))
+    }
+
+    /// The open milestones read for this repository, and only while the last read was for it.
+    private func directoryMilestoneTitles(for repo: String) -> [String] {
+        guard let known = directoryMilestonesRepository,
+              known.compare(repo, options: .caseInsensitive) == .orderedSame else { return [] }
+        return directoryMilestones.map(\.title)
     }
 
     /// Organizations the milestone editor offers. The two fields below are a presentation of the
@@ -1687,7 +1712,9 @@ final class SettingsViewsModel: ObservableObject {
     /// organizations cached team rosters live in.
     var milestoneOrganizationSuggestions: [String] {
         guard let editor, editor.kind == .milestone else { return [] }
-        return organizationSuggestionProvider?() ?? []
+        // What the app has already seen first, then what the account's own directory answered: the
+        // local names are the ones this person was working in a moment ago.
+        return CandidateMatching.deduplicated((organizationSuggestionProvider?() ?? []) + directoryOrganizations)
     }
 
     /// The first half of the draft's `owner/name`.
@@ -1715,29 +1742,155 @@ final class SettingsViewsModel: ObservableObject {
     /// Writes the Organization field. The repository name stays, because it is still a name — what
     /// changes is whose it is. A milestone already chosen for the previous repository is dropped:
     /// a title or number belongs to the repository it was read in.
+    ///
+    /// Clearing the field clears the repository with it. A repository name without an owner is not
+    /// a repository, and keeping the bare name behind would read back as an organization of its own
+    /// (`joined(organization: "", name: "repo")` is just `"repo"`), which is how a cleared field
+    /// used to refill itself.
     func setMilestoneOrganization(_ value: String) {
         guard var current = editor, current.kind == .milestone else { return }
-        let name = RepositoryName.name(of: current.milestoneRepo)
-        writeMilestoneRepo(RepositoryName.joined(organization: value, name: name), into: &current)
+        let typed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let next: String
+        if typed.isEmpty {
+            next = ""
+        } else if typed.contains("/") {
+            // A pasted `owner/name` fills both halves from whichever field received it.
+            next = RepositoryName.joined(
+                organization: RepositoryName.organization(of: typed),
+                name: RepositoryName.name(of: typed)
+            )
+        } else {
+            next = RepositoryName.joined(
+                organization: typed,
+                name: RepositoryName.name(of: current.milestoneRepo)
+            )
+        }
+        writeMilestoneRepo(next, into: &current)
     }
 
     /// Writes the Repository field. A pasted `owner/name` fills both halves instead of landing in
     /// the name, so the two fields together still accept what the one field used to.
     func setMilestoneRepositoryName(_ value: String) {
         guard var current = editor, current.kind == .milestone else { return }
+        let organization = RepositoryName.organization(of: current.milestoneRepo)
         let joined: String
         if value.contains("/") {
             joined = RepositoryName.joined(
                 organization: RepositoryName.organization(of: value),
                 name: RepositoryName.name(of: value)
             )
+        } else if organization.isEmpty {
+            // No organization to hang a bare name off yet; the field is disabled in this state, and
+            // storing the name alone would read back as an organization.
+            return
         } else {
             joined = RepositoryName.joined(
-                organization: RepositoryName.organization(of: current.milestoneRepo),
+                organization: organization,
                 name: value
             )
         }
         writeMilestoneRepo(joined, into: &current)
+    }
+
+    /// The repository text the person has finished typing. A field change starts the count again,
+    /// so switching the organization keeps the repository *name* on screen but nothing is queried
+    /// for it until the person confirms it under the new owner.
+    @Published private(set) var confirmedMilestoneRepository: String?
+
+    /// Whether the draft's repository has been confirmed since it last changed. Until it has, the
+    /// milestone list and the number lookup stay silent: they would otherwise query a repository
+    /// mid-edit and answer for the owner the person just left.
+    var isMilestoneRepositoryConfirmed: Bool {
+        guard let editor, editor.kind == .milestone,
+              let confirmed = confirmedMilestoneRepository else { return false }
+        let current = editor.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard current.contains("/") else { return false }
+        return confirmed.compare(current, options: .caseInsensitive) == .orderedSame
+    }
+
+    /// Called when the Repository field is submitted or loses focus. A half-filled form (no
+    /// organization, or no repository name) confirms nothing.
+    func confirmMilestoneRepository() {
+        guard let editor, editor.kind == .milestone else { return }
+        let current = editor.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard current.contains("/"), RepositoryName.name(of: current).isEmpty == false else { return }
+        confirmedMilestoneRepository = current
+        resolveMilestoneIfNeeded()
+    }
+
+    // MARK: - Account directories
+
+    /// Reads the organizations the signed-in account belongs to. One request, asked for by the
+    /// person: typing in a field never reaches GitHub, and nothing is read on a keystroke.
+    func refreshDirectoryOrganizations() {
+        guard let directory, directory.isAvailable else { return }
+        directoryBusy = true
+        directoryNotice = nil
+        Task { @MainActor [weak self] in
+            let result = await directory.organizations()
+            guard let self else { return }
+            self.directoryBusy = false
+            switch result {
+            case .success(let names):
+                self.directoryOrganizations = names
+                self.directoryNotice = names.isEmpty
+                    ? "This account belongs to no organization."
+                    : String(localized: "Read \(names.count) organization(s).")
+            case .failure(let failure):
+                // The field goes on offering what the app already knows, and goes on accepting
+                // anything typed: a failed read costs suggestions, never an edit.
+                self.directoryNotice = String(localized: "Could not read organizations: \(failure.message)")
+            }
+        }
+    }
+
+    /// Reads the open milestones of the repository this draft has settled on. Closed milestones
+    /// are never read: a view that keeps collecting pull requests cannot match them.
+    func refreshDirectoryMilestones() {
+        guard let directory, directory.isAvailable, let editor, editor.kind == .milestone else { return }
+        guard isMilestoneRepositoryConfirmed else {
+            directoryNotice = "Confirm the repository before reading its milestones."
+            return
+        }
+        let repo = editor.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+        directoryBusy = true
+        directoryNotice = nil
+        Task { @MainActor [weak self] in
+            let result = await directory.openMilestones(in: repo)
+            guard let self else { return }
+            self.directoryBusy = false
+            switch result {
+            case .success(let milestones):
+                self.directoryMilestones = milestones
+                self.directoryMilestonesRepository = repo
+                self.directoryNotice = milestones.isEmpty
+                    ? String(localized: "\(repo) has no open milestone.")
+                    : String(localized: "Read \(milestones.count) open milestone(s) in \(repo).")
+            case .failure(let failure):
+                self.directoryNotice = String(localized: "Could not read \(repo)'s milestones: \(failure.message)")
+            }
+        }
+    }
+
+    /// What the session already knows for this account and this draft, shown without a request:
+    /// reopening the editor on a repository read a minute ago never reads it again.
+    private func restoreDirectoryCache(for draft: SavedViewDraft) {
+        guard let directory else { return }
+        let known = directory.current
+        directoryOrganizations = known.organizations
+        let repo = draft.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+        if repo.isEmpty {
+            directoryMilestones = []
+            directoryMilestonesRepository = nil
+        } else {
+            directoryMilestones = known.milestones[repo.lowercased()] ?? []
+            directoryMilestonesRepository = directoryMilestones.isEmpty ? nil : repo
+        }
+        // The organization list is read once per account per session, not once per keystroke and
+        // not once per editor: a person who never touches the button still gets a useful list.
+        if draft.kind == .milestone, !known.organizationsLoaded {
+            refreshDirectoryOrganizations()
+        }
     }
 
     /// The one write path for both fields. Changing which repository the view names invalidates the
@@ -1756,6 +1909,12 @@ final class SettingsViewsModel: ObservableObject {
             }
             return
         }
+        // The repository text changed, so whatever was confirmed no longer describes this draft.
+        confirmedMilestoneRepository = nil
+        // A milestone list read for the repository the person is leaving must not be offered under
+        // the one they are naming now, even before the next read answer arrives.
+        directoryMilestones = []
+        directoryMilestonesRepository = nil
         draft.milestoneRepo = next
         if !previous.isEmpty {
             draft.milestoneIdentifier = ""
@@ -1780,6 +1939,25 @@ final class SettingsViewsModel: ObservableObject {
     @Published private(set) var milestoneLookup: MilestoneLookup = .idle
     private var milestoneLookupTask: Task<Void, Never>?
 
+    /// Where the Organization and Milestone fields can read the account's real directories from.
+    /// Nil means this build cannot, and both fields keep their local list and stay free text.
+    private let directory: InputDirectory?
+
+    /// One sentence about the last directory read, shown beside the button that asked for it.
+    @Published private(set) var directoryNotice: String?
+    @Published private(set) var directoryBusy = false
+    /// Organizations the account belongs to, as of the last successful read.
+    @Published private(set) var directoryOrganizations: [String] = []
+    /// Open milestones of the repository the last read was for.
+    @Published private(set) var directoryMilestones: [OpenMilestone] = []
+    /// The repository `directoryMilestones` describes. Kept beside the list so a list read in one
+    /// repository is never offered under another.
+    private var directoryMilestonesRepository: String?
+
+    /// Whether this build can read directories at all, so the page can leave the button out
+    /// instead of showing one that does nothing.
+    var canRefreshDirectories: Bool { directory?.isAvailable == true }
+
     /// The profile this editor writes to, named for the page header (errata (b)).
     ///
     /// Read from `store.editingProfileID` — the same pinned id the write path uses — so the label
@@ -1794,6 +1972,7 @@ final class SettingsViewsModel: ObservableObject {
         milestoneSuggestions: MilestoneSuggestionProvider? = nil,
         milestoneOrganizations: OrganizationSuggestionProvider? = nil,
         milestoneRepositories: RepositorySuggestionProvider? = nil,
+        directory: InputDirectory? = nil,
         onSaved: (() -> Void)? = nil
     ) {
         self.store = store ?? Self.defaultStore()
@@ -1803,6 +1982,7 @@ final class SettingsViewsModel: ObservableObject {
         self.milestoneSuggestionProvider = Self.fixtureMilestoneSuggestionProvider() ?? milestoneSuggestions
         self.organizationSuggestionProvider = Self.fixtureOrganizationSuggestionProvider() ?? milestoneOrganizations
         self.repositorySuggestionProvider = Self.fixtureRepositorySuggestionProvider() ?? milestoneRepositories
+        self.directory = directory
         self.onSaved = onSaved
         reload()
     }
@@ -2103,6 +2283,11 @@ final class SettingsViewsModel: ObservableObject {
         milestoneLookup = Self.milestoneLookupState(for: draft)
         milestoneLookupTask?.cancel()
         milestoneLookupTask = nil
+        // A repository that came from the saved file is one the person already chose; only a change
+        // made in this editor has to be confirmed again.
+        let savedRepository = draft.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+        confirmedMilestoneRepository = savedRepository.contains("/") ? savedRepository : nil
+        restoreDirectoryCache(for: draft)
         // The previous draft's preview verdict does not carry over: this editor may be for a view
         // whose profile is perfectly fine, and the notice says otherwise.
         previewTargetMissing = false
@@ -2114,6 +2299,7 @@ final class SettingsViewsModel: ObservableObject {
         milestoneLookupTask?.cancel()
         milestoneLookupTask = nil
         milestoneLookup = .idle
+        confirmedMilestoneRepository = nil
         editorIssues = []
         preview = nil
         previewNote = nil
@@ -2305,7 +2491,11 @@ final class SettingsViewsModel: ObservableObject {
         guard !trimmed.isEmpty else { return }
         current.milestoneIdentifier = trimmed
         current.milestoneTitle = trimmed
-        current.milestoneNumber = nil
+        // A suggestion read from GitHub brings its number with it, so picking one records both
+        // facts at once. A title that came from the collected pull requests has no number to add.
+        current.milestoneNumber = directoryMilestones
+            .first { $0.title.compare(trimmed, options: .caseInsensitive) == .orderedSame }?
+            .number
         current.milestoneResolvedFor = SavedViewDraft.milestoneResolutionKey(
             repo: current.milestoneRepo,
             identifier: trimmed
@@ -3053,6 +3243,22 @@ private struct SettingsViewEditor: View {
                             identifier: "settings-view-editor-milestone-org"
                         )
                     }
+                    // The list under the field is what the app has seen. This asks GitHub for the
+                    // organizations the account actually belongs to — once, when pressed, never on
+                    // a keystroke.
+                    if model.canRefreshDirectories {
+                        HStack(spacing: 8) {
+                            Button {
+                                model.refreshDirectoryOrganizations()
+                            } label: {
+                                Label("Refresh organizations", systemImage: "arrow.clockwise")
+                            }
+                            .controlSize(.small)
+                            .disabled(model.directoryBusy)
+                            .accessibilityIdentifier("settings-view-editor-milestone-refresh-orgs")
+                            Spacer(minLength: 0)
+                        }
+                    }
                     fieldRow("Repository", required: true) {
                         CandidateField(
                             prompt: "repository (e.g. kong)",
@@ -3064,7 +3270,15 @@ private struct SettingsViewEditor: View {
                             identifier: "settings-view-editor-milestone-repo",
                             isEnabled: !model.milestoneOrganization
                                 .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                            disabledExplanation: "Choose an organization first."
+                            disabledExplanation: "Choose an organization first.",
+                            submit: { model.confirmMilestoneRepository() },
+                            onChoose: { _ in model.confirmMilestoneRepository() },
+                            focusChanged: { focused in
+                                // Leaving the field is the person saying "this is the repository":
+                                // only then is it safe to offer or look up its milestones.
+                                guard !focused else { return }
+                                model.confirmMilestoneRepository()
+                            }
                         )
                     }
                     // One field, because "which milestone" is one choice: GitHub's number and the
@@ -3077,16 +3291,49 @@ private struct SettingsViewEditor: View {
                             text: binding(\.milestoneIdentifier, fallback: ""),
                             candidates: model.milestoneSuggestions,
                             identifier: "settings-view-editor-milestone",
-                            submit: { model.resolveMilestoneIfNeeded() },
+                            isEnabled: !model.milestoneOrganization
+                                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                            disabledExplanation: "Choose an organization and repository first.",
+                            submit: {
+                                // The keyboard path only asks once the repository is the one the
+                                // person settled on; Save still resolves what the draft holds.
+                                guard model.isMilestoneRepositoryConfirmed else { return }
+                                model.resolveMilestoneIfNeeded()
+                            },
+                            // Picking a suggestion records that title. A title can be a year or a
+                            // build number ("2026"), and the Return path would read it as GitHub's
+                            // milestone number instead.
+                            onChoose: { title in model.chooseMilestoneSuggestion(title) },
                             focusChanged: { focused in
                                 // Leaving the field starts the number lookup, so nobody has to
                                 // discover that pressing Commit first is what starts it.
-                                guard !focused else { return }
+                                guard !focused, model.isMilestoneRepositoryConfirmed else { return }
                                 model.resolveMilestoneIfNeeded()
                             }
                         )
                     }
                     milestoneLookupStatus
+                    if model.canRefreshDirectories {
+                        HStack(spacing: 8) {
+                            Button {
+                                model.refreshDirectoryMilestones()
+                            } label: {
+                                Label("Refresh open milestones", systemImage: "arrow.clockwise")
+                            }
+                            .controlSize(.small)
+                            .disabled(model.directoryBusy || !model.isMilestoneRepositoryConfirmed)
+                            .help("Reads this repository's open milestones. Closed milestones are never listed: a view keeps collecting new pull requests.")
+                            .accessibilityIdentifier("settings-view-editor-milestone-refresh")
+                            Spacer(minLength: 0)
+                        }
+                        if let notice = model.directoryNotice {
+                            Text(notice)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("settings-view-editor-milestone-directory-notice")
+                        }
+                    }
                     milestoneSuggestionRow
                     // "Count merged pull requests" and "Additional query" are not drawn: nothing in
                     // the local milestone filter reads them, so a control here would look like it

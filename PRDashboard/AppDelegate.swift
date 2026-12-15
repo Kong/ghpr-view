@@ -1,5 +1,6 @@
 import Cocoa
 import Combine
+import CryptoKit
 import OSLog
 import SwiftUI
 
@@ -18,6 +19,33 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// and re-read for no reason.
     let profileStore = ProfileStore()
     private let savedViewUIStateStore = SavedViewUIStateStore()
+
+    /// The Organizations and Milestones a Settings field may merge into its own list. Session-scoped
+    /// and per account: nothing here is written to disk, and an answer for the account the person
+    /// left is dropped rather than shown under the account they are on now.
+    lazy var inputDirectory = InputDirectory(
+        readers: InputDirectory.Readers(
+            organizations: { [weak self] in
+                guard let client = self?.prManager?.apiClient else {
+                    throw InputDirectoryFailure("Sign in to GitHub to read organizations.")
+                }
+                return try await client.fetchOrganizationLogins()
+            },
+            teams: { [weak self] organization in
+                guard let client = self?.prManager?.apiClient else {
+                    throw InputDirectoryFailure("Sign in to GitHub to read teams.")
+                }
+                return try await client.fetchTeamSlugs(org: organization)
+            },
+            milestones: { [weak self] repository in
+                guard let client = self?.prManager?.apiClient else {
+                    throw InputDirectoryFailure("Sign in to GitHub to read milestones.")
+                }
+                return try await client.fetchOpenMilestones(repo: repository)
+            }
+        ),
+        scope: { [weak self] in self?.inputDirectoryScope() ?? "" }
+    )
 
     /// One roster fetch at a time: a refresh round can arrive while the previous fetch is still in
     /// flight, and two writes racing each other would only make one of them superseded.
@@ -928,6 +956,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 milestoneRepositories: { [weak self] organization in
                     self?.inputCandidateSource().repositories(in: organization) ?? []
                 },
+                // The account's own Organizations and open Milestones, read only when a button asks
+                // for them. The lists above stay what the app has already seen, so every field keeps
+                // working offline and signed-out.
+                directory: inputDirectory,
                 // One projection of local state, asked when the window opens: the Team page's three
                 // fields offer what the app already holds, and a suggestion never spends a request.
                 inputCandidates: { [weak self] in self?.inputCandidateSource() ?? InputCandidateSource() },
@@ -1431,9 +1463,24 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "unknown"
     }
 
+    /// Which account the directory cache belongs to.
+    ///
+    /// The token is the only per-account fact reachable from here, and hashing it keeps it out of a
+    /// key that could end up in a log or a crash report. A different token starts a different
+    /// cache, which is the isolation the fields need; the value is never shown.
+    private func inputDirectoryScope() -> String {
+        guard let client = prManager?.apiClient else { return "" }
+        let token = client.monitorToken
+        guard !token.isEmpty else { return "" }
+        return SHA256.hash(data: Data(token.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+    }
+
     /// One projection of the state a Settings text field may offer, built when asked rather than
     /// cached, so a suggestion list cannot outlive the refresh that changed it. Reads only: the
-    /// collected snapshot, the saved team entries, and the repositories the views already name.
+    /// collected snapshot, the saved team entries, the reviewers its evidence names, and the
+    /// repositories the views already name.
     private func inputCandidateSource() -> InputCandidateSource {
         let local = AppDelegate.makeLocalSnapshot(oauthManager: oauthManager, prManager: prManager)
         let document = profileStore.snapshot().document
@@ -1443,8 +1490,25 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return InputCandidateSource.make(
             snapshot: local,
             profiles: document.profiles,
-            extraRepositories: viewRepositories
+            extraRepositories: viewRepositories,
+            reviewerLogins: reviewerLogins(in: local)
         )
+    }
+
+    /// The logins this app has reliable evidence about as reviewers of the collected pull requests.
+    ///
+    /// Both halves already exist in the cache the Views runtime evaluates: who was asked
+    /// (`requestedReviewerLogins`) and who gave a verdict (`latestReviewerStates`). Reading them here
+    /// adds no collection and no request — it is the same projection the blocker engine reads.
+    private func reviewerLogins(in local: LocalSnapshot?) -> [String] {
+        guard let local else { return [] }
+        let mapping = savedViewsRuntime.snapshots(headers: SavedViewsRuntime.allRows(in: local))
+        var logins: [String] = []
+        for snapshot in mapping.snapshots.values {
+            logins.append(contentsOf: snapshot.requestedReviewerLogins)
+            logins.append(contentsOf: snapshot.latestReviewerStates.keys)
+        }
+        return logins
     }
 }
 

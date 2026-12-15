@@ -2298,4 +2298,99 @@ final class MilestoneIdentifierTests: XCTestCase {
         model.setMilestoneOrganization("acme")
         XCTAssertEqual(model.milestoneRepositorySuggestions, ["acme/alpha"])
     }
+
+    /// Clearing the organization clears the repository with it. Keeping the bare name behind was the
+    /// regression: `joined(organization: "", name: "kong")` is just `"kong"`, which the getter then
+    /// read back as an organization, so the field could never be emptied.
+    func testClearingTheOrganizationAlsoClearsTheRepository() {
+        let model = SettingsViewsModel(store: store(with: [milestoneDefinition()]))
+        model.beginEdit("release")
+        XCTAssertEqual(model.milestoneOrganization, "Kong")
+        XCTAssertEqual(model.milestoneRepositoryName, "kong")
+
+        model.setMilestoneOrganization("")
+
+        XCTAssertEqual(model.editor?.milestoneRepo, "", "an owner/name was stored; both halves went")
+        XCTAssertEqual(model.milestoneOrganization, "")
+        XCTAssertEqual(model.milestoneRepositoryName, "")
+        XCTAssertEqual(model.editor?.milestoneIdentifier, "",
+                       "the milestone belonged to the repository that was just cleared")
+        XCTAssertFalse(model.isMilestoneRepositoryConfirmed)
+    }
+
+    /// Typing a repository name while no organization is chosen stores nothing: the field is
+    /// disabled in that state, and a bare name would read back as an organization.
+    func testARepositoryNameWithNoOrganizationIsNotStoredAlone() {
+        let model = SettingsViewsModel(store: store())
+        model.beginNewView(kind: .milestone)
+
+        model.setMilestoneRepositoryName("insomnia")
+
+        XCTAssertEqual(model.editor?.milestoneRepo, "")
+        XCTAssertEqual(model.milestoneOrganization, "")
+        XCTAssertEqual(model.milestoneRepositoryName, "")
+    }
+
+    /// A pasted `owner/name` fills both halves from whichever of the two fields received it.
+    func testPastingOwnerAndNameIntoTheOrganizationFieldFillsBothHalves() {
+        let model = SettingsViewsModel(store: store())
+        model.beginNewView(kind: .milestone)
+
+        model.setMilestoneOrganization("acme/insomnia")
+
+        XCTAssertEqual(model.milestoneOrganization, "acme")
+        XCTAssertEqual(model.milestoneRepositoryName, "insomnia")
+    }
+
+    /// Switching the owner keeps the repository *name* on screen, but the pair is new: nothing is
+    /// offered or looked up for it until the person confirms the repository under that owner.
+    func testSwitchingTheOrganizationRequiresTheRepositoryToBeConfirmedAgain() {
+        let model = SettingsViewsModel(store: store(with: [milestoneDefinition()]))
+        model.beginEdit("release")
+        XCTAssertTrue(model.isMilestoneRepositoryConfirmed,
+                      "a repository read from the saved file was already chosen")
+
+        model.setMilestoneOrganization("acme")
+
+        XCTAssertEqual(model.milestoneRepositoryName, "kong")
+        XCTAssertFalse(model.isMilestoneRepositoryConfirmed)
+
+        model.confirmMilestoneRepository()
+        XCTAssertTrue(model.isMilestoneRepositoryConfirmed)
+    }
+
+    /// A half-typed pair confirms nothing: there is no repository to ask about yet.
+    func testConfirmingWithNoRepositoryNameConfirmsNothing() {
+        let model = SettingsViewsModel(store: store())
+        model.beginNewView(kind: .milestone)
+        model.setMilestoneOrganization("acme")
+
+        model.confirmMilestoneRepository()
+
+        XCTAssertFalse(model.isMilestoneRepositoryConfirmed)
+    }
+
+    /// The milestone list follows the confirmed repository, not the text: switching the owner stops
+    /// it, confirming under the new owner starts it again, and a case-only edit changes nothing.
+    func testTheMilestoneListWaitsForTheRepositoryToBeConfirmed() {
+        let model = SettingsViewsModel(
+            store: store(with: [milestoneDefinition()]),
+            milestoneSuggestions: { repo in
+                repo.lowercased() == "kong/kong" ? ["aigw-2.4.1"] : ["acme-release"]
+            }
+        )
+        model.beginEdit("release")
+        XCTAssertEqual(model.milestoneSuggestions, ["aigw-2.4.1"])
+
+        model.setMilestoneOrganization("acme")
+        XCTAssertEqual(model.milestoneSuggestions, [],
+                       "acme/kong has not been confirmed, so nothing is offered for it")
+
+        model.confirmMilestoneRepository()
+        XCTAssertEqual(model.milestoneSuggestions, ["acme-release"])
+
+        model.setMilestoneOrganization("ACME")
+        XCTAssertEqual(model.milestoneSuggestions, ["acme-release"],
+                       "fixing capitalisation does not make the repository a different one")
+    }
 }

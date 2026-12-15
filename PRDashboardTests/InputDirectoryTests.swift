@@ -1,0 +1,161 @@
+import XCTest
+@testable import PRDashboard
+
+/// The session cache behind the Settings Organization, Team and Milestone lists.
+///
+/// These pin the three rules the fields depend on: a good answer is remembered for the account that
+/// asked for it, a failed read changes nothing, and an answer that arrives after the account changed
+/// lands nowhere.
+@MainActor
+final class InputDirectoryTests: XCTestCase {
+    private func directory(
+        organizations: @escaping () async throws -> [String] = { [] },
+        teams: @escaping (String) async throws -> [String] = { _ in [] },
+        milestones: @escaping (String) async throws -> [OpenMilestone] = { _ in [] },
+        scope: @escaping () -> String = { "account-a" }
+    ) -> InputDirectory {
+        InputDirectory(
+            readers: InputDirectory.Readers(
+                organizations: organizations,
+                teams: teams,
+                milestones: milestones
+            ),
+            scope: scope
+        )
+    }
+
+    func testASuccessfulReadIsRememberedForItsAccount() async {
+        let directory = directory(organizations: { ["Kong", "acme"] })
+
+        guard case .success(let names) = await directory.organizations() else {
+            return XCTFail("the reader answered")
+        }
+
+        XCTAssertEqual(names, ["Kong", "acme"])
+        XCTAssertEqual(directory.current.organizations, ["Kong", "acme"])
+        XCTAssertTrue(directory.current.organizationsLoaded)
+    }
+
+    func testAFailedReadKeepsTheLastGoodAnswer() async {
+        var fails = false
+        let directory = directory(organizations: {
+            if fails { throw InputDirectoryFailure("the network is down") }
+            return ["Kong"]
+        })
+        _ = await directory.organizations()
+
+        fails = true
+        guard case .failure = await directory.organizations() else {
+            return XCTFail("the second read failed")
+        }
+
+        XCTAssertEqual(directory.current.organizations, ["Kong"],
+                       "a failure costs the suggestion list nothing: the last good answer stays")
+        XCTAssertTrue(directory.current.organizationsLoaded)
+    }
+
+    /// A read that was in flight when the account changed must not be committed under the new
+    /// account: it was asked with the old token, and it answers about the old account.
+    func testAnAnswerFromTheAccountThePersonLeftIsDropped() async {
+        var scope = "account-a"
+        var pending: CheckedContinuation<[String], Never>?
+        let directory = directory(
+            organizations: {
+                await withCheckedContinuation { continuation in pending = continuation }
+            },
+            scope: { scope }
+        )
+
+        let read = Task { await directory.organizations() }
+        while pending == nil { await Task.yield() }
+        scope = "account-b"
+        pending?.resume(returning: ["Kong"])
+        pending = nil
+
+        guard case .failure(let failure) = await read.value else {
+            return XCTFail("an answer for the previous account is not an answer")
+        }
+        XCTAssertTrue(failure.message.contains("changed"))
+        XCTAssertTrue(directory.current.organizations.isEmpty)
+        XCTAssertFalse(directory.current.organizationsLoaded)
+    }
+
+    func testTheNewAccountGetsItsOwnCache() async {
+        var scope = "account-a"
+        let directory = directory(
+            organizations: { scope == "account-a" ? ["Kong"] : ["acme"] },
+            scope: { scope }
+        )
+        _ = await directory.organizations()
+        XCTAssertEqual(directory.current.organizations, ["Kong"])
+
+        scope = "account-b"
+        guard case .success(let names) = await directory.organizations() else {
+            return XCTFail("the second account read")
+        }
+
+        XCTAssertEqual(names, ["acme"])
+        XCTAssertEqual(directory.current.organizations, ["acme"])
+    }
+
+    func testTeamsAreReadPerOrganization() async {
+        var asked: [String] = []
+        let directory = directory(teams: { org in
+            asked.append(org)
+            return org.lowercased() == "kong" ? ["gateway-core", "insomnia"] : []
+        })
+
+        guard case .success(let slugs) = await directory.teams(in: "Kong") else {
+            return XCTFail("the reader answered")
+        }
+
+        XCTAssertEqual(slugs, ["gateway-core", "insomnia"])
+        XCTAssertEqual(asked, ["Kong"], "the field's spelling is what is asked for")
+        XCTAssertEqual(directory.current.teams["kong"], ["gateway-core", "insomnia"],
+                       "the answer is remembered under one normalized organization")
+    }
+
+    func testAnEmptyOrganizationIsRefusedBeforeAnyRequest() async {
+        var asked = false
+        let directory = directory(teams: { _ in
+            asked = true
+            return []
+        })
+
+        guard case .failure = await directory.teams(in: "   ") else {
+            return XCTFail("there is no organization to read")
+        }
+        XCTAssertFalse(asked)
+    }
+
+    /// Milestones are read for a repository, so a bare owner or a bare name is refused before a
+    /// request is spent on it.
+    func testMilestonesNeedAnOwnerAndAName() async {
+        var asked = false
+        let directory = directory(milestones: { _ in
+            asked = true
+            return []
+        })
+
+        guard case .failure = await directory.openMilestones(in: "kong") else {
+            return XCTFail("a bare owner names no repository")
+        }
+        XCTAssertFalse(asked)
+
+        guard case .success = await directory.openMilestones(in: "Kong/kong") else {
+            return XCTFail("a full owner/name is a repository")
+        }
+        XCTAssertTrue(asked)
+        XCTAssertEqual(directory.current.milestones["kong/kong"], [])
+    }
+
+    func testDuplicatesAreTrimmedCaseInsensitivelyKeepingTheFirstSpelling() async {
+        let directory = directory(organizations: { [" Kong ", "kong", "acme", ""] })
+
+        guard case .success(let names) = await directory.organizations() else {
+            return XCTFail("the reader answered")
+        }
+
+        XCTAssertEqual(names, ["Kong", "acme"])
+    }
+}

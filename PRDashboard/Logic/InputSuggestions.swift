@@ -101,6 +101,9 @@ struct InputCandidateSource: Equatable {
     var repositories: [String]
     /// Logins on the collected pull requests.
     var authors: [String]
+    /// Logins the collected snapshots know as reviewers: asked for a review, or having given a
+    /// verdict. Read from the cache the Views runtime already evaluates, never collected here.
+    var reviewers: [String]
     /// `(org, slug)` pairs plus their last synced logins, from the profiles document's team entries.
     var cachedTeams: [CachedTeam]
 
@@ -116,9 +119,15 @@ struct InputCandidateSource: Equatable {
         }
     }
 
-    init(repositories: [String] = [], authors: [String] = [], cachedTeams: [CachedTeam] = []) {
+    init(
+        repositories: [String] = [],
+        authors: [String] = [],
+        reviewers: [String] = [],
+        cachedTeams: [CachedTeam] = []
+    ) {
         self.repositories = repositories
         self.authors = authors
+        self.reviewers = reviewers
         self.cachedTeams = cachedTeams
     }
 
@@ -162,7 +171,7 @@ struct InputCandidateSource: Equatable {
                     && (owner.isEmpty || $0.org.compare(owner, options: .caseInsensitive) == .orderedSame)
             }
             .flatMap(\.logins)
-        return Self.sorted(CandidateMatching.deduplicated(synced + draftMembers + authors))
+        return Self.sorted(CandidateMatching.deduplicated(synced + draftMembers + reviewers + authors))
     }
 
     /// Builds the source from what the app holds: the collected snapshot, every profile's saved
@@ -170,7 +179,8 @@ struct InputCandidateSource: Equatable {
     static func make(
         snapshot: LocalSnapshot?,
         profiles: [Profile],
-        extraRepositories: [String] = []
+        extraRepositories: [String] = [],
+        reviewerLogins: [String] = []
     ) -> InputCandidateSource {
         var repositories = extraRepositories
         var authors: [String] = []
@@ -181,9 +191,8 @@ struct InputCandidateSource: Equatable {
                 + snapshot.pullRequests.directMentions
                 + snapshot.pullRequests.mergedLast24h
             repositories.append(contentsOf: rows.map(\.repository))
-            // `LocalPRSnapshot.author` is the only login the collected snapshot carries; a PR's
-            // reviewers are not in it, so member suggestions come from authors plus the rostered
-            // logins rather than pretending to know who reviewed.
+            // `LocalPRSnapshot.author` is the only login the header row carries; reviewers come in
+            // separately from the evaluator's evidence, so this reads what is actually known.
             authors.append(contentsOf: rows.map(\.author))
         }
         var teams: [CachedTeam] = []
@@ -194,6 +203,7 @@ struct InputCandidateSource: Equatable {
         return InputCandidateSource(
             repositories: CandidateMatching.deduplicated(repositories),
             authors: CandidateMatching.deduplicated(authors),
+            reviewers: CandidateMatching.deduplicated(reviewerLogins),
             cachedTeams: teams
         )
     }
