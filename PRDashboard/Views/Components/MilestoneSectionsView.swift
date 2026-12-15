@@ -1,5 +1,17 @@
 import SwiftUI
 
+extension SavedViewPhase {
+    /// The phases in which the Milestones view draws its sections. `membershipUnknown` is included
+    /// on purpose: partial evidence still has known sections, and the view itself says the grouping
+    /// may be incomplete instead of hiding them behind a generic unknown message.
+    var showsMilestoneSections: Bool {
+        switch self {
+        case .ready, .incomplete, .membershipUnknown: return true
+        case .notYetEvaluated, .loading, .failed: return false
+        }
+    }
+}
+
 /// The Milestones built-in view as sections, shared by the panel and the Workspace window.
 ///
 /// Rows are supplied by the caller so both surfaces keep using the full `PRRowView` and its row
@@ -11,6 +23,7 @@ struct MilestoneSectionsView: View {
     @Binding var collapseState: MilestoneSectionCollapseState
     let now: Date
     var calendar: Calendar = .current
+    var isFilterActive: Bool = false
     let rowContent: (MilestoneRowViewData) -> AnyView
 
     var body: some View {
@@ -43,11 +56,13 @@ struct MilestoneSectionsView: View {
 
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("No milestones yet")
+            Text(isFilterActive ? "No PRs match this filter" : "No milestones yet")
                 .font(.system(size: 12, weight: .medium))
-            Text("Milestones appear here when a tracked milestone exists or a collected open PR belongs to one.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if !isFilterActive {
+                Text("Milestones appear here when a tracked milestone exists or a collected open PR belongs to one.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .contain)
@@ -68,7 +83,7 @@ struct MilestoneSectionsView: View {
 
             if !isCollapsed {
                 if section.rows.isEmpty {
-                    Text("No open PRs in this milestone yet.")
+                    Text(isFilterActive ? "No PRs match this filter" : "No open PRs in this milestone yet.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.leading, 16)

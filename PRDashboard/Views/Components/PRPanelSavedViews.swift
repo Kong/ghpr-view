@@ -61,6 +61,10 @@ struct PRPanelSavedViewsContext {
     /// The panel computes none of this itself: the same readings feed the status item, so a number
     /// on the bar and a number in the menu bar cannot come from two different sums.
     var readings: (String) -> SlotReading? = { _ in nil }
+    /// This round's Milestones sections, built for the active profile.
+    var milestones: () -> MilestoneViewData = { .empty }
+    /// The profile those sections belong to; fold state is keyed by it so profiles cannot share it.
+    var profileID: () -> String = { "" }
 }
 
 // MARK: - Switcher, filter, progress
@@ -503,6 +507,61 @@ struct PRPanelSavedViewBody: View {
     }
 }
 
+// MARK: - The Milestones view's sections
+
+/// Draws the built-in Milestones view through the shared section view.
+///
+/// The panel keeps the same full `PRRowView` the `All` list uses by resolving each row back to its
+/// `PullRequest` through the round's existing lookup; the quick filter is the stored panel filter
+/// for this view, applied to the section rows without writing back into the round.
+struct PRPanelMilestoneBody: View {
+    let view: SavedViewRenderedView
+    let context: PRPanelSavedViewsContext
+    let onOpen: (SavedViewRow) -> Void
+    let onTogglePin: (SavedViewRowRef) -> Void
+    var priorityIdentities: Set<PullRequestIdentity>? = nil
+
+    @State private var collapseState = MilestoneSectionCollapseState()
+
+    private var displayedSections: MilestoneViewData {
+        context.milestones().filtered(
+            by: view.filter,
+            priorityIdentities: priorityIdentities,
+            pinOrder: context.controller.pinOrder(for: view.viewID)
+        )
+    }
+
+    var body: some View {
+        MilestoneSectionsView(
+            data: displayedSections,
+            profileID: context.profileID(),
+            collapseState: $collapseState,
+            now: Date(),
+            isFilterActive: !view.filter.isEmpty,
+            rowContent: rowContent
+        )
+    }
+
+    private func rowContent(_ row: MilestoneRowViewData) -> AnyView {
+        let saved = row.savedViewRow
+        let identifier = saved.ref.identifier
+        let content: AnyView
+        if let matched = context.snapshotRow?(row.snapshot.repository, row.snapshot.number),
+           let native = context.nativeRow {
+            content = native(saved, matched, { onTogglePin(saved.ref) })
+        } else {
+            content = AnyView(ExternalSavedPRRow(
+                row: saved,
+                onOpen: { onOpen(saved) },
+                onPin: { onTogglePin(saved.ref) }
+            ))
+        }
+        return AnyView(content
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("panel-saved-row-\(identifier)"))
+    }
+}
+
 // MARK: - The list area
 
 /// Owns the choice between a saved view and the panel's ordinary list.
@@ -564,13 +623,26 @@ struct PRPanelSavedViewsArea: View {
             if let selectedViewID {
                 if let rendered = context.rendered(selectedViewID) {
                     ScrollView {
-                        PRPanelSavedViewBody(
-                            view: rendered,
-                            context: context,
-                            onOpen: { row in NSWorkspace.shared.open(row.url) },
-                            onTogglePin: { ref in controller.togglePin(ref, in: selectedViewID) },
-                            priorityIdentities: activePriorityReading?.filterIdentities
-                        )
+                        Group {
+                            if selectedViewID == BuiltinViews.milestonesID,
+                               rendered.phase.showsMilestoneSections {
+                                PRPanelMilestoneBody(
+                                    view: rendered,
+                                    context: context,
+                                    onOpen: { row in NSWorkspace.shared.open(row.url) },
+                                    onTogglePin: { ref in controller.togglePin(ref, in: selectedViewID) },
+                                    priorityIdentities: activePriorityReading?.filterIdentities
+                                )
+                            } else {
+                                PRPanelSavedViewBody(
+                                    view: rendered,
+                                    context: context,
+                                    onOpen: { row in NSWorkspace.shared.open(row.url) },
+                                    onTogglePin: { ref in controller.togglePin(ref, in: selectedViewID) },
+                                    priorityIdentities: activePriorityReading?.filterIdentities
+                                )
+                            }
+                        }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
                     }

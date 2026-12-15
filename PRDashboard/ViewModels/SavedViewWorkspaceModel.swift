@@ -55,6 +55,8 @@ final class SavedViewWorkspaceModel: ObservableObject {
     }
 
     private var teamOpsRound: TeamOpsRound?
+    private var milestoneData: MilestoneViewData = .empty
+    private var milestoneProfileID: String = ""
 
     /// Nil means the active profile is not a team profile (or no round has been handed over): the
     /// workspace then offers no Team Ops tab at all, rather than an empty team.
@@ -63,6 +65,47 @@ final class SavedViewWorkspaceModel: ObservableObject {
     func setTeamOpsRound(_ round: TeamOpsRound?) {
         teamOpsRound = round
         revision &+= 1
+    }
+
+    /// This round's Milestones sections, already scoped to the profile they were built for.
+    ///
+    /// A profile switch clears them before the new round arrives (`SavedViewsAppContext`), so the
+    /// window never shows the previous profile's milestones while the next round is in flight.
+    func setMilestones(_ data: MilestoneViewData, profileID: String) {
+        milestoneData = data
+        milestoneProfileID = profileID
+        revision &+= 1
+    }
+
+    var activeMilestoneProfileID: String { milestoneProfileID }
+
+    /// The Milestones view's sections with this surface's stored quick filter applied.
+    ///
+    /// The filter is read at call time and never written back into the round: clearing it restores
+    /// every section's rows. Other views have no sections here and answer `nil`.
+    func milestones(for viewID: String) -> MilestoneViewData? {
+        guard viewID == BuiltinViews.milestonesID else { return nil }
+        return milestoneData.filtered(
+            by: coordinator.filter(for: viewID),
+            pinOrder: coordinator.pinOrder(for: viewID)
+        )
+    }
+
+    func milestoneFilter(for viewID: String) -> SavedViewQuickFilter {
+        coordinator.filter(for: viewID)
+    }
+
+    /// The opened row in the Milestones view, resolved from the same filtered sections the column
+    /// draws. A row filtered out or no longer in the round closes the detail just like a flat view.
+    func milestoneDetail(for viewID: String) -> SavedViewRow? {
+        guard let ref = openRow[viewID],
+              let data = milestones(for: viewID) else { return nil }
+        for section in data.sections {
+            if let row = section.rows.first(where: { $0.savedViewRow.ref == ref }) {
+                return row.savedViewRow
+            }
+        }
+        return nil
     }
 
     /// One view's Team Ops: the cards and standup buckets follow that view's rows — its filter hit

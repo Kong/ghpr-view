@@ -46,6 +46,7 @@ final class SavedViewsAppContext {
     private var lastRowIndex: SavedViewRowSnapshotLookup.Index?
     private var lastEvaluation: SavedViewsEvaluation?
     private var lastSlotReadings: [String: SlotReading] = [:]
+    private var lastMilestones: MilestoneViewData = .empty
 
     func menuBarReading(for viewID: String) -> SlotReading? { lastSlotReadings[viewID] }
 
@@ -119,6 +120,7 @@ final class SavedViewsAppContext {
         rows: SavedViewRowSnapshotLookup.Index? = nil,
         slotReadings: [String: SlotReading] = [:],
         ticket: RefreshTicket? = nil,
+        milestones: MilestoneViewData = .empty,
         // Team Ops is published with the round it describes and nowhere else. Publishing it after
         // `refresh` returned would let a round that was just discarded still overwrite the window
         // with the previous activation's numbers (Jonathan).
@@ -149,8 +151,10 @@ final class SavedViewsAppContext {
         lastEvaluation = evaluation
         lastSlotReadings = slotReadings
         lastRowIndex = rows
+        lastMilestones = milestones
         // The workspace queries the same table as the panel: one index, two surfaces.
         workspace.setRowIndex(rows)
+        workspace.setMilestones(milestones, profileID: profileActivation.activeProfileID)
         // Nil is a real answer here: a personal profile has no Team Ops, so a presented round
         // clears the previous profile's summary rather than leaving it under the new name.
         workspace.setTeamOpsRound(teamOps)
@@ -177,8 +181,10 @@ final class SavedViewsAppContext {
             lastEvaluation = nil
             lastSlotReadings = [:]
             lastRowIndex = nil
+            lastMilestones = .empty
             loadState = .notYetRequested
             workspace.setRowIndex(nil)
+            workspace.setMilestones(.empty, profileID: profileActivation.activeProfileID)
             workspace.setTeamOpsRound(nil)
         }
         // The shared UI state is per profile (§3.1). Moving the scope here keeps the two facts —
@@ -233,7 +239,9 @@ final class SavedViewsAppContext {
             // one arrangement, produced once, read at draw time so a reload moves the bar with it.
             // One producer: the same `menuBarSlots` the status item reads.
             slots: { [weak self] in self?.menuBarSlots ?? PinnedSlotsAdapter.slots(from: []) },
-            readings: { [weak self] in self?.menuBarReading(for: $0) }
+            readings: { [weak self] in self?.menuBarReading(for: $0) },
+            milestones: { [weak self] in self?.lastMilestones ?? .empty },
+            profileID: { [weak self] in self?.profileActivation.activeProfileID ?? "" }
         )
     }
 
@@ -280,6 +288,7 @@ extension SavedViewsAppContext {
         let index = rows.map(SavedViewRowSnapshotLookup.index)
         context.lastRowIndex = index
         context.workspace.setRowIndex(index)
+        context.workspace.setMilestones(.empty, profileID: "")
         context.lastEvaluation = answer
         context.lastSlotReadings = SlotReadings.readings(
             slots: context.menuBarSlots,

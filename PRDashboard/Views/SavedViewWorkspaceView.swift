@@ -12,6 +12,7 @@ import SwiftUI
 struct SavedViewWorkspaceView: View {
     @ObservedObject var model: SavedViewWorkspaceModel
     @State private var mode: Mode = .views
+    @State private var milestoneCollapseState = MilestoneSectionCollapseState()
 
     /// The two things this window can show. Team Ops is offered only when the active profile has a
     /// team roster, so a personal profile never gets a tab that can only say "no team".
@@ -97,34 +98,52 @@ struct SavedViewWorkspaceView: View {
         let columns = columns
         let phase = columns?.phase ?? model.unevaluatedPhase
         return Group {
-            switch phase {
-            case .notYetEvaluated:
-                statusMessage(Text("This view has not been read yet."))
-            case .loading:
-                statusMessage(Text("Loading…"))
-            case .failed(let reason):
-                statusMessage(Text("Could not load: \(reason)"))
-            case .membershipUnknown:
-                statusMessage(Text("This view's PRs are unknown right now"))
-            case .incomplete(let sources):
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Some sources were not read: \(sources.joined(separator: ", "))")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
+            if currentViewID == BuiltinViews.milestonesID, phase.showsMilestoneSections {
+                milestoneRows(model.milestones(for: currentViewID) ?? .empty)
+            } else {
+                switch phase {
+                case .notYetEvaluated:
+                    statusMessage(Text("This view has not been read yet."))
+                case .loading:
+                    statusMessage(Text("Loading…"))
+                case .failed(let reason):
+                    statusMessage(Text("Could not load: \(reason)"))
+                case .membershipUnknown:
+                    statusMessage(Text("This view's PRs are unknown right now"))
+                case .incomplete(let sources):
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Some sources were not read: \(sources.joined(separator: ", "))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                        if let columns, !columns.rows.isEmpty {
+                            rowsList(columns.rows)
+                        } else {
+                            statusMessage(Text("No PRs in the data collected so far."))
+                        }
+                    }
+                case .ready:
                     if let columns, !columns.rows.isEmpty {
                         rowsList(columns.rows)
                     } else {
-                        statusMessage(Text("No PRs in the data collected so far."))
+                        statusMessage(columns?.hasActiveFilter == true ? Text("No PRs match this filter") : Text("No PRs"))
                     }
                 }
-            case .ready:
-                if let columns, !columns.rows.isEmpty {
-                    rowsList(columns.rows)
-                } else {
-                    statusMessage(columns?.hasActiveFilter == true ? Text("No PRs match this filter") : Text("No PRs"))
-                }
             }
+        }
+    }
+
+    private func milestoneRows(_ data: MilestoneViewData) -> some View {
+        ScrollView {
+            MilestoneSectionsView(
+                data: data,
+                profileID: model.activeMilestoneProfileID,
+                collapseState: $milestoneCollapseState,
+                now: Date(),
+                isFilterActive: !model.milestoneFilter(for: currentViewID).isEmpty,
+                rowContent: { row in AnyView(rowView(row.savedViewRow)) }
+            )
+            .padding(8)
         }
     }
 
@@ -157,7 +176,7 @@ struct SavedViewWorkspaceView: View {
 
     private var detailColumn: some View {
         Group {
-            if let detail = columns?.detail {
+            if let detail = columns?.detail ?? model.milestoneDetail(for: currentViewID) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(detail.title)

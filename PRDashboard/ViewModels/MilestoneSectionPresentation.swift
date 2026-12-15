@@ -12,8 +12,68 @@ struct MilestoneRowViewData: Equatable, Sendable, Identifiable {
     let number: Int
     let snapshot: LocalPRSnapshot
     let isBlocked: Bool
+    let blockers: [SavedViewAPIBlocker]
+    let stageRaw: String
+    let actorRaw: String
+    let isPinned: Bool
 
     var id: String { identity }
+
+    init(
+        identity: String,
+        repository: String,
+        number: Int,
+        snapshot: LocalPRSnapshot,
+        isBlocked: Bool,
+        blockers: [SavedViewAPIBlocker] = [],
+        stageRaw: String = SavedViewsBridge.unknownStage,
+        actorRaw: String = SavedViewsBridge.unknownStage,
+        isPinned: Bool = false
+    ) {
+        self.identity = identity
+        self.repository = repository
+        self.number = number
+        self.snapshot = snapshot
+        self.isBlocked = isBlocked
+        self.blockers = blockers
+        self.stageRaw = stageRaw
+        self.actorRaw = actorRaw
+        self.isPinned = isPinned
+    }
+
+    func withPinned(_ pinned: Bool) -> MilestoneRowViewData {
+        MilestoneRowViewData(
+            identity: identity,
+            repository: repository,
+            number: number,
+            snapshot: snapshot,
+            isBlocked: isBlocked,
+            blockers: blockers,
+            stageRaw: stageRaw,
+            actorRaw: actorRaw,
+            isPinned: pinned
+        )
+    }
+
+    /// The row shape the existing native `PRRowView` and workspace row actions already consume.
+    var savedViewRow: SavedViewRow {
+        let url = URL(string: snapshot.url)
+            ?? URL(string: "https://github.com/\(snapshot.repository)/pull/\(snapshot.number)")!
+        return SavedViewRow(
+            ref: SavedViewRowRef(repository: snapshot.repository, number: snapshot.number),
+            title: snapshot.title,
+            authorLogin: snapshot.author.isEmpty ? nil : snapshot.author,
+            url: url,
+            stageRaw: stageRaw,
+            actorRaw: actorRaw,
+            stage: PRStage(rawValue: stageRaw),
+            actor: NextActor(rawValue: actorRaw),
+            blockers: blockers,
+            updatedAt: snapshot.updatedAt,
+            mergedAt: snapshot.mergedAt,
+            isPinned: isPinned
+        )
+    }
 }
 
 struct MilestoneSectionViewData: Equatable, Sendable, Identifiable {
@@ -48,6 +108,116 @@ struct MilestoneViewData: Equatable, Sendable {
     /// tracked binding could not be placed. Known sections still render; the view says so.
     var groupingMayBeIncomplete: Bool {
         unplacedRowCount > 0 || droppedTrackedMilestones > 0
+    }
+
+    init(_ result: MilestoneSections.Result) {
+        sections = result.sections.map { section in
+            return MilestoneSectionViewData(
+                id: section.id,
+                repository: section.repository,
+                title: section.title,
+                dueOn: section.dueOn,
+                openCount: section.openCount,
+                cachedOpenCount: section.cachedOpenCount,
+                rows: section.rows.map { row in
+                    return MilestoneRowViewData(
+                        identity: row.identity,
+                        repository: row.repository,
+                        number: row.number,
+                        snapshot: row.snapshot,
+                        isBlocked: row.isBlocked,
+                        blockers: row.blockers,
+                        stageRaw: row.stageRaw ?? SavedViewsBridge.unknownStage,
+                        actorRaw: row.actorRaw ?? SavedViewsBridge.unknownStage
+                    )
+                },
+                isTracked: section.isTracked
+            )
+        }
+        unplacedRowCount = result.unplacedRowCount
+        droppedTrackedMilestones = result.droppedTrackedMilestones
+        excludedClosedMilestones = result.excludedClosedMilestones
+    }
+
+    init(
+        sections: [MilestoneSectionViewData],
+        unplacedRowCount: Int,
+        droppedTrackedMilestones: Int,
+        excludedClosedMilestones: Int
+    ) {
+        self.sections = sections
+        self.unplacedRowCount = unplacedRowCount
+        self.droppedTrackedMilestones = droppedTrackedMilestones
+        self.excludedClosedMilestones = excludedClosedMilestones
+    }
+
+    /// Applies the surface's active quick filter to every section's rows. Sections stay in place;
+    /// their local open count follows the rows actually shown, and clearing the filter restores the
+    /// original round because it is never written back.
+    func filtered(
+        by filter: SavedViewQuickFilter,
+        priorityIdentities: Set<PullRequestIdentity>? = nil,
+        pinOrder: SavedViewPinOrder? = nil
+    ) -> MilestoneViewData {
+        let pinned = pinOrder.map { Set($0.pinned) }
+        let narrowed = sections.map { section in
+            let rows = section.rows.compactMap { row -> MilestoneRowViewData? in
+                let shown = pinned.map { row.withPinned($0.contains(row.savedViewRow.ref)) } ?? row
+                if let priorityIdentities, !priorityIdentities.contains(
+                    PullRequestIdentity(repository: shown.repository, number: shown.number)
+                ) {
+                    return nil
+                }
+                let matches = filter.matches(
+                    repository: shown.repository,
+                    number: shown.number,
+                    title: shown.snapshot.title,
+                    authorLogin: shown.snapshot.author,
+                    stageRaw: shown.stageRaw,
+                    actorRaw: shown.actorRaw,
+                    hasBlockingBlocker: shown.isBlocked || shown.blockers.contains { $0.isBlocking },
+                    mergedAt: shown.snapshot.mergedAt
+                )
+                return matches ? shown : nil
+            }
+            return MilestoneSectionViewData(
+                id: section.id,
+                repository: section.repository,
+                title: section.title,
+                dueOn: section.dueOn,
+                openCount: rows.count,
+                cachedOpenCount: section.cachedOpenCount,
+                rows: rows,
+                isTracked: section.isTracked
+            )
+        }
+        return MilestoneViewData(
+            sections: narrowed,
+            unplacedRowCount: unplacedRowCount,
+            droppedTrackedMilestones: droppedTrackedMilestones,
+            excludedClosedMilestones: excludedClosedMilestones
+        )
+    }
+
+    func filteringRows(_ include: (MilestoneRowViewData) -> Bool) -> MilestoneViewData {
+        MilestoneViewData(
+            sections: sections.map { section in
+                let rows = section.rows.filter(include)
+                return MilestoneSectionViewData(
+                    id: section.id,
+                    repository: section.repository,
+                    title: section.title,
+                    dueOn: section.dueOn,
+                    openCount: rows.count,
+                    cachedOpenCount: section.cachedOpenCount,
+                    rows: rows,
+                    isTracked: section.isTracked
+                )
+            },
+            unplacedRowCount: unplacedRowCount,
+            droppedTrackedMilestones: droppedTrackedMilestones,
+            excludedClosedMilestones: excludedClosedMilestones
+        )
     }
 }
 

@@ -115,6 +115,16 @@ final class SavedViewsUICoordinator {
         return controller.rendered(evaluation, load: load)
     }
 
+    /// The active profile's quick filter for one view, used by group-rendered views (Milestones)
+    /// that apply the same stored filter to their own rows instead of the flat row adapter's.
+    func filter(for viewID: String) -> SavedViewQuickFilter {
+        controller.filter(for: viewID)
+    }
+
+    func pinOrder(for viewID: String) -> SavedViewPinOrder {
+        controller.pinOrder(for: viewID)
+    }
+
     /// The views a switcher offers, in catalog order, without building any rows.
     ///
     /// `hasFilter` is answered here so the two surfaces do not each decide what "filtered" means.
