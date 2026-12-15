@@ -428,6 +428,15 @@ final class MilestoneSectionsTests: XCTestCase {
         XCTAssertEqual(membership?.map(\.number), [1], "the answered observation is the one that counts")
     }
 
+    @MainActor
+    func testNoSnapshotIsUnknownButAnEmptySnapshotIsAKnownZero() {
+        XCTAssertNil(SavedViewsBridge.membershipRows(of: milestonesView, in: nil),
+                     "no read is not an empty view")
+        let empty = snapshot(authored: [], merged: [])
+        XCTAssertEqual(SavedViewsBridge.membershipRows(of: milestonesView, in: empty)?.count, 0,
+                       "a read with no rows is a real answer")
+    }
+
     func testAnUnreadableTrackedRepositoryIsReported() {
         let result = MilestoneSections.build(
             rows: [],

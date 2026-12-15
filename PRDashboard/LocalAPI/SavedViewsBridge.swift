@@ -121,6 +121,9 @@ enum SavedViewsBridge {
         var authoredRows: [LocalPRSnapshot]?
         var reviewRequestRows: [LocalPRSnapshot]?
         var mentionedRows: [LocalPRSnapshot]?
+        /// Whether a snapshot was read at all. "No snapshot" and "a snapshot with no rows" are
+        /// different answers: the first cannot know the aggregate's membership, the second can.
+        var hasSnapshot = false
         /// The rows the rule-derived views read: everything this build tracks, deduped.
         var openRows: [LocalPRSnapshot]?
         /// Every observation the cache holds, repeats kept and merged rows included: the aggregate has
@@ -149,6 +152,7 @@ enum SavedViewsBridge {
             self.evaluations = evaluations
             self.milestoneProgress = milestoneProgress
             self.trackedMilestones = trackedMilestones
+            hasSnapshot = true
             let sections = snapshot.pullRequests
             authoredRows = sections.authored
             reviewRequestRows = sections.reviewRequests
@@ -192,6 +196,9 @@ enum SavedViewsBridge {
                 // failing and a draft all at once. Unknown until the runtime has evaluated them.
                 return nil
             case BuiltinViews.milestonesID:
+                // No snapshot at all is "this build cannot say", not "there is nothing": the
+                // difference is what a badge shows as unknown instead of zero.
+                guard hasSnapshot else { return nil }
                 // The aggregate is a section of its own, and its members are exactly the rows its own
                 // builder places: read from the same function the view draws, so the number a badge
                 // shows and the sections the panel opens cannot disagree — including a milestone the

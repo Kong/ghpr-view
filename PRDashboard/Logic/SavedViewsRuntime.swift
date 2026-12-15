@@ -230,13 +230,19 @@ final class SavedViewsRuntime {
             let evaluations: [String: SavedViewEvaluationInput]
             let gaps: Set<SourceKind>
             if let viewer, rows != nil {
+                // The milestone aggregate's rows are the winning observation of each pull request,
+                // which need not be the copy `allRows` kept. Judging it from the list's copy would
+                // give the card a stage from one observation and a row from another.
+                let viewMapping = definition.id == BuiltinViews.milestonesID
+                    ? snapshots(headers: rows ?? [])
+                    : mapping
                 evaluations = perViewEvaluations(
-                    for: identifiers, mapping: mapping,
+                    for: identifiers, mapping: viewMapping,
                     rules: definition.blockerRules.resolved(defaults: profileRules), viewer: viewer,
                     now: now, calendar: calendar
                 )
                 gaps = identifiers.reduce(into: Set<SourceKind>()) { partial, identifier in
-                    partial.formUnion(mapping.snapshots[identifier]?.incompleteSources ?? Set(SourceKind.allCases))
+                    partial.formUnion(viewMapping.snapshots[identifier]?.incompleteSources ?? Set(SourceKind.allCases))
                 }
             } else if derivedViewAnswered {
                 // The pool was evaluated with this view's rules; the members are the same output filtered,
