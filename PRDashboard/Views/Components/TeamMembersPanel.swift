@@ -543,6 +543,12 @@ final class SettingsTeamMembersModel: ObservableObject {
     /// draft is not refused by a save the person just made here.
     var onOwnWrite: ((_ before: UInt64, _ written: UInt64) -> Void)?
 
+    /// Called once a roster write has committed — the window's Save, or a "Sync now" that wrote
+    /// the file. The app recomputes Team Ops from the committed roster on this signal so the
+    /// Workspace does not keep showing "not set up" until the next round happens on its own.
+    /// Never called for a refusal or a sync that wrote nothing.
+    var onRosterCommitted: (() -> Void)?
+
     /// Moves this page's base onto a revision this window wrote, and only when the draft is based
     /// on the revision that write replaced. Any other base means something this page never saw also
     /// moved the file, and the next save has to be refused as stale.
@@ -635,6 +641,9 @@ final class SettingsTeamMembersModel: ObservableObject {
             }
             message = "Saved."
             onOwnWrite?(before, written.revision)
+            // A combined write is already announced by the Views page's own `onSaved`; this
+            // signal is for the Team-only path, where nothing else tells the app to recompute.
+            if viewsDraft == nil { onRosterCommitted?() }
             return .saved(views: writtenCatalog, revision: written.revision)
         } catch let error as ProfilesStoreError {
             message = Self.describe(error)
@@ -772,6 +781,7 @@ final class SettingsTeamMembersModel: ObservableObject {
             // The save base follows the write this answer made — the transaction's own revision, not
             // anything read afterwards — so the person can go on and save what they were editing.
             refreshCommittedState(in: delivered, adoptingRevision: answer.revision)
+            if answer.revision != nil { onRosterCommitted?() }
         case .failure(let reason):
             message = reason.message
             // A failure that still recorded itself wrote the file, and the page has to move with it:

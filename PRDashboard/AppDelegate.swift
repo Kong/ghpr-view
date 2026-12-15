@@ -1422,7 +1422,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
             do {
                 let logins = try await client.fetchTeamMemberLogins(org: org, slug: slug)
-                try TeamMemberSync.record(
+                let recorded = try TeamMemberSync.record(
                     logins: logins,
                     org: org,
                     slug: slug,
@@ -1430,6 +1430,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     store: self.profileStore,
                     profileID: profileID
                 )
+                // A successful background sync just changed the committed roster; recompute Team
+                // Ops from the local file instead of waiting for the next round. The nested
+                // `syncTeamRoster` returns on the in-flight guard, so this adds no request.
+                if case .written = recorded { self.pushSavedViewsRound() }
             } catch {
                 // A failed fetch keeps the roster and its timestamp and records the failure, so the
                 // parse falls back to the hand-written roster instead of showing stale people as if

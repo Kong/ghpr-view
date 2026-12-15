@@ -825,6 +825,7 @@ struct SettingsContent: View {
             // still does. The wiring is one shared function (also driven by the tests) that only
             // connects them when both resolve to the same `profiles.json`.
             SettingsWindowSave.installReceipts(views: model, team: teamMembers, profiles: profileSettings)
+            SettingsWindowSave.installRosterRefresh(team: teamMembers, onSavedViewsChanged: onSavedViewsChanged)
             RecommendedViewsApplyHandler.handle(navigation, model: viewsModel)
         }
         .sheet(isPresented: $showPATSwitchSheet) { patSwitchSheet }
@@ -2807,6 +2808,16 @@ struct SettingsWindowSave {
                 }
             }
         }
+    }
+
+    /// Connects the Team page's committed-roster signal to the round push the window was given, so
+    /// saving the roster alone (or a sync that wrote it) recomputes Team Ops from the file's roster
+    /// right away. Assigning replaces any previous closure, so a second `onAppear` cannot stack.
+    static func installRosterRefresh(
+        team: SettingsTeamMembersModel,
+        onSavedViewsChanged: (() -> Void)?
+    ) {
+        team.onRosterCommitted = onSavedViewsChanged
     }
 
     /// Writes what the window's Save owns. Returns the page to land on when something refused, or
