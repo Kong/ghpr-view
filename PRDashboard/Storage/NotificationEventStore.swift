@@ -59,12 +59,31 @@ final class NotificationEventRecorder: ObservableObject {
         ledger = NotificationEventLedger()
     }
 
-    func record(_ events: [NotificationEvent], at now: Date) {
-        guard !events.isEmpty else { return }
-        for event in events {
-            ledger.record(event, now: now)
+    /// Records into the account that made the delivery decision, not whichever account is bound now.
+    /// A channel can return after the person has switched accounts; writing that late receipt into the
+    /// current ledger would tell the new account it was told about someone else's pull request. When
+    /// the sending account is the one still bound, the published ledger updates; otherwise the other
+    /// account's ledger is loaded, updated and saved on disk without disturbing the bound one.
+    func record(_ events: [NotificationEvent], at now: Date, login accountLogin: String) {
+        guard !events.isEmpty, !accountLogin.isEmpty else { return }
+        if accountLogin == login {
+            for event in events {
+                ledger.record(event, now: now)
+            }
+            store.save(ledger, login: login)
+        } else {
+            var other = store.load(login: accountLogin)
+            for event in events {
+                other.record(event, now: now)
+            }
+            store.save(other, login: accountLogin)
         }
-        store.save(ledger, login: login)
+    }
+
+    /// Records into the currently bound account. Convenience for callers that cannot carry the
+    /// send-time login; the monitor always passes it so a late receipt stays with its account.
+    func record(_ events: [NotificationEvent], at now: Date) {
+        record(events, at: now, login: login)
     }
 
     /// Applies the cache's current facts to what has already been recorded. Only the resolution

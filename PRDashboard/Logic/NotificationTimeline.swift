@@ -156,14 +156,23 @@ struct NotificationEventLedger: Codable, Equatable, Sendable {
             var deliveries = merged.deliveries
             for incoming in event.deliveries {
                 if let existing = deliveries.firstIndex(where: { $0.channel == incoming.channel }) {
-                    deliveries[existing] = incoming
+                    // A channel that already delivered is evidence the person was told; a later
+                    // suppression on that channel (focus mute, mute-PR) must not erase it, or the
+                    // card silently leaves Notified. The reverse — suppressed first, then sent —
+                    // still upgrades, because a non-sent row is replaced by a sent one.
+                    if !deliveries[existing].outcome.isSent {
+                        deliveries[existing] = incoming
+                    }
                 } else {
                     deliveries.append(incoming)
                 }
             }
             merged.deliveries = deliveries
             if merged.ruleHit == nil { merged.ruleHit = event.ruleHit }
-            merged.resolution = event.resolution
+            // A freshly recorded event defaults to `.active`; that default must never close a row an
+            // earlier cache fact already resolved. Only a concrete resolution overrides, and the next
+            // local-cache pass re-judges the rest.
+            if event.resolution != .active { merged.resolution = event.resolution }
             events[index] = merged
         } else {
             events.append(event)

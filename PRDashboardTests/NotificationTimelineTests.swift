@@ -226,6 +226,44 @@ final class NotificationTimelineTests: XCTestCase {
         ledger.record(once, now: at(0))
         XCTAssertEqual(ledger.events.count, 1)
     }
+
+    /// A channel that already delivered is evidence; a later focus-mute or mute-PR pass on the same
+    /// channel must not erase it, or the card silently leaves Notified.
+    func testASentReceiptSurvivesALaterSuppression() {
+        var ledger = NotificationEventLedger()
+        ledger.record(event("a", at: at(0), sent: true), now: at(0))
+        ledger.record(event("a", at: at(100), sent: false, suppression: .mutePR), now: at(100))
+
+        XCTAssertEqual(ledger.events.count, 1)
+        XCTAssertTrue(ledger.events[0].deliveries.contains { $0.outcome.isSent }, "sent is not downgraded to suppressed")
+        XCTAssertEqual(ledger.timeline().notified.count, 1, "the card stays in Notified")
+    }
+
+    /// The reverse order still upgrades: a suppression recorded first is replaced when the same
+    /// source is actually sent.
+    func testASuppressionThenSentUpgradesToNotified() {
+        var ledger = NotificationEventLedger()
+        ledger.record(event("a", at: at(0), sent: false, suppression: .focusMute), now: at(0))
+        XCTAssertTrue(ledger.timeline().notified.isEmpty, "a suppressed-only record is not notified")
+
+        ledger.record(event("a", at: at(10), sent: true), now: at(10))
+        XCTAssertTrue(ledger.events[0].deliveries.contains { $0.outcome.isSent })
+        XCTAssertEqual(ledger.timeline().notified.count, 1)
+    }
+
+    /// A freshly recorded event defaults to `.active`; that default must never reopen a row an earlier
+    /// cache fact already resolved. A concrete resolution still overrides, and the next pass re-judges.
+    func testAnActiveRecordDoesNotClobberAnExistingResolution() {
+        var ledger = NotificationEventLedger()
+        ledger.record(event("a", at: at(0), sent: true, resolution: .resolved(.merged)), now: at(0))
+        ledger.record(event("a", at: at(1), sent: true, resolution: .active), now: at(1))
+        XCTAssertEqual(ledger.events[0].resolution, .resolved(.merged), "active does not reopen a resolved row")
+
+        ledger.record(event("b", at: at(0), sent: true, resolution: .active), now: at(0))
+        ledger.record(event("b", at: at(1), sent: true, resolution: .resolved(.merged)), now: at(1))
+        XCTAssertEqual(ledger.events[1].resolution, .resolved(.merged), "a concrete resolution overrides")
+    }
+
     func testACardIsReadOnlyWhenEveryEventBehindItIs() {
         let older = event("a", at: at(0))
         let newer = event("b", at: at(60))

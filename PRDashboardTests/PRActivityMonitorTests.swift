@@ -1249,7 +1249,7 @@ final class PRActivityMonitorTests: XCTestCase {
         let channel = deliveredChannel()
         let (monitor, _) = makeMonitor(configuration: .default, channels: [channel])
         var recorded: [NotificationEvent] = []
-        monitor.onNotificationDecisions = { events, _ in recorded.append(contentsOf: events) }
+        monitor.onNotificationDecisions = { events, _, _ in recorded.append(contentsOf: events) }
         monitor.setStateForTesting(state, viewer: viewer)
 
         monitor.runDigestForTesting()
@@ -1300,7 +1300,7 @@ final class PRActivityMonitorTests: XCTestCase {
         let channel = deliveredChannel()
         let (monitor, _) = makeMonitor(configuration: .default, channels: [channel])
         var recorded: [NotificationEvent] = []
-        monitor.onNotificationDecisions = { events, _ in recorded.append(contentsOf: events) }
+        monitor.onNotificationDecisions = { events, _, _ in recorded.append(contentsOf: events) }
         monitor.setStateForTesting(state, viewer: viewer)
 
         monitor.runDigestForTesting()
@@ -1321,6 +1321,87 @@ final class PRActivityMonitorTests: XCTestCase {
         let timeline = NotificationTimelineBuilder.build(events: recorded)
         XCTAssertEqual(timeline.notified.count, 2, "A gap wider than the merge window stays two cards")
         XCTAssertEqual(Set(timeline.notified.flatMap(\.eventIDs)), ["evt-a", "evt-b"])
+    }
+
+    /// Only the events the channel actually covered become `sent` rows, attributed by each event's
+    /// own PR. `evt-a` was announced in an earlier batch, so it is outside this batch's
+    /// `coveredEventIDs`; it must not be rewritten as delivered, and `evt-other` must attach to its
+    /// own PR, never to whichever entry the loop happened to be on.
+    func testDeliveredRecordsOnlyTheEventsTheChannelActuallyCovered() async throws {
+        let otherReference = PullRequestReference(owner: "owner", repo: "repo", number: 99)
+        let announced = storedEvent(id: "evt-a", kind: .conversationCommentAdded)
+        let fresh = storedEvent(id: "evt-a2", kind: .conversationCommentAdded)
+        let other = storedEvent(id: "evt-other", kind: .ciCheckFailed, prNodeID: "PR_99", reference: otherReference)
+        var state = PRActivityAccountState(
+            account: MonitorAccountKey(endpoint: "", viewerNodeID: viewer.nodeID, login: viewer.login),
+            updatedAt: now
+        )
+        state.events = [announced, fresh, other]
+        state.actionItems = [
+            makeItem(id: "item-a", reason: .authoredPRReviewFeedback, action: .reviewFeedback, eventIDs: [announced.id, fresh.id]),
+            makeItem(id: "item-other", reason: .authoredPRCIFailure, action: .fixCI, eventIDs: [other.id], prNodeID: "PR_99", reference: otherReference)
+        ]
+        state.monitoredPRs = [
+            makeMonitoredPR(),
+            MonitoredPR(prNodeID: "PR_99", reference: otherReference, origins: [.authored], lifecycle: .open, title: "Other", discoveredAt: now, lastObservedAt: now)
+        ]
+        // `evt-a` was already announced, so it is not part of what this batch covers.
+        state.digest.announcedEventIDs = [announced.id]
+
+        let channel = deliveredChannel()
+        let (monitor, _) = makeMonitor(configuration: .default, channels: [channel])
+        var recorded: [NotificationEvent] = []
+        monitor.onNotificationDecisions = { events, _, _ in recorded.append(contentsOf: events) }
+        monitor.setStateForTesting(state, viewer: viewer)
+
+        monitor.runDigestForTesting()
+        await waitForDelivery(channel)
+
+        let covered = Set(monitor.currentStateForTesting()?.digest.batches.last?.coveredEventIDs ?? [])
+        XCTAssertEqual(covered, ["evt-a2", "evt-other"], "The batch covers only the unannounced, unfiltered events")
+        XCTAssertEqual(Set(recorded.compactMap(\.sourceEventID)), ["evt-a2", "evt-other"])
+        XCTAssertFalse(recorded.contains { $0.sourceEventID == "evt-a" }, "An already-announced event is never rewritten as sent")
+        let otherRecord = try XCTUnwrap(recorded.first { $0.sourceEventID == "evt-other" })
+        XCTAssertEqual(otherRecord.pr.identity, otherReference.repoFullName.lowercased() + "#99",
+                       "A covered event attaches to its own PR, not the entry that is iterating")
+    }
+
+    /// A slow channel can return after the person switched accounts. The receipt must land in the
+    /// sending account's ledger, never the one now bound, so the new account is not told it saw the
+    /// previous account's pull request.
+    func testALateReceiptAfterAnAccountSwitchStaysWithTheSendingAccount() async throws {
+        let suite = "ghpr-p63-account-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let recorder = NotificationEventRecorder(store: NotificationEventStore(defaults: defaults))
+        recorder.bind(login: "a@example.com")
+
+        let channel = SuspendingDigestChannel()
+        let (monitor, _) = makeMonitor(configuration: .default, channels: [channel])
+        monitor.onNotificationDecisions = { events, date, login in
+            recorder.record(events, at: date, login: login)
+        }
+        let event = storedEvent(id: "evt-a", kind: .conversationCommentAdded)
+        var state = PRActivityAccountState(
+            account: MonitorAccountKey(endpoint: "", viewerNodeID: viewer.nodeID, login: "a@example.com"),
+            updatedAt: now
+        )
+        state.events = [event]
+        state.actionItems = [makeItem(id: "item-a", reason: .authoredPRReviewFeedback, action: .reviewFeedback, eventIDs: [event.id])]
+        state.monitoredPRs = [makeMonitoredPR()]
+        monitor.setStateForTesting(state, viewer: viewer)
+
+        monitor.runDigestForTesting()
+        await waitUntil { channel.attemptCount == 1 }
+        // A is still sending; the person switches to B while the request is in flight.
+        recorder.bind(login: "b@example.com")
+        channel.resume(with: DigestReceipt(channelID: "C", workspace: "T", messageTimestamp: "1.0", recipientUserID: "U"))
+        try? await Task.sleep(nanoseconds: 400_000_000)
+
+        let store = NotificationEventStore(defaults: defaults)
+        XCTAssertEqual(store.load(login: "a@example.com").events.count, 1, "A's receipt stays in A's ledger")
+        XCTAssertEqual(store.load(login: "b@example.com").events.count, 0, "B's ledger is untouched")
+        XCTAssertTrue(recorder.ledger.events.isEmpty, "The bound (B) ledger must not absorb A's late receipt")
     }
 
     func testRemindersCollapseItemsThatShareAnEventAndKeepDistinctEventsSeparate() {
@@ -1615,12 +1696,14 @@ final class PRActivityMonitorTests: XCTestCase {
         id: String,
         reason: PRActionReason,
         action: PRActionKind,
-        eventIDs: [String]
+        eventIDs: [String],
+        prNodeID: String = "PR_42",
+        reference: PullRequestReference? = nil
     ) -> PRActionItem {
         PRActionItem(
             id: id,
-            prNodeID: "PR_42",
-            reference: reference,
+            prNodeID: prNodeID,
+            reference: reference ?? self.reference,
             reasons: [reason],
             actionKinds: [action],
             eventIDs: eventIDs,
@@ -1647,13 +1730,18 @@ final class PRActivityMonitorTests: XCTestCase {
     }
 
     /// A stored event with a chosen id and kind, from a non-viewer actor, for the source-record tests.
-    private func storedEvent(id: String, kind: PRActivityEventKind) -> PRActivityEvent {
+    private func storedEvent(
+        id: String,
+        kind: PRActivityEventKind,
+        prNodeID: String = "PR_42",
+        reference: PullRequestReference? = nil
+    ) -> PRActivityEvent {
         PRActivityEvent(
             id: id,
             identityKey: "\(kind.rawValue):\(id)",
             kind: kind,
-            prNodeID: "PR_42",
-            reference: reference,
+            prNodeID: prNodeID,
+            reference: reference ?? self.reference,
             actor: "alice",
             actorNodeID: "U_ALICE",
             isFromViewer: false,
@@ -1691,6 +1779,13 @@ final class PRActivityMonitorTests: XCTestCase {
         }
         // Let the monitor's receipt bookkeeping finish.
         try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+
+    private func waitUntil(_ condition: @escaping () -> Bool, timeout: TimeInterval = 2) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
     }
 }
 

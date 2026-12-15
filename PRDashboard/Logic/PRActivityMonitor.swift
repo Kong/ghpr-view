@@ -1344,9 +1344,12 @@ final class PRActivityMonitor: ObservableObject {
     /// needs the evidence.
     var onObservationPass: (@MainActor (MonitorSnapshotOutcome, [MonitoredPR]) -> Void)?
     /// Called at the points where delivery is actually decided, with what that decision was per pull
-    /// request. Nil unless a consumer keeps the ledger: recording is how the Activity Center can say
-    /// what reached the user, so it happens where the sending happens and nowhere else.
-    var onNotificationDecisions: (@MainActor ([NotificationEvent], Date) -> Void)?
+    /// request and the account login active when the decision was made. Nil unless a consumer keeps
+    /// the ledger: recording is how the Activity Center can say what reached the user, so it happens
+    /// where the sending happens and nowhere else. The login is carried so a slow channel that
+    /// returns after an account switch still writes into the sending account's ledger, never the
+    /// account now signed in.
+    var onNotificationDecisions: (@MainActor ([NotificationEvent], Date, String) -> Void)?
     @Published private(set) var snapshot: PRActivitySnapshot = .idle
 
     /// Observation passes are no closer together than this, independent of the UI
@@ -2197,7 +2200,6 @@ final class PRActivityMonitor: ObservableObject {
     /// PR is not "self", and an unknown actor leaves the event in place rather than hiding it.
     private func notificationEvents(
         forEventIDs eventIDs: [String],
-        fallbackEventIDs: [String] = [],
         prNodeID: String,
         monitored: MonitoredPR,
         reason: NotificationEventReason,
@@ -2206,8 +2208,7 @@ final class PRActivityMonitor: ObservableObject {
         at date: Date,
         eventsByID: [String: PRActivityEvent]
     ) -> [NotificationEvent] {
-        let ids = eventIDs.isEmpty ? fallbackEventIDs : eventIDs
-        let sources: [String?] = ids.isEmpty ? [nil] : ids.map { Optional($0) }
+        let sources: [String?] = eventIDs.isEmpty ? [nil] : eventIDs.map { Optional($0) }
         return sources.map { sourceID in
             let event = sourceID.flatMap { eventsByID[$0] }
             return NotificationEvent(
@@ -2253,7 +2254,7 @@ final class PRActivityMonitor: ObservableObject {
             ))
         }
         guard !events.isEmpty else { return }
-        record(events, date)
+        record(events, date, state.account.login)
     }
 
     /// Records the channels that actually delivered. Only a returned receipt reaches here, so a
@@ -2271,15 +2272,22 @@ final class PRActivityMonitor: ObservableObject {
         let outcome = NotificationDeliveryRecord.Outcome.sent(receipt: receipt.messageTimestamp ?? batch.id)
         let eventsByID = Dictionary(state.events.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let delivery = NotificationDeliveryRecord(channel: channelName, outcome: outcome)
+        // Only the events the channel actually covered, attributed by the event's own PR. An event
+        // that was already announced, filtered by a rule, or removed before sending is not in
+        // `coveredEventIDs` and must never be rewritten as `sent`; and a covered event belongs to the
+        // entry whose PR it names, never to whichever entry happens to be iterating.
+        var coveredByPR: [String: [String]] = [:]
+        for id in batch.coveredEventIDs {
+            guard let event = eventsByID[id] else { continue }
+            coveredByPR[event.prNodeID, default: []].append(id)
+        }
         var events: [NotificationEvent] = []
         for entry in entries {
             guard let monitored = state.monitoredPRs.first(where: { $0.prNodeID == entry.prNodeID }) else { continue }
-            let eventIDs = entry.actionItemIDs.flatMap { id in
-                state.actionItems.first { $0.id == id }?.eventIDs ?? []
-            }
+            let eventIDs = coveredByPR[entry.prNodeID] ?? []
+            guard !eventIDs.isEmpty else { continue }
             events.append(contentsOf: notificationEvents(
                 forEventIDs: eventIDs,
-                fallbackEventIDs: batch.coveredEventIDs,
                 prNodeID: entry.prNodeID,
                 monitored: monitored,
                 reason: notificationReason(for: entry.reasons),
@@ -2290,7 +2298,7 @@ final class PRActivityMonitor: ObservableObject {
             ))
         }
         guard !events.isEmpty else { return }
-        record(events, date)
+        record(events, date, state.account.login)
     }
 
     private func mark(
