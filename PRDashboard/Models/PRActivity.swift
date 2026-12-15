@@ -30,6 +30,13 @@ struct MonitorAccountKey: Hashable, Codable {
 
     var displayName: String { login.isEmpty ? viewerNodeID : login }
 
+    /// Two keys name the same account when their stable identity matches — normalized endpoint plus
+    /// viewer node ID. `login` is display-only and can be renamed or reused, so it is deliberately
+    /// excluded: comparing with `==` would treat a renamed login as a different account.
+    func isSameAccount(as other: MonitorAccountKey) -> Bool {
+        endpoint == other.endpoint && viewerNodeID == other.viewerNodeID
+    }
+
     /// Filesystem-safe, deterministic slug for the versioned store directory.
     var storageSlug: String {
         let host = URL(string: endpoint)?.host ?? "github.com"

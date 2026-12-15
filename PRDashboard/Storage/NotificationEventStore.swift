@@ -12,12 +12,14 @@ final class NotificationEventStore {
         self.defaults = defaults
     }
 
-    static func key(for login: String) -> String {
-        "notification_event_ledger.\(login.lowercased())"
+    /// The ledger key is the account's stable identity — endpoint + viewer node ID — never the login,
+    /// which can be renamed or reused. Two people who share a login string are still two accounts.
+    static func key(for account: MonitorAccountKey) -> String {
+        "notification_event_ledger.\(account.endpoint)|\(account.viewerNodeID)"
     }
 
-    func load(login: String) -> NotificationEventLedger {
-        guard let data = defaults.data(forKey: Self.key(for: login)),
+    func load(account: MonitorAccountKey) -> NotificationEventLedger {
+        guard let data = defaults.data(forKey: Self.key(for: account)),
               let ledger = try? JSONDecoder().decode(NotificationEventLedger.self, from: data) else {
             // An unreadable file is an empty ledger, not a crash: the ring is a convenience, and the
             // events it held are reconstructed from the next passes.
@@ -26,9 +28,9 @@ final class NotificationEventStore {
         return ledger
     }
 
-    func save(_ ledger: NotificationEventLedger, login: String) {
+    func save(_ ledger: NotificationEventLedger, account: MonitorAccountKey) {
         guard let data = try? JSONEncoder().encode(ledger) else { return }
-        defaults.set(data, forKey: Self.key(for: login))
+        defaults.set(data, forKey: Self.key(for: account))
     }
 }
 
@@ -40,22 +42,30 @@ final class NotificationEventStore {
 final class NotificationEventRecorder: ObservableObject {
     @Published private(set) var ledger: NotificationEventLedger = NotificationEventLedger()
     private let store: NotificationEventStore
-    private(set) var login: String = ""
+    private(set) var account: MonitorAccountKey?
 
     init(store: NotificationEventStore = NotificationEventStore()) {
         self.store = store
     }
 
+    /// The bound account's display login, for the UI only. Identity is `account`; a login can be
+    /// renamed or reused, so it never decides which ledger a record belongs to.
+    var login: String { account?.login ?? "" }
+
     /// Loads the ledger for the account now signed in. Called on sign-in and on a switch; the other
     /// account's ledger stays on disk untouched.
-    func bind(login: String) {
-        guard login != self.login else { return }
-        self.login = login
-        ledger = store.load(login: login)
+    func bind(account newAccount: MonitorAccountKey) {
+        if let account, account.isSameAccount(as: newAccount) {
+            // Same account, possibly a refreshed login: keep the loaded ledger, update the display name.
+            self.account = newAccount
+            return
+        }
+        account = newAccount
+        ledger = store.load(account: newAccount)
     }
 
     func unbind() {
-        login = ""
+        account = nil
         ledger = NotificationEventLedger()
     }
 
@@ -64,31 +74,33 @@ final class NotificationEventRecorder: ObservableObject {
     /// current ledger would tell the new account it was told about someone else's pull request. When
     /// the sending account is the one still bound, the published ledger updates; otherwise the other
     /// account's ledger is loaded, updated and saved on disk without disturbing the bound one.
-    func record(_ events: [NotificationEvent], at now: Date, login accountLogin: String) {
-        guard !events.isEmpty, !accountLogin.isEmpty else { return }
-        if accountLogin == login {
+    func record(_ events: [NotificationEvent], at now: Date, account writeAccount: MonitorAccountKey) {
+        guard !events.isEmpty else { return }
+        if let account, account.isSameAccount(as: writeAccount) {
             for event in events {
                 ledger.record(event, now: now)
             }
-            store.save(ledger, login: login)
+            store.save(ledger, account: writeAccount)
         } else {
-            var other = store.load(login: accountLogin)
+            var other = store.load(account: writeAccount)
             for event in events {
                 other.record(event, now: now)
             }
-            store.save(other, login: accountLogin)
+            store.save(other, account: writeAccount)
         }
     }
 
     /// Records into the currently bound account. Convenience for callers that cannot carry the
-    /// send-time login; the monitor always passes it so a late receipt stays with its account.
+    /// send-time account; the monitor always passes it so a late receipt stays with its account.
     func record(_ events: [NotificationEvent], at now: Date) {
-        record(events, at: now, login: login)
+        guard let account else { return }
+        record(events, at: now, account: account)
     }
 
     /// Applies the cache's current facts to what has already been recorded. Only the resolution
     /// changes; deliveries are evidence and are never rewritten by a later read.
     func applyResolution(_ facts: [String: NotificationCacheFacts], at now: Date) {
+        guard let account else { return }
         var changed = false
         for index in ledger.events.indices {
             let event = ledger.events[index]
@@ -98,7 +110,7 @@ final class NotificationEventRecorder: ObservableObject {
                 changed = true
             }
         }
-        if changed { store.save(ledger, login: login) }
+        if changed { store.save(ledger, account: account) }
     }
 
     func timeline(options: NotificationTimelineOptions = NotificationTimelineOptions()) -> NotificationTimeline {
@@ -109,7 +121,8 @@ final class NotificationEventRecorder: ObservableObject {
     /// caller passes the ids of the details it is showing; marking the whole group read is the same
     /// statement as "the person has seen this card".
     func markRead(_ ids: Set<String>, at now: Date) {
+        guard let account else { return }
         guard !ids.isEmpty, ledger.markRead(ids: ids, at: now) else { return }
-        store.save(ledger, login: login)
+        store.save(ledger, account: account)
     }
 }

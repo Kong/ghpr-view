@@ -1344,12 +1344,13 @@ final class PRActivityMonitor: ObservableObject {
     /// needs the evidence.
     var onObservationPass: (@MainActor (MonitorSnapshotOutcome, [MonitoredPR]) -> Void)?
     /// Called at the points where delivery is actually decided, with what that decision was per pull
-    /// request and the account login active when the decision was made. Nil unless a consumer keeps
-    /// the ledger: recording is how the Activity Center can say what reached the user, so it happens
-    /// where the sending happens and nowhere else. The login is carried so a slow channel that
-    /// returns after an account switch still writes into the sending account's ledger, never the
-    /// account now signed in.
-    var onNotificationDecisions: (@MainActor ([NotificationEvent], Date, String) -> Void)?
+    /// request and the account that made the decision. Nil unless a consumer keeps the ledger:
+    /// recording is how the Activity Center can say what reached the user, so it happens where the
+    /// sending happens and nowhere else. The account is carried as its stable identity (endpoint +
+    /// viewer node ID) so a slow channel that returns after an account switch still writes into the
+    /// sending account's ledger, never the account now signed in, and a renamed or reused login
+    /// cannot cross the streams.
+    var onNotificationDecisions: (@MainActor ([NotificationEvent], Date, MonitorAccountKey) -> Void)?
     @Published private(set) var snapshot: PRActivitySnapshot = .idle
 
     /// Observation passes are no closer together than this, independent of the UI
@@ -2070,11 +2071,16 @@ final class PRActivityMonitor: ObservableObject {
         while true {
             guard let current = state,
                   let batchIndex = current.digest.batches.firstIndex(where: { $0.id == batchID }) else { return }
+            // The batch belongs to the account that is bound now. Every bookkeeping write after the
+            // channel call is scoped to `sendAccount`, so if the person switches accounts while a
+            // slow channel is in flight, the late result still lands in this account's history and
+            // the newly bound account's digest is left untouched.
+            let sendAccount = current.account
             let batch = current.digest.batches[batchIndex]
             guard let pendingIndex = batch.deliveries.firstIndex(where: { $0.status == .pending }) else { return }
             let delivery = batch.deliveries[pendingIndex]
             guard let channel = channels.first(where: { $0.channel == delivery.channel }) else {
-                mark(delivery: pendingIndex, in: batchID, status: .failed, message: String(localized: "Delivery channel is not configured."), receipt: nil)
+                mark(delivery: pendingIndex, in: batchID, account: sendAccount, status: .failed, message: String(localized: "Delivery channel is not configured."), receipt: nil)
                 continue
             }
             if delivery.targetWorkspace != channel.targetBinding["workspace"]
@@ -2082,6 +2088,7 @@ final class PRActivityMonitor: ObservableObject {
                 mark(
                     delivery: pendingIndex,
                     in: batchID,
+                    account: sendAccount,
                     status: .failed,
                     message: String(localized: "The delivery target changed after this batch was created."),
                     receipt: nil
@@ -2096,25 +2103,29 @@ final class PRActivityMonitor: ObservableObject {
                 events: current.events,
                 items: current.actionItems
             ) else {
-                mark(delivery: pendingIndex, in: batchID, status: .superseded, message: String(localized: "No longer applies."), receipt: nil)
+                mark(delivery: pendingIndex, in: batchID, account: sendAccount, status: .superseded, message: String(localized: "No longer applies."), receipt: nil)
                 continue
             }
 
-            mark(delivery: pendingIndex, in: batchID, status: .sending, message: nil, receipt: nil)
+            mark(delivery: pendingIndex, in: batchID, account: sendAccount, status: .sending, message: nil, receipt: nil)
             if passGeneration != generation {
-                mark(delivery: pendingIndex, in: batchID, status: .pending, message: nil, receipt: nil)
+                mark(delivery: pendingIndex, in: batchID, account: sendAccount, status: .pending, message: nil, receipt: nil)
                 return
             }
 
             do {
                 let receipt = try await channel.deliver(sendable)
-                let resolvedDuringSend = undeliverableEventIDs(in: state ?? current)
+                // Judge "did anything supersede this while it was in flight" against the sending
+                // account's latest state when it is still bound, or the send-time snapshot when the
+                // person switched away — never the newly bound account's events.
+                let sendState = (state.map { $0.account.isSameAccount(as: sendAccount) } ?? false) ? (state ?? current) : current
+                let resolvedDuringSend = undeliverableEventIDs(in: sendState)
                 if sendable.coveredEventIDs.allSatisfy({ resolvedDuringSend.contains($0) }) {
                     channel.withdrawDeliveredDigest(id: batchID)
-                    mark(delivery: pendingIndex, in: batchID, status: .superseded, message: String(localized: "No longer applies."), receipt: nil)
+                    mark(delivery: pendingIndex, in: batchID, account: sendAccount, status: .superseded, message: String(localized: "No longer applies."), receipt: nil)
                     continue
                 }
-                mark(delivery: pendingIndex, in: batchID, status: .delivered, message: nil, receipt: receipt)
+                mark(delivery: pendingIndex, in: batchID, account: sendAccount, status: .delivered, message: nil, receipt: receipt)
                 recordDelivered(
                     entries: sendable.entries,
                     batch: sendable,
@@ -2123,9 +2134,7 @@ final class PRActivityMonitor: ObservableObject {
                     state: current,
                     at: clock()
                 )
-                if state != nil {
-                    recordAnnouncedEvents(sendable.coveredEventIDs, batchID: batchID)
-                }
+                recordAnnouncedEvents(sendable.coveredEventIDs, batchID: batchID, account: sendAccount)
                 if passGeneration != generation {
                     return
                 }
@@ -2134,24 +2143,26 @@ final class PRActivityMonitor: ObservableObject {
                 case .rateLimited(let retryAfter):
                     let message = retryAfter.map { String(localized: "Slack rate limited; retry after \(Int($0))s.") }
                         ?? String(localized: "Slack rate limited.")
-                    mark(delivery: pendingIndex, in: batchID, status: .failed, message: message, receipt: nil)
+                    mark(delivery: pendingIndex, in: batchID, account: sendAccount, status: .failed, message: message, receipt: nil)
                 case .responseLost:
                     mark(
                         delivery: pendingIndex,
                         in: batchID,
+                        account: sendAccount,
                         status: .unknown,
                         message: String(localized: "Slack did not answer; the message may or may not have been delivered."),
                         receipt: nil
                     )
                 case .cancelled:
-                    mark(delivery: pendingIndex, in: batchID, status: .unknown, message: String(localized: "Delivery cancelled."), receipt: nil)
+                    mark(delivery: pendingIndex, in: batchID, account: sendAccount, status: .unknown, message: String(localized: "Delivery cancelled."), receipt: nil)
                 default:
-                    mark(delivery: pendingIndex, in: batchID, status: .failed, message: error.localizedDescription, receipt: nil)
+                    mark(delivery: pendingIndex, in: batchID, account: sendAccount, status: .failed, message: error.localizedDescription, receipt: nil)
                 }
             } catch {
                 mark(
                     delivery: pendingIndex,
                     in: batchID,
+                    account: sendAccount,
                     status: .unknown,
                     message: error.localizedDescription,
                     receipt: nil
@@ -2254,7 +2265,7 @@ final class PRActivityMonitor: ObservableObject {
             ))
         }
         guard !events.isEmpty else { return }
-        record(events, date, state.account.login)
+        record(events, date, state.account)
     }
 
     /// Records the channels that actually delivered. Only a returned receipt reaches here, so a
@@ -2298,40 +2309,60 @@ final class PRActivityMonitor: ObservableObject {
             ))
         }
         guard !events.isEmpty else { return }
-        record(events, date, state.account.login)
+        record(events, date, state.account)
     }
 
     private func mark(
         delivery deliveryIndex: Int,
         in batchID: String,
+        account: MonitorAccountKey,
         status: DigestDeliveryStatus,
         message: String?,
         receipt: DigestReceipt?
     ) {
-        guard var candidate = state,
-              let batchIndex = candidate.digest.batches.firstIndex(where: { $0.id == batchID }),
-              deliveryIndex < candidate.digest.batches[batchIndex].deliveries.count else { return }
-        var delivery = candidate.digest.batches[batchIndex].deliveries[deliveryIndex]
-        delivery.status = status
-        delivery.failureMessage = message
-        if let receipt { delivery.receipt = receipt }
-        if status == .sending { delivery.attemptedAt = clock() }
-        if status == .delivered || status == .failed || status == .unknown || status == .superseded { delivery.completedAt = clock() }
-        candidate.digest.batches[batchIndex].deliveries[deliveryIndex] = delivery
-        candidate.updatedAt = clock()
-        guard commit(candidate) else { return }
-        publish()
+        commitBookkeeping(for: account) { candidate in
+            guard let batchIndex = candidate.digest.batches.firstIndex(where: { $0.id == batchID }),
+                  deliveryIndex < candidate.digest.batches[batchIndex].deliveries.count else { return }
+            var delivery = candidate.digest.batches[batchIndex].deliveries[deliveryIndex]
+            delivery.status = status
+            delivery.failureMessage = message
+            if let receipt { delivery.receipt = receipt }
+            if status == .sending { delivery.attemptedAt = clock() }
+            if status == .delivered || status == .failed || status == .unknown || status == .superseded { delivery.completedAt = clock() }
+            candidate.digest.batches[batchIndex].deliveries[deliveryIndex] = delivery
+        }
     }
 
-    private func recordAnnouncedEvents(_ eventIDs: [String], batchID: String) {
-        guard var candidate = state else { return }
-        var announced = Set(candidate.digest.announcedEventIDs)
-        announced.formUnion(eventIDs)
-        candidate.digest.announcedEventIDs = Array(announced).sorted()
-        candidate.updatedAt = clock()
-        guard commit(candidate) else { return }
+    private func recordAnnouncedEvents(_ eventIDs: [String], batchID: String, account: MonitorAccountKey) {
+        commitBookkeeping(for: account) { candidate in
+            var announced = Set(candidate.digest.announcedEventIDs)
+            announced.formUnion(eventIDs)
+            candidate.digest.announcedEventIDs = Array(announced).sorted()
+        }
         logger.info("Digest delivered: batch=\(batchID, privacy: .public) events=\(eventIDs.count, privacy: .public)")
-        publish()
+    }
+
+    /// Applies a delivery-bookkeeping change to the account that owns the batch. While that account is
+    /// still bound it commits in memory and publishes; if the person switched away while the channel
+    /// was in flight, it updates only that account's stored history on disk. The newly bound account's
+    /// state, digest batches and announced set are never touched by another account's delivery.
+    private func commitBookkeeping(for account: MonitorAccountKey, _ mutate: (inout PRActivityAccountState) -> Void) {
+        if let bound = state, bound.account.isSameAccount(as: account) {
+            guard var candidate = state else { return }
+            mutate(&candidate)
+            candidate.updatedAt = clock()
+            guard commit(candidate) else { return }
+            publish()
+            return
+        }
+        do {
+            guard var stored = try store.load(account: account) else { return }
+            mutate(&stored)
+            stored.updatedAt = clock()
+            try store.persist(stored)
+        } catch {
+            logger.error("Delivery bookkeeping for a switched account could not be saved: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     // MARK: User actions

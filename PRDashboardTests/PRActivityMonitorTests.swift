@@ -1366,42 +1366,59 @@ final class PRActivityMonitorTests: XCTestCase {
                        "A covered event attaches to its own PR, not the entry that is iterating")
     }
 
-    /// A slow channel can return after the person switched accounts. The receipt must land in the
-    /// sending account's ledger, never the one now bound, so the new account is not told it saw the
-    /// previous account's pull request.
+    /// A slow channel can return after the person switched both monitor and recorder to another
+    /// account. The receipt must land in the sending account's ledger, and its batch/announced
+    /// bookkeeping must persist to the sending account — never the account now bound, whose ledger,
+    /// batch and announced set stay empty.
     func testALateReceiptAfterAnAccountSwitchStaysWithTheSendingAccount() async throws {
         let suite = "ghpr-p63-account-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
+        let accountA = MonitorAccountKey(endpoint: "", viewerNodeID: "U_VIEWER_A", login: "a@example.com")
+        let accountB = MonitorAccountKey(endpoint: "", viewerNodeID: "U_VIEWER_B", login: "b@example.com")
         let recorder = NotificationEventRecorder(store: NotificationEventStore(defaults: defaults))
-        recorder.bind(login: "a@example.com")
+        recorder.bind(account: accountA)
 
+        let monitorStore = PRActivityStore(directoryURL: directory)
         let channel = SuspendingDigestChannel()
-        let (monitor, _) = makeMonitor(configuration: .default, channels: [channel])
-        monitor.onNotificationDecisions = { events, date, login in
-            recorder.record(events, at: date, login: login)
+        let (monitor, _) = makeMonitor(configuration: .default, store: monitorStore, channels: [channel])
+        monitor.onNotificationDecisions = { events, date, account in
+            recorder.record(events, at: date, account: account)
         }
         let event = storedEvent(id: "evt-a", kind: .conversationCommentAdded)
-        var state = PRActivityAccountState(
-            account: MonitorAccountKey(endpoint: "", viewerNodeID: viewer.nodeID, login: "a@example.com"),
-            updatedAt: now
-        )
-        state.events = [event]
-        state.actionItems = [makeItem(id: "item-a", reason: .authoredPRReviewFeedback, action: .reviewFeedback, eventIDs: [event.id])]
-        state.monitoredPRs = [makeMonitoredPR()]
-        monitor.setStateForTesting(state, viewer: viewer)
+        var stateA = PRActivityAccountState(account: accountA, updatedAt: now)
+        stateA.events = [event]
+        stateA.actionItems = [makeItem(id: "item-a", reason: .authoredPRReviewFeedback, action: .reviewFeedback, eventIDs: [event.id])]
+        stateA.monitoredPRs = [makeMonitoredPR()]
+        monitor.setStateForTesting(stateA, viewer: viewer)
 
         monitor.runDigestForTesting()
         await waitUntil { channel.attemptCount == 1 }
-        // A is still sending; the person switches to B while the request is in flight.
-        recorder.bind(login: "b@example.com")
+
+        // A's delivery is in flight; the person switches both the recorder and the monitor to B.
+        recorder.bind(account: accountB)
+        let viewerB = MonitorViewerIdentity(nodeID: "U_VIEWER_B", login: "b@example.com", databaseID: 99)
+        monitor.setStateForTesting(PRActivityAccountState(account: accountB, updatedAt: now), viewer: viewerB)
+
         channel.resume(with: DigestReceipt(channelID: "C", workspace: "T", messageTimestamp: "1.0", recipientUserID: "U"))
         try? await Task.sleep(nanoseconds: 400_000_000)
 
-        let store = NotificationEventStore(defaults: defaults)
-        XCTAssertEqual(store.load(login: "a@example.com").events.count, 1, "A's receipt stays in A's ledger")
-        XCTAssertEqual(store.load(login: "b@example.com").events.count, 0, "B's ledger is untouched")
+        // The ledger receipt stayed with A; B's ledger and the bound ledger are untouched.
+        let ledger = NotificationEventStore(defaults: defaults)
+        XCTAssertEqual(ledger.load(account: accountA).events.count, 1, "A's receipt stays in A's ledger")
+        XCTAssertEqual(ledger.load(account: accountB).events.count, 0, "B's ledger is untouched")
         XCTAssertTrue(recorder.ledger.events.isEmpty, "The bound (B) ledger must not absorb A's late receipt")
+
+        // B's in-memory digest state is untouched: no announced event, no batch.
+        let bound = try XCTUnwrap(monitor.currentStateForTesting())
+        XCTAssertTrue(bound.account.isSameAccount(as: accountB))
+        XCTAssertTrue(bound.digest.announcedEventIDs.isEmpty, "B's announced set is not polluted by A's delivery")
+        XCTAssertTrue(bound.digest.batches.isEmpty, "B has no batch from A's delivery")
+
+        // A's own persisted history moved .sending -> .delivered and recorded the announced id.
+        let storedA = try XCTUnwrap(try monitorStore.load(account: accountA))
+        XCTAssertEqual(storedA.digest.batches.first?.deliveries.first?.status, .delivered, "A's batch is marked delivered")
+        XCTAssertTrue(storedA.digest.announcedEventIDs.contains(event.id), "A's announcement is persisted to A")
     }
 
     func testRemindersCollapseItemsThatShareAnEventAndKeepDistinctEventsSeparate() {
