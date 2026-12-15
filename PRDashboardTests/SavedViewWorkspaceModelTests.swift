@@ -31,6 +31,231 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
         SavedViewDefinition(id: id, name: id.uppercased(), kind: .builtin)
     }
 
+    /// Team Ops appears only for a team profile, and its cards follow the view's filter hit set
+    /// (`visiblePRIDs`) rather than every PR in the pass — the contract's split between cards and
+    /// team-wide tables.
+    func testTeamOpsFollowsTheOpenViewsHitSetAndIsAbsentWithoutATeamRound() {
+        let (model, coordinator, _) = makeModel()
+        coordinator.update(
+            views: [definition("alpha")],
+            evaluation: SavedViewsEvaluation(
+                generatedAt: Date(timeIntervalSince1970: 1_700_000_000),
+                views: [evaluation("alpha", prs: [1])]
+            ),
+            load: .received
+        )
+        XCTAssertFalse(model.hasTeamOps)
+        XCTAssertNil(model.teamOps(for: "alpha"), "no round, no Team Ops — not an empty team")
+
+        model.setTeamOpsRound(SavedViewWorkspaceModel.TeamOpsRound(
+            profileID: "team",
+            teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")]),
+            allPRs: [PRSnapshot(repo: "kong/kong", number: 1), PRSnapshot(repo: "kong/kong", number: 2)],
+            openSetComplete: true,
+            rules: BlockerRules(),
+            syncOutcome: .notAttempted,
+            now: Date(timeIntervalSince1970: 1_700_000_000),
+            calendar: Calendar(identifier: .gregorian)
+        ))
+
+        XCTAssertTrue(model.hasTeamOps)
+        let summary = model.teamOps(for: "alpha")
+        XCTAssertNotNil(summary)
+        XCTAssertEqual(summary.map { TeamOpsCardFormat.text($0.cards.active) }, "1",
+                       "only the view's row counts as active; #2 is outside this view's hit set")
+    }
+
+    /// Codex review on PR #38: the four phases that draw no rows hand the same empty hit set to the
+    /// aggregator as a genuinely empty view. Reading them as "nothing is blocked" is a false
+    /// reassurance, so the cards and standup must be `—` — while the team-wide tables stay.
+    func testTeamOpsOfAnUnreadViewIsUnknownRatherThanZero() {
+        let (model, coordinator, _) = makeModel()
+        model.setTeamOpsRound(SavedViewWorkspaceModel.TeamOpsRound(
+            profileID: "team",
+            teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")]),
+            allPRs: [PRSnapshot(repo: "kong/kong", number: 1)],
+            openSetComplete: true,
+            rules: BlockerRules(),
+            syncOutcome: .notAttempted,
+            now: Date(timeIntervalSince1970: 1_700_000_000),
+            calendar: Calendar(identifier: .gregorian)
+        ))
+
+        let phases: [(String, SavedViewLoadState, Bool)] = [
+            ("not yet evaluated", .notYetRequested, true),
+            ("loading", .loading, true),
+            ("failed", .failed("boom"), true),
+            ("membership unknown", .received, false),
+        ]
+        for (name, load, membershipKnown) in phases {
+            coordinator.update(
+                views: [definition("alpha")],
+                evaluation: round([evaluation("alpha", prs: [], membershipKnown: membershipKnown)]),
+                load: load
+            )
+
+            let summary = model.teamOps(for: "alpha")
+            XCTAssertNotNil(summary, name)
+            XCTAssertEqual(TeamOpsCardFormat.text(summary?.cards.active ?? .value(0)), "—", name)
+            XCTAssertEqual(TeamOpsCardFormat.text(summary?.cards.blocked ?? .value(0)), "—", name)
+            XCTAssertEqual(summary?.standupBuckets.isUnknown, true, name)
+            XCTAssertEqual(summary?.reviewLoad.map(\.login), ["alice"],
+                           "\(name): the team-wide table does not depend on the view's rows")
+        }
+    }
+
+    /// The other side of the same coin: a view that really matched nothing is known to be empty,
+    /// so `0` is the answer — and a view whose rows arrived with a gap keeps the rows it has.
+    func testTeamOpsOfAKnownEmptyOrGappedViewStillHasNumbers() {
+        let (model, coordinator, _) = makeModel()
+        model.setTeamOpsRound(SavedViewWorkspaceModel.TeamOpsRound(
+            profileID: "team",
+            teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")]),
+            allPRs: [PRSnapshot(repo: "kong/kong", number: 1)],
+            openSetComplete: true,
+            rules: BlockerRules(),
+            syncOutcome: .notAttempted,
+            now: Date(timeIntervalSince1970: 1_700_000_000),
+            calendar: Calendar(identifier: .gregorian)
+        ))
+
+        coordinator.update(
+            views: [definition("alpha")],
+            evaluation: round([evaluation("alpha", prs: [])]),
+            load: .received
+        )
+        let knownEmpty = model.teamOps(for: "alpha")
+        XCTAssertEqual(TeamOpsCardFormat.text(knownEmpty?.cards.active ?? .incomplete), "0")
+        XCTAssertEqual(knownEmpty?.standupBuckets.isUnknown, false)
+
+        coordinator.update(
+            views: [definition("alpha")],
+            evaluation: round([evaluation("alpha", prs: [1], incompleteSources: ["ci"])]),
+            load: .received
+        )
+        let gapped = model.teamOps(for: "alpha")
+        XCTAssertEqual(TeamOpsCardFormat.text(gapped?.cards.active ?? .incomplete), "1",
+                       "the row is there; its count is a fact even when another source is missing")
+        XCTAssertEqual(gapped?.standupBuckets.isUnknown, false)
+    }
+
+    // MARK: - Workspace selection follows the profile (Codex review on PR #38)
+
+    /// The window used to keep the selected id in its own `@State`, so switching to a profile that
+    /// did not have that view left it asking for an id the new profile could never answer —
+    /// "This view has not been read yet" for good. The selection now lives in the profile-scoped
+    /// controller and is resolved against the catalog in hand.
+    func testWorkspaceSelectionFollowsTheProfileAndComesBack() {
+        let controller = SavedViewUIStateController(
+            store: SavedViewUIStateStore(directory: directory),
+            profileID: "profile-a"
+        )
+        controller.load()
+        let coordinator = SavedViewsUICoordinator(controller: controller)
+        let model = SavedViewWorkspaceModel(coordinator: coordinator)
+        let aViews = [definition("alpha"), definition("beta")]
+
+        coordinator.update(
+            views: aViews,
+            evaluation: round([evaluation("alpha", prs: []), evaluation("beta", prs: [])]),
+            load: .received
+        )
+        model.selectWorkspace("beta")
+        XCTAssertEqual(model.workspaceSelection.storedViewID, "beta")
+        XCTAssertNil(model.workspaceSelection.fallback)
+
+        // profile-b has never chosen a view, and its catalog has neither of A's.
+        controller.setProfileScope("profile-b")
+        coordinator.update(
+            views: [definition("gamma")],
+            evaluation: round([evaluation("gamma", prs: [])]),
+            load: .received
+        )
+        XCTAssertEqual(model.workspaceSelection.viewID, "gamma", "B shows B's first view, not A's id")
+        XCTAssertNil(model.workspaceSelection.storedViewID)
+        XCTAssertEqual(model.columns(for: "gamma")?.phase, .ready)
+        XCTAssertNil(model.columns(for: "beta"), "and nothing asks B for a view B does not have")
+
+        // Back to A: A's own choice is still there, in A's own profile.
+        controller.setProfileScope("profile-a")
+        coordinator.update(
+            views: aViews,
+            evaluation: round([evaluation("alpha", prs: []), evaluation("beta", prs: [])]),
+            load: .received
+        )
+        XCTAssertEqual(model.workspaceSelection.viewID, "beta", "a profile keeps the view it was on")
+    }
+
+    /// A stored view that the catalog no longer carries falls back to a visible one, and says that
+    /// it fell back — the stored id is kept so a catalog that comes back can restore it.
+    func testAStoredWorkspaceViewThatDisappearsFallsBackAndKeepsItsId() {
+        let controller = SavedViewUIStateController(
+            store: SavedViewUIStateStore(directory: directory),
+            profileID: "profile-a"
+        )
+        controller.load()
+        let coordinator = SavedViewsUICoordinator(controller: controller)
+        let model = SavedViewWorkspaceModel(coordinator: coordinator)
+
+        coordinator.update(
+            views: [definition("alpha"), definition("beta")],
+            evaluation: round([evaluation("alpha", prs: []), evaluation("beta", prs: [])]),
+            load: .received
+        )
+        model.selectWorkspace("beta")
+
+        coordinator.update(
+            views: [definition("alpha")],
+            evaluation: round([evaluation("alpha", prs: [])]),
+            load: .received
+        )
+
+        XCTAssertEqual(model.workspaceSelection.viewID, "alpha", "the middle column gets a view it can draw")
+        XCTAssertEqual(model.workspaceSelection.storedViewID, "beta", "the choice is not overwritten by the fallback")
+        XCTAssertEqual(model.workspaceSelection.fallback, .selectedViewMissing("beta"))
+    }
+
+    /// A *plain* open (menubar "Activity", the digest) shows the view the profile was already on and
+    /// leaves the stored choice alone; only a *named* request writes. This pins the regression where
+    /// opening Activity with "the first offered view" wrote over every profile's remembered choice.
+    func testAPlainOpenFollowsTheRememberedSelectionWhileANamedRequestPersists() {
+        let controller = SavedViewUIStateController(
+            store: SavedViewUIStateStore(directory: directory),
+            profileID: "profile-a"
+        )
+        controller.load()
+        let coordinator = SavedViewsUICoordinator(controller: controller)
+        let model = SavedViewWorkspaceModel(coordinator: coordinator)
+
+        coordinator.update(
+            views: [definition("alpha"), definition("beta")],
+            evaluation: round([evaluation("alpha", prs: []), evaluation("beta", prs: [])]),
+            load: .received
+        )
+        // A named request (the socket's `.workspace(viewID)`, a menu item) persists.
+        model.selectWorkspace("beta")
+        XCTAssertEqual(model.workspaceSelection.storedViewID, "beta")
+
+        // A plain open (no named view) shows the resolved selection — the remembered view, not the
+        // first offered one ("alpha") — and, never writing, leaves the stored choice untouched.
+        XCTAssertEqual(model.workspaceSelection.viewID, "beta", "plain open shows the view the profile was on")
+        XCTAssertEqual(model.workspaceSelection.storedViewID, "beta", "plain open does not rewrite the choice")
+
+        // When the remembered view is gone, a plain open still lands on a view it can draw, but the
+        // stored id stays so the choice comes back with the catalog.
+        coordinator.update(
+            views: [definition("alpha")],
+            evaluation: round([evaluation("alpha", prs: [])]),
+            load: .received
+        )
+        XCTAssertEqual(model.workspaceSelection.viewID, "alpha", "plain open falls back to a visible view")
+        XCTAssertEqual(model.workspaceSelection.storedViewID, "beta", "the fallback is not written over the choice")
+
+        // A named request is the only thing that writes: it persists the new choice.
+        model.selectWorkspace("alpha")
+        XCTAssertEqual(model.workspaceSelection.storedViewID, "alpha", "a named request persists the choice")
+    }
+
     private func evaluation(_ id: String, prs: [Int], blockersAt: Set<Int> = [],
                             membershipKnown: Bool = true, incompleteSources: [String] = []) -> SavedViewEvaluation {
         SavedViewEvaluation(

@@ -53,11 +53,11 @@ enum SavedViewCLIExitCode: Int32 {
 enum SavedViewCLI {
 
     static let usage = """
-    ghpr views list [--kind all|builtin|search|milestone] [--json]
-    ghpr view <view-id> [--filter k1,k2] [--group-by blocker|repo|author|stage] [--format table|json|md] [--limit N] [--refresh]
-    ghpr milestone <view-id | owner/repo:title> [--risks-only] [--format table|json|md] [--limit N] [--refresh]
-    ghpr digest <view-id> [--template release|standup] [--include-merged] [--limit N]
-    ghpr query "<github search query>" [--limit N] [--json] [--live]
+    ghpr views list [--kind all|builtin|search|milestone] [--json] [--profile <id>]
+    ghpr view <view-id> [--filter k1,k2] [--group-by blocker|repo|author|stage] [--format table|json|md] [--limit N] [--refresh] [--profile <id>]
+    ghpr milestone <view-id | owner/repo:title> [--risks-only] [--format table|json|md] [--limit N] [--refresh] [--profile <id>]
+    ghpr digest <view-id> [--template release|standup] [--include-merged] [--limit N] [--profile <id>]
+    ghpr query "<github search query>" [--limit N] [--json] [--live] [--profile <id>]
     """
 
     private static let groupBys = ["blocker", "repo", "author", "stage"]
@@ -260,10 +260,13 @@ enum SavedViewCLI {
 
     // MARK: - Request mapping
 
-    static func request(for command: SavedViewCLICommand) -> LocalAPIRequest {
+    /// `profileID` is the profile this command is about, when the caller named one (§5.2). It is
+    /// carried on every scoped command rather than resolved here: which profile is active belongs
+    /// to the app and the store, not to the parser.
+    static func request(for command: SavedViewCLICommand, profileID: String? = nil) -> LocalAPIRequest {
         switch command {
         case .viewsList(let kind, _):
-            return LocalAPIRequest(command: .viewsList, viewKind: kind)
+            return LocalAPIRequest(command: .viewsList, viewKind: kind, profileID: profileID)
         case .view(let id, let filters, _, _, let limit, let refresh):
             // A listing never asks for heavy detail: it has no single PR to attach it to.
             return LocalAPIRequest(
@@ -272,7 +275,8 @@ enum SavedViewCLI {
                 filters: filters.isEmpty ? nil : filters,
                 detailLevel: "compact",
                 limit: limit,
-                refresh: refresh
+                refresh: refresh,
+                profileID: profileID
             )
         case .milestone(let target, _, _, let limit, let refresh):
             if target.contains(":") {
@@ -282,11 +286,16 @@ enum SavedViewCLI {
                     repository: parts.first,
                     milestone: parts.count > 1 ? parts[1] : nil,
                     limit: limit,
-                    refresh: refresh
+                    refresh: refresh,
+                    profileID: profileID
                 )
             }
             return LocalAPIRequest(
-                command: .milestoneSummary, viewID: target, limit: limit, refresh: refresh
+                command: .milestoneSummary,
+                viewID: target,
+                limit: limit,
+                refresh: refresh,
+                profileID: profileID
             )
         case .digest(let id, let template, let includeMerged, let limit):
             return LocalAPIRequest(
@@ -294,14 +303,16 @@ enum SavedViewCLI {
                 viewID: id,
                 limit: limit,
                 includeMerged: includeMerged,
-                template: template.rawValue
+                template: template.rawValue,
+                profileID: profileID
             )
         case .query(let text, let limit, let live, _):
             return LocalAPIRequest(
                 command: .prsSearch,
                 query: text,
                 scope: live ? "live_github" : "cache_only",
-                limit: limit
+                limit: limit,
+                profileID: profileID
             )
         }
     }
@@ -373,6 +384,16 @@ enum SavedViewCLI {
                 return "The running PRDashboard does not know this command. Update the app, or run the matching subcommand instead."
             case .failed(let code, _) where code == LocalAPIErrorCode.dataUnavailable.rawValue:
                 return "PRDashboard has not collected this data yet. Open the app and let it refresh, or ask again without --refresh."
+            // Profiles (contract v2.10 §5.3). Each of these is a different next step for the
+            // person, which is why they cannot share one message.
+            case .failed(let code, _) where code == LocalAPIErrorCode.profileNotFound.rawValue:
+                return "Run `ghpr profile list` to see the ids this app knows."
+            case .failed(let code, _) where code == LocalAPIErrorCode.profileReadOnly.rawValue:
+                return "Profiles were written by a newer PRDashboard, so this build only reads them. Update the app to change profiles."
+            case .failed(let code, _) where code == LocalAPIErrorCode.profileInvalid.rawValue:
+                return "The profiles file failed validation. Open Settings in PRDashboard to see what needs fixing."
+            case .failed(let code, _) where code == LocalAPIErrorCode.profileRevisionConflict.rawValue:
+                return "Profiles changed while this command ran. Re-run it; without --revision it retries once on its own."
             default:
                 return nil
             }
@@ -391,6 +412,35 @@ enum SavedViewCLI {
 
     /// Strip the transport option before command parsing, retaining the same override precedence
     /// as the other ghpr commands. An omitted override leaves the environment in effect.
+    /// `--profile <id>` names the profile a command is about. Stripped before parsing so each
+    /// subcommand parser keeps its own flag list, and carried on the request (§5.2).
+    static func extractProfileOption(from arguments: [String]) throws -> (arguments: [String], profileID: String?) {
+        var remaining: [String] = []
+        var profileID: String?
+        var pending = false
+        for argument in arguments {
+            if pending {
+                guard !argument.isEmpty, !argument.hasPrefix("--") else {
+                    throw SavedViewCLIError.usage("--profile requires a profile id.")
+                }
+                profileID = argument
+                pending = false
+            } else if argument == "--profile" {
+                pending = true
+            } else if argument.hasPrefix("--profile=") {
+                let value = String(argument.dropFirst("--profile=".count))
+                guard !value.isEmpty else {
+                    throw SavedViewCLIError.usage("--profile requires a profile id.")
+                }
+                profileID = value
+            } else {
+                remaining.append(argument)
+            }
+        }
+        if pending { throw SavedViewCLIError.usage("--profile requires a profile id.") }
+        return (remaining, profileID)
+    }
+
     static func extractSocketOption(from arguments: [String]) throws -> (arguments: [String], path: String?) {
         var remaining: [String] = []
         var path: String?

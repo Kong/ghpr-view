@@ -1,6 +1,9 @@
 import Cocoa
 import Combine
+import OSLog
 import SwiftUI
+
+private let rosterSyncLogger = Logger(subsystem: "com.prdashboard", category: "TeamRosterSync")
 
 @MainActor
 class AppDelegate: NSObject, NSApplicationDelegate {
@@ -10,14 +13,37 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// This pass's evidence, mapped for Saved Views. One runtime for the app: the answers every
     /// view gets must describe the same pass.
     let savedViewsRuntime = SavedViewsRuntime()
-    /// The one owner of the Saved Views feature for the app's surfaces. It reads `views.json` and is
+    /// The one owner of `profiles.json` for the app, shared by the window and the socket. A second
+    /// instance would still be correct — the store serialises on the file — but it would migrate
+    /// and re-read for no reason.
+    let profileStore = ProfileStore()
+    private let savedViewUIStateStore = SavedViewUIStateStore()
+
+    /// One roster fetch at a time: a refresh round can arrive while the previous fetch is still in
+    /// flight, and two writes racing each other would only make one of them superseded.
+    private var teamRosterSyncInFlight = false
+    /// The one owner of the Saved Views feature for the app's surfaces. It reads the ProfileStore and is
     /// handed a round of evaluation; it never fetches. Created lazily so the panel can open without
     /// touching disk until it is actually wired.
     private(set) lazy var savedViewsContext: SavedViewsAppContext = {
-        let controller = SavedViewUIStateController(store: SavedViewUIStateStore())
+        let controller = SavedViewUIStateController(
+            store: savedViewUIStateStore,
+            profileID: profileStore.snapshot().document.activeProfileID
+        )
         controller.load()
-        return SavedViewsAppContext(store: SavedViewsStore(), controller: controller)
+        // The live catalog is each profile's `views[]` in `profiles.json` (§2.6). The context
+        // follows the active profile; activation re-reads on the next round.
+        let views = ProfileViewsStore(store: profileStore, profileID: { [weak self] in
+            self?.profileStore.snapshot().document.activeProfileID
+        })
+        return SavedViewsAppContext(store: views, controller: controller)
     }()
+    /// The panel's profile switcher (shown only with 2+ profiles). Its switch commits the choice
+    /// and then runs the one activation entry, so the panel never touches the store itself.
+    let profilePill = ProfilePillModel()
+    /// The most recent switch failure (conflict, unknown profile, read-only, unreadable), so a
+    /// failed tap is not silent. `nil` after a successful switch.
+    private(set) var profileSwitchError: String?
     private var savedViewsWorkspaceWindow: NSWindow?
     var notificationManager: NotificationManager?
     var prLinkOpener: PRLinkOpener?
@@ -66,6 +92,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         #endif
+        NotificationCenter.default.publisher(for: ProfileStore.didMaterialiseNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.savedViewUIStateStore.migrateToCurrentShape()
+            }
+            .store(in: &cancellables)
         let isExtensionPlatformUITest = CommandLine.arguments.contains {
             $0.hasPrefix("--ui-testing-browser-")
         }
@@ -98,6 +130,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 )
                 : nil
         )
+        // §3.3: a round is judged by the activation it was **started** under. The manager takes the
+        // ticket once, before its work goes async, and hands it back with the published round; all
+        // this layer does is say what the activation is right now. Nothing else stamps a round.
+        activateSavedViewsProfile(refresh: false)
+        prManager?.savedViewsRoundTicketProvider = { [weak self] in
+            self?.savedViewsContext.currentRefreshTicket()
+        }
         // Every monitor pass becomes Saved Views' evidence, mapped once. Recording it here rather
         // than at request time is what keeps two views in one response describing the same read.
         prManager?.activityMonitor.onObservationPass = { [weak self] outcome, prs in
@@ -113,7 +152,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 // guard therefore wraps only the milestone read, not the push.
                 if let client = self.prManager?.apiClient {
                     await self.savedViewsRuntime.refreshMilestones(
-                        SavedViewsStore().load().document.views
+                        self.savedViewsContext.views
                     ) { repo, number in
                         let parts = repo.split(separator: "/")
                         guard parts.count == 2 else {
@@ -130,7 +169,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 self.pushSavedViewsRound()
             }
         }
-        updateManager = UpdateManager(configuration: prManager!.configuration)
+        updateManager = UpdateManager(
+            configuration: prManager!.configuration,
+            startsAutomaticChecks: UpdateLaunchPolicy.startsAutomaticChecks(
+                arguments: CommandLine.arguments
+            )
+        )
         updateManager?.onRequestPresentation = { [weak self] in
             self?.openUpdateWindow()
         }
@@ -145,8 +189,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Digest channels are installed below and rebuilt whenever configuration
         // (proxy, Slack binding) changes.
         configureActivityChannels()
-        notificationManager?.openActivity = { [weak self] batchID in
-            self?.openActivityWindow(digestBatchID: batchID)
+        notificationManager?.openActivity = { [weak self] _ in
+            self?.openWorkspaceForActivity()
         }
 
         // 4.1 Load cached PR data for immediate display
@@ -176,7 +220,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         viewModel.openActivity = { [weak self] in
-            self?.openActivityWindow()
+            self?.openWorkspaceForActivity()
         }
 
         #if DEBUG
@@ -238,13 +282,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 #endif
 
         // 6. Create main view
+        profilePill.onSelect = { [weak self] profileID in self?.switchProfile(profileID) }
         let mainView = MainView(
             viewModel: viewModel,
             onboardingManager: onboardingManager!,
             presentationCoordinator: presentationCoordinator,
             savedViews: savedViewsContext,
             extensionPlatformController: extensionPlatformController,
-            interaction: panelInteraction
+            interaction: panelInteraction,
+            profilePill: profilePill
         )
 
         // 7. Create popover
@@ -320,6 +366,25 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 )
             },
             savedViewsProvider: { [weak self] request, command in
+                // Which profile this read is about: the one it names, else the active one. A
+                // named profile that does not exist must fail here — answering from the active
+                // profile would describe a different person's setup and look like a success.
+                let scoped: ProfilesService.ScopedViews = self.map {
+                    ProfilesService.scopedViews(request, store: $0.profileStore)
+                } ?? .refused(
+                    .failure(code: .dataUnavailable, message: "No app to read profiles from.")
+                )
+                let views: [SavedViewDefinition]
+                let readRules: BlockerRules
+                switch scoped {
+                case .views(let value, let rules):
+                    views = value
+                    // The named profile's rules, not the active one's: a request may read a profile
+                    // that is not active, and judging it by the active profile's defaults would
+                    // report a different person's verdict.
+                    readRules = rules
+                case .refused(let refusal): return refusal
+                }
                 // One evaluation per request: the list and its digest must describe the same
                 // moment, so the closure below is called once by the service, not once per view.
                 let snapshot = {
@@ -334,7 +399,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                             // No app to ask: say nothing was read, rather than answer from a
                             // snapshot this closure does not have.
                             return SavedViewsBridge.evaluation(
-                                views: SavedViewsStore().load().document.views,
+                                views: views,
                                 snapshot: nil,
                                 incompleteSources: Set(SourceKind.allCases)
                             )
@@ -343,9 +408,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                         // Joining and judging happen per view: the pass's facts are shared, but
                         // each view's members, rules and gaps are its own.
                         return self.savedViewsRuntime.evaluation(
-                            views: SavedViewsStore().load().document.views,
+                            views: views,
                             snapshot: local,
                             viewer: local.auth.username.map { ViewerContext(login: $0) },
+                            profileRules: readRules,
                             openSetComplete: self.hasCompleteSavedViewsOpenSet(snapshot: local),
                             lastCollectionAt: self.prManager?.lastPublishedOpenPRRoundAt
                         )
@@ -375,6 +441,53 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     refresh: nil
                 )
                 return service.respond(to: request, command: command)
+            },
+            profilesProvider: { [weak self] request, command in
+                // A switch made over the socket has to re-arm the refresh gate exactly like one
+                // made in the UI, or the gate keeps serving the old profile's rounds to a window
+                // that is already showing the new one. The observer is set by whoever owns that
+                // gate; until then a socket switch only changes the file.
+                // The socket reads and writes the same store the window does, so a switch made
+                // with `ghpr profile use` is the switch the person sees, and the read that
+                // follows on the same connection sees it (§5.4's write-then-read rule).
+                ProfilesService.respond(
+                    to: request,
+                    command: command,
+                    store: self?.profileStore ?? ProfileStore(),
+                    // The PR facts a team report describes are the ones the Saved Views pass
+                    // collected, mapped the same way the views are: a team report built from a
+                    // second mapping could disagree with the list next to it. Sorted by
+                    // identifier because a dictionary's order is not a fact.
+                    prs: { [weak self] in
+                        // No app to ask: nothing was collected, which is not "no PRs exist".
+                        guard let self else {
+                            return ProfilesService.TeamOpsCollection(
+                                pullRequests: [],
+                                openSetComplete: false
+                            )
+                        }
+                        let local = AppDelegate.makeLocalSnapshot(
+                            oauthManager: self.oauthManager,
+                            prManager: self.prManager
+                        )
+                        let mapping = self.savedViewsRuntime.snapshots(
+                            headers: SavedViewsRuntime.allRows(in: local)
+                        )
+                        return ProfilesService.TeamOpsCollection(
+                            pullRequests: mapping.snapshots.keys.sorted().compactMap { mapping.snapshots[$0] },
+                            // The same predicate the Saved Views answer uses, so the list and the
+                            // team report next to it agree on whether this pass is complete.
+                            openSetComplete: self.hasCompleteSavedViewsOpenSet(snapshot: local)
+                        )
+                    },
+                    onProfileSwitched: { [weak self] _ in
+                        self?.activateSavedViewsProfile()
+                    }
+                )
+            },
+            profileExists: { [weak self] profileID in
+                guard let self else { return false }
+                return self.profileStore.snapshot().document.profile(id: profileID) != nil
             }
         )
         localSocketServer?.start()
@@ -587,7 +700,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The workspace window: three columns over one round of evaluation, retargeted rather than
     /// stacked when another view is asked for.
-    private func openSavedViewsWorkspace(viewID: String) {
+    private func openSavedViewsWorkspace(viewID: String?) {
         promoteDockIcon()
         SavedViewsWorkspaceWindow.show(
             viewID: viewID,
@@ -595,6 +708,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             reusing: &savedViewsWorkspaceWindow,
             delegate: self
         )
+    }
+
+    private func openWorkspaceForActivity() {
+        // Menubar "Activity" and the digest notification now open the Workspace instead of a
+        // standalone activity timeline window. A plain open (no named view) shows the view the
+        // active profile was already on and records nothing, so it never overwrites what a profile
+        // remembered; only a named request persists. With no view to show, open nothing.
+        guard savedViewsContext.workspace.workspaceSelection.viewID != nil else { return }
+        openSavedViewsWorkspace(viewID: nil)
     }
 
     private func openActivityWindow(digestBatchID: String? = nil) {
@@ -682,6 +804,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             ),
         ])
+        // The contract's `focus_mute` is a *delivery* preference of the active profile, read when a
+        // digest is about to go out: activation, import and a socket switch all change which profile
+        // is active, and reading the committed document here means none of them needs its own
+        // wiring. Read from the store, not from a value captured at configuration time, so a switch
+        // takes effect on the next digest without rebuilding the channels. No active profile (or no
+        // store yet) reads as `normal`: a missing profile must not silently mute someone.
+        prManager.activityMonitor.setNotificationModeProvider { [weak self] in
+            guard let document = self?.profileStore.snapshot().document,
+                  let active = document.profile(id: document.activeProfileID) else {
+                return .normal
+            }
+            return active.notificationMode
+        }
     }
 
     private func openSettingsWindow(viewModel: PRListViewModel, tab: SettingsTab) {
@@ -702,7 +837,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 navigation: settingsNavigation,
                 presentationCoordinator: presentationCoordinator,
                 onSavedViewsChanged: { [weak self] in self?.pushSavedViewsRound() },
-                savedViewsPreview: { [weak self] definition in
+                savedViewsPreview: { [weak self] definition, pinnedDefaults in
                     guard let self else { return nil }
                     // Reuse the same runtime the panel uses: a preview reads, it never fetches.
                     // One read, used twice: two reads could disagree and the preview must not.
@@ -714,10 +849,127 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                         views: [definition],
                         snapshot: local,
                         viewer: local.auth.username.map { ViewerContext(login: $0) },
+                        // The editor's own pinned profile, handed in by the editor, not the profile
+                        // that happens to be active now: a draft opened under A keeps writing to A
+                        // after a switch to B, so it must also be *judged* by A's defaults or the
+                        // preview would promise verdicts the saved view will not have.
+                        //
+                        // `nil` means the editor had no pinned profile at all (the legacy single-file
+                        // store), which is the one case where the active profile is the best
+                        // available reading of "this view's rules". A pinned profile that has been
+                        // deleted never reaches here: the editor reports that as unavailable rather
+                        // than previewing a Save that would be refused.
+                        profileRules: pinnedDefaults ?? self.activeProfileDefaults(),
                         openSetComplete: self.hasCompleteSavedViewsOpenSet(snapshot: local),
                         lastCollectionAt: self.prManager?.lastPublishedOpenPRRoundAt
                     )
                     return evaluation.views.first { $0.id == definition.id }
+                },
+                // The editor's milestone field takes a number or a title. A title is already the
+                // fact filtering compares; a number means nothing until this read turns it into
+                // that title, which is why the read happens only for a number the person typed.
+                milestoneResolver: { [weak self] repo, number in
+                    guard let client = self?.prManager?.apiClient else {
+                        return .failure(SettingsViewsModel.MilestoneLookupFailure("Sign in to GitHub to look up milestone numbers, or type the milestone title."))
+                    }
+                    let parts = repo.split(separator: "/")
+                    guard parts.count == 2 else {
+                        return .failure(SettingsViewsModel.MilestoneLookupFailure("Enter the repository as owner/name before looking up milestone #\(number)."))
+                    }
+                    do {
+                        let summary = try await client.fetchMilestoneSummary(
+                            owner: String(parts[0]),
+                            name: String(parts[1]),
+                            number: number
+                        )
+                        return .success(summary.title)
+                    } catch GitHubAPIClient.MilestoneSummaryError.milestoneNotFound {
+                        return .failure(SettingsViewsModel.MilestoneLookupFailure("Milestone #\(number) does not exist in \(repo)."))
+                    } catch {
+                        return .failure(SettingsViewsModel.MilestoneLookupFailure("Could not look up milestone #\(number): \(error.localizedDescription)"))
+                    }
+                },
+                // The milestone field also offers what this app has already collected: the titles
+                // on the pull requests it holds for that repository. Pure local data, so a
+                // suggestion never costs a request, and it says nothing about milestones no
+                // collected pull request carries.
+                milestoneSuggestions: { [weak self] repo in
+                    guard let self else { return [] }
+                    let local = AppDelegate.makeLocalSnapshot(
+                        oauthManager: self.oauthManager,
+                        prManager: self.prManager
+                    )
+                    return MilestoneSuggestions.titles(in: local, repository: repo)
+                },
+                // The Team page's "Sync now": the fetch is the only new part. Recording goes through
+                // TeamMemberSync so the org/slug check and the empty-answer refusal stay in the one
+                // place they already live, and the request's pinned revision and active profile make
+                // a late answer land nowhere instead of onto a file the person has since changed.
+                teamRosterRefresher: { [weak self] request in
+                    guard let self, let client = self.prManager?.apiClient else {
+                        return .failure(TeamRosterRefreshFailure("Sign in to GitHub to read a team's members."))
+                    }
+                    do {
+                        let logins = try await client.fetchTeamMemberLogins(org: request.org, slug: request.slug)
+                        let recorded = try TeamMemberSync.record(
+                            logins: logins,
+                            org: request.org,
+                            slug: request.slug,
+                            at: Date(),
+                            store: self.profileStore,
+                            profileID: request.profileID,
+                            expectedRevision: request.revision,
+                            expectedActiveProfileID: request.profileID
+                        )
+                        switch recorded {
+                        case .written(let revision):
+                            return .success(TeamRosterRefreshOutcome(
+                                memberCount: logins.count,
+                                revision: revision
+                            ))
+                        case .unchanged:
+                            // Nothing was written, so there is no newer revision to hand the page:
+                            // it keeps the one its draft was read at.
+                            return .success(TeamRosterRefreshOutcome(memberCount: logins.count, revision: nil))
+                        case .superseded:
+                            return .failure(TeamRosterRefreshFailure("The team configuration changed while the read was out; nothing was written."))
+                        }
+                    } catch TeamMemberSync.RecordError.emptyRoster {
+                        // An empty answer is a failure to get a roster, so it is recorded as one:
+                        // the page says why now, and says it again when it is reopened.
+                        let recorded = try? TeamMemberSync.recordFailure(
+                            reason: "the team returned no members",
+                            org: request.org,
+                            slug: request.slug,
+                            at: Date(),
+                            store: self.profileStore,
+                            profileID: request.profileID,
+                            expectedRevision: request.revision,
+                            expectedActiveProfileID: request.profileID
+                        )
+                        return .failure(TeamRosterRefreshFailure(
+                            "The team returned no members; the previous roster was kept.",
+                            revision: recorded?.writtenRevision
+                        ))
+                    } catch {
+                        let reason = "could not read the team: \(error.localizedDescription)"
+                        // Recorded so the failure survives the page: reopening it must not look like
+                        // a team that simply has no members, and the 24h backoff has to know.
+                        let recorded = try? TeamMemberSync.recordFailure(
+                            reason: reason,
+                            org: request.org,
+                            slug: request.slug,
+                            at: Date(),
+                            store: self.profileStore,
+                            profileID: request.profileID,
+                            expectedRevision: request.revision,
+                            expectedActiveProfileID: request.profileID
+                        )
+                        return .failure(TeamRosterRefreshFailure(
+                            "Could not read the team: \(error.localizedDescription)",
+                            revision: recorded?.writtenRevision
+                        ))
+                    }
                 }
             )
             let hostingController = NSHostingController(rootView: settingsView)
@@ -806,23 +1058,134 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// It reads `views.json` (local, no network), evaluates once, and lets the context push that one
     /// evaluation to the panel and the workspace. Nothing here fetches, filters or judges a second
     /// time: `savedViewsRuntime` is the evaluator, and it is the same instance the local API uses.
+    /// The shared activation entry (§3.3 / §3.4).
+    ///
+    /// One entry for every way a profile becomes active: the capsule's switch, startup, and a
+    /// socket `use` arriving through the shared store's change signal. Two entries would mean two
+    /// opinions about the generation, and the generation is the only thing standing between a late
+    /// round and the wrong numbers on screen.
+    ///
+    /// - Parameters:
+    ///   - document: the **committed** `ProfileStore` snapshot. Read from the store, never from a
+    ///     draft: a profile that is being edited is not a profile that is active.
+    ///   - thenRefresh: start a round when this was a real switch. Startup passes `false` because
+    ///     the launch path refreshes anyway, and a no-op never refreshes — the round in flight
+    ///     still belongs to the activation that is current.
+    /// - Returns: whether this was a real switch (`false` for the same id).
+    /// Reads the committed snapshot itself and uses the active profile in it, so a caller only has
+    /// to say "this event happened": the capsule after a switch, startup, or the shared store after
+    /// a socket `use`. Reading the active id here rather than taking it from the caller is what
+    /// keeps "what the file says is active" and "what the window is showing" from drifting apart.
+    @discardableResult
+    func activateSavedViewsProfile(refresh: Bool = true) -> Bool {
+        activateSavedViewsProfile(
+            document: profileStore.snapshot().document,
+            thenRefresh: refresh
+        )
+    }
+
+    /// The explicit form, for a caller that already holds the committed document (tests, and the
+    /// switch path once it has read the snapshot for its own purposes).
+    @discardableResult
+    func activateSavedViewsProfile(
+        document: ProfilesDocument,
+        thenRefresh: Bool = true
+    ) -> Bool {
+        let behaviors = Dictionary(
+            document.profiles.map { ($0.id, $0.inactiveBehavior) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let switched = savedViewsContext.activateProfile(
+            document.activeProfileID,
+            profileCount: document.profiles.count,
+            behaviors: behaviors
+        )
+        if switched {
+            // The badge counts the round on screen, and the activation just cleared that round: it
+            // must not keep the previous profile's number until the new one lands.
+            statusBarController?.updateSavedViewsBadge(count: savedViewsContext.statusItemBadgeCount)
+            if thenRefresh {
+                // The round starts after the generation moved, so the ticket it is stamped with is
+                // the new activation's -- a round started before the switch keeps the old one by
+                // design.
+                prManager?.refresh()
+            }
+        }
+        // The panel highlight follows the activation entry, not the button, and it comes from the
+        // document this entry adopted. Every activation path goes through here, so a socket switch
+        // updates the pill too, and the highlight can never disagree with the gate's profile.
+        profilePill.refresh(from: document)
+        return switched
+    }
+
+    /// Switches the active profile from the panel pill. The commit and the activation live in
+    /// `ProfileSwitch` so they can be tested without the rest of the app; this wrapper only keeps
+    /// the failure visible and refreshes the pills.
+    func switchProfile(_ profileID: String) {
+        let store = profileStore
+        do {
+            // The activation entry refreshes the pill, so the button and the socket share one
+            // source for "what is active now".
+            try ProfileSwitch.commit(profileID, in: store) { [weak self] in
+                self?.activateSavedViewsProfile()
+            }
+            profileSwitchError = nil
+        } catch {
+            // The file did not change, so nothing was armed. Keep the reason rather than fail
+            // silently; a conflict here is exactly the case the CLI reports too.
+            profileSwitchError = String(describing: error)
+            profilePill.refresh(from: store)
+        }
+    }
+
     private func pushSavedViewsRound() {
         let context = savedViewsContext
         context.reloadViews()
         let local = AppDelegate.makeLocalSnapshot(oauthManager: oauthManager, prManager: prManager)
         let prList = prManager?.prList ?? .empty
-        let openSetComplete = hasCompleteSavedViewsOpenSet(snapshot: local)
+        // Two completeness questions, two answers. The Saved Views evaluation asks "is nothing in
+        // flight right now" and stays on `hasCompleteSavedViewsOpenSet`; Team Ops asks a stricter
+        // one — "is the round on screen a complete pass of the current account" — so a mid-refresh
+        // `isLoading` still shows the last complete round's numbers instead of blanking them.
+        let viewsOpenSetComplete = hasCompleteSavedViewsOpenSet(snapshot: local)
+        // One read of the document for the whole round: the Views evaluation and Team Ops must be
+        // judged by the same active profile's defaults, not by two reads that could straddle a
+        // switch and describe two different profiles.
+        let document = profileStore.snapshot().document
         let evaluation = savedViewsRuntime.evaluation(
             views: context.views,
             snapshot: local,
             viewer: local.auth.username.map { ViewerContext(login: $0) },
-            openSetComplete: openSetComplete,
+            profileRules: activeProfileDefaults(in: document),
+            openSetComplete: viewsOpenSetComplete,
             lastCollectionAt: prManager?.lastPublishedOpenPRRoundAt
         )
         // A views file that could not be read is a failure to state, not an empty answer to draw.
         let load: SavedViewLoadState = context.lastLoad?.problem == nil
             ? .received
             : .failed(context.lastLoad?.problem.map(String.init(describing:)) ?? "views.json could not be read")
+        // Team Ops travels with the round: `refresh` publishes it only if this round is presented,
+        // so a discarded round cannot replace the window's numbers after the fact.
+        //
+        // The team-wide tables read the **last complete published round**, not the live `prList`:
+        // a refresh repaints `prList` with half-finished incremental frames (an index-only frame
+        // carries new PRs the pass has not observed yet), and those must never be reported as this
+        // round's complete set. The frame-driven list keeps serving the other surfaces; only the
+        // team tables switch source. With no published round yet, the source falls back to the live
+        // list, and `teamOpsOpenSetComplete` reports "not complete".
+        let teamOpsLocal = AppDelegate.makeLocalSnapshot(
+            oauthManager: oauthManager,
+            prManager: prManager,
+            prList: TeamOpsRoundSource.list(
+                published: prManager?.lastPublishedRound?.prList,
+                live: prList
+            )
+        )
+        let teamOps = teamOpsRound(
+            local: teamOpsLocal,
+            document: document,
+            openSetComplete: teamOpsOpenSetComplete(local: local)
+        )
         // One index for the round: both surfaces query the same table.
         context.refresh(
             evaluation: evaluation,
@@ -831,11 +1194,128 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             slotReadings: SlotReadings.readings(
                 slots: context.menuBarSlots,
                 pullRequests: prList.allPRs.filter { $0.state == .open },
-                openSetComplete: openSetComplete,
+                openSetComplete: viewsOpenSetComplete,
                 evaluations: evaluation.views
-            )
+            ),
+            // The activation this round was started under, not the one active now. `nil` when the
+            // round was not tracked (a views-file change, a fixture), which the context takes as
+            // "belongs to the current activation" -- the pre-§3.3 behaviour.
+            ticket: prManager?.lastPublishedRoundTicket,
+            teamOps: teamOps
         )
         statusBarController?.updateSavedViewsBadge(count: context.statusItemBadgeCount)
+        syncTeamRoster()
+    }
+
+    /// The rules the named profile evaluates under.
+    ///
+    /// Resolves the profile exactly as `teamOpsRound` does — by `activeProfileID`, not the
+    /// resolved-active fallback — so a caller that shares one `document` gets one profile's rules
+    /// on both surfaces. A profile that cannot be found yields the product defaults, which is what
+    /// a fresh or single-profile install behaves like.
+    private func activeProfileDefaults(in document: ProfilesDocument) -> BlockerRules {
+        document.profile(id: document.activeProfileID)?.defaultBlockerRules ?? BlockerRules()
+    }
+
+    /// Convenience for callers that hold no document yet (the Settings preview).
+    private func activeProfileDefaults() -> BlockerRules {
+        activeProfileDefaults(in: profileStore.snapshot().document)
+    }
+
+    /// Team Ops for this round: the snapshots come from the pass the evaluation already described
+    /// (one read, one set of facts), and the workspace applies each view's own filter hit set when
+    /// it builds a summary. Nil for a personal profile, which has no roster to report on.
+    private func teamOpsRound(
+        local: LocalSnapshot,
+        document: ProfilesDocument,
+        openSetComplete: Bool
+    ) -> SavedViewWorkspaceModel.TeamOpsRound? {
+        guard let active = document.profile(id: document.activeProfileID),
+              let teamContext = active.teamContext else {
+            return nil
+        }
+        let mapping = savedViewsRuntime.snapshots(headers: SavedViewsRuntime.allRows(in: local))
+        // Sorted so the same pass produces the same input twice; the aggregator does not depend on
+        // the order, and a stable one keeps a re-run comparable.
+        let allPRs = mapping.snapshots.keys.sorted().compactMap { mapping.snapshots[$0] }
+        return SavedViewWorkspaceModel.TeamOpsRound(
+            profileID: active.id,
+            teamContext: teamContext,
+            allPRs: allPRs,
+            // Whether this pass actually completed the open set. The workspace withholds the
+            // team-wide load and recommendations until it has; an empty pre-collection `allPRs`
+            // is "not collected", not "the team has nothing open".
+            openSetComplete: openSetComplete,
+            rules: active.defaultBlockerRules,
+            // The roster state this round started with, not a fetch it is about to do: the fetch
+            // runs after the publish and cannot describe this round (§3.3 / CoreBadger).
+            syncOutcome: TeamSyncOutcome.derive(
+                lastFailure: teamContext.githubTeam?.lastFailure,
+                lastSyncedAt: teamContext.githubTeam?.lastSyncedAt
+            ),
+            now: Date(),
+            calendar: .current
+        )
+    }
+
+    /// Keeps a team profile's remote roster current, beside a refresh round and never inside the
+    /// activation entry: activation decides which profile is active and which generation rounds
+    /// belong to, while a roster fetch is about who the team is. Mixing them would make the gate
+    /// depend on the network.
+    ///
+    /// The socket never does this — `team_load` reads the cache — so a CLI answer can be a day old,
+    /// which is the point: a read must not spend the person's GitHub quota.
+    private func syncTeamRoster() {
+        guard !teamRosterSyncInFlight else { return }
+        let profileID = profileStore.snapshot().activeProfileID
+        let now = Date()
+        guard case .fetch(let org, let slug) = TeamMemberSync.plan(
+            store: profileStore,
+            profileID: profileID,
+            now: now
+        ) else { return }
+
+        teamRosterSyncInFlight = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.teamRosterSyncInFlight = false }
+            // No client is our own state, not the team's: recording a failure here would make the
+            // roster look like it failed to fetch when nothing was ever asked.
+            guard let client = self.prManager?.apiClient else {
+                rosterSyncLogger.debug("team roster sync skipped: no GitHub client")
+                return
+            }
+            do {
+                let logins = try await client.fetchTeamMemberLogins(org: org, slug: slug)
+                try TeamMemberSync.record(
+                    logins: logins,
+                    org: org,
+                    slug: slug,
+                    at: Date(),
+                    store: self.profileStore,
+                    profileID: profileID
+                )
+            } catch {
+                // A failed fetch keeps the roster and its timestamp and records the failure, so the
+                // parse falls back to the hand-written roster instead of showing stale people as if
+                // they were current. An empty answer is named separately: "nobody came back" and
+                // "the request failed" are different things to read in the file later.
+                let reason: String
+                if case TeamMemberSync.RecordError.emptyRoster = error {
+                    reason = "the team returned no members"
+                } else {
+                    reason = "team roster fetch failed: \(error.localizedDescription)"
+                }
+                try? TeamMemberSync.recordFailure(
+                    reason: reason,
+                    org: org,
+                    slug: slug,
+                    at: Date(),
+                    store: self.profileStore,
+                    profileID: profileID
+                )
+            }
+        }
     }
 
     private func hasCompleteSavedViewsOpenSet(snapshot: LocalSnapshot) -> Bool {
@@ -843,9 +1323,34 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             && !snapshot.refresh.isLoading && snapshot.refresh.status == "idle" && snapshot.refresh.error == nil
     }
 
+    /// Whether Team Ops may treat the round on screen as a complete pass of the current account.
+    ///
+    /// Deliberately different from `hasCompleteSavedViewsOpenSet`, which asks only "is nothing in
+    /// flight". Team Ops draws team-wide tables (load, bottlenecks, CI cause, standup), so the set
+    /// behind them must be a *complete pass of this account*: a published round
+    /// (`lastPublishedOpenPRRoundAt`) whose username is the signed-in one. That single check covers
+    /// the three ways the data can be someone else's or not yet collected:
+    ///
+    /// * cold start with a disk cache — the list is non-empty but no pass has published, so the
+    ///   stamp is nil (it is not persisted);
+    /// * a direct A→B account switch — `prList` and the stamp stay A's until B's first pass lands,
+    ///   so the username no longer matches;
+    /// * a configuration change — the published round is cleared, so the stamp is nil again.
+    ///
+    /// Workspace team tables read the published list throughout an ordinary refresh.
+    /// Incremental frames update the live list while the published round remains available.
+    private func teamOpsOpenSetComplete(local: LocalSnapshot) -> Bool {
+        TeamOpsRoundCompleteness.isComplete(
+            publishedAt: prManager?.lastPublishedOpenPRRoundAt,
+            publishedUsername: prManager?.lastPublishedOpenPRRoundUsername,
+            auth: local.auth
+        )
+    }
+
     private static func makeLocalSnapshot(
         oauthManager: GitHubOAuthManager?,
-        prManager: PRManager?
+        prManager: PRManager?,
+        prList prListOverride: PRList? = nil
     ) -> LocalSnapshot {
         let refreshStatus: String
         let refreshError: String?
@@ -867,7 +1372,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 buildVersion: appInfoValue("CFBundleVersion"),
                 bundleIdentifier: Bundle.main.bundleIdentifier ?? "unknown",
                 authState: oauthManager?.authState ?? .empty,
-                prList: prManager?.prList ?? .empty,
+                prList: prListOverride ?? prManager?.prList ?? .empty,
                 rateLimitInfo: prManager?.rateLimitInfo ?? .empty,
                 pinnedPRIdentifiers: prManager?.pinnedPRIdentifiers ?? [],
                 minimumApprovalsForReadyToMerge: prManager?.configuration.minimumApprovalsForReadyToMerge ??

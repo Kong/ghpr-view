@@ -30,6 +30,12 @@ final class LocalSocketServer {
     private let reviewImporter: @MainActor (String, Int, LocalReviewImportPayload) throws -> LocalReviewImportResult
     /// The Saved Views commands need the app's view state, which lives on the main actor.
     private let savedViewsProvider: (@MainActor (LocalAPIRequest, LocalAPICommand) -> LocalAPIResponse)?
+    /// Profiles and Team Ops. Same shape as `savedViewsProvider`: the app owns the store, this
+    /// file only routes.
+    private let profilesProvider: (@MainActor (LocalAPIRequest, LocalAPICommand) -> LocalAPIResponse)?
+    /// Whether the profiles file holds an id. Kept separate from `snapshotProvider` so `snapshot`
+    /// and `pr` can refuse an unknown id without this file knowing how profiles are stored.
+    private let profileExists: (@MainActor (String) -> Bool)?
     private let queue = DispatchQueue(label: "com.prdashboard.local-socket-server")
     private let queueKey = DispatchSpecificKey<Bool>()
 
@@ -44,12 +50,16 @@ final class LocalSocketServer {
         socketPath: String = LocalSocketPath.defaultPath(),
         snapshotProvider: @escaping @MainActor () -> LocalSnapshot,
         reviewImporter: @escaping @MainActor (String, Int, LocalReviewImportPayload) throws -> LocalReviewImportResult,
-        savedViewsProvider: (@MainActor (LocalAPIRequest, LocalAPICommand) -> LocalAPIResponse)? = nil
+        savedViewsProvider: (@MainActor (LocalAPIRequest, LocalAPICommand) -> LocalAPIResponse)? = nil,
+        profilesProvider: (@MainActor (LocalAPIRequest, LocalAPICommand) -> LocalAPIResponse)? = nil,
+        profileExists: (@MainActor (String) -> Bool)? = nil
     ) {
         self.socketPath = socketPath
         self.snapshotProvider = snapshotProvider
         self.reviewImporter = reviewImporter
         self.savedViewsProvider = savedViewsProvider
+        self.profilesProvider = profilesProvider
+        self.profileExists = profileExists
         queue.setSpecific(key: queueKey, value: true)
     }
 
@@ -343,7 +353,9 @@ final class LocalSocketServer {
                 for: request,
                 snapshotProvider: snapshotProvider,
                 reviewImporter: reviewImporter,
-                savedViewsProvider: savedViewsProvider
+                savedViewsProvider: savedViewsProvider,
+                profilesProvider: profilesProvider,
+                profileExists: profileExists
             )
             semaphore.signal()
         }

@@ -10,14 +10,28 @@ enum SavedViewsWorkspaceWindow {
     static let accessibilityIdentifier = "saved-views-workspace-window"
 
     /// Shows the window, creating it on first use and retargeting it afterwards.
+    ///
+    /// The two ways to open it are the two shapes of `viewID`, so a target can never be passed and
+    /// then ignored:
+    /// - a **named** view (`viewID`) is an explicit request — a selection for the active profile, so
+    ///   it is recorded and the window shows it;
+    /// - a **plain** open (`nil`, e.g. menubar "Activity" or the digest) shows whatever the profile
+    ///   was already on and records nothing, so it never writes over the profile's remembered choice.
+    ///   The caller opens only when a view resolves (`workspaceSelection.viewID != nil`), preserving
+    ///   "no view, no window".
     @discardableResult
     static func show(
-        viewID: String,
+        viewID: String?,
         model: SavedViewWorkspaceModel,
         reusing window: inout NSWindow?,
         delegate: NSWindowDelegate? = nil
     ) -> NSWindow {
-        let content = NSHostingController(rootView: SavedViewWorkspaceView(model: model, initialViewID: viewID))
+        // A named view is a selection in the active profile: record it in the one place that owns
+        // selection. A plain open reuses the resolved selection and leaves it untouched.
+        if let viewID {
+            model.selectWorkspace(viewID)
+        }
+        let content = NSHostingController(rootView: SavedViewWorkspaceView(model: model))
 
         if let existing = window {
             existing.contentViewController = content

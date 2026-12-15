@@ -459,6 +459,10 @@ struct LocalAPIErrorDetails: Codable, Equatable, Sendable {
     let milestone: String?
     let cachedAt: Date?
     let stale: Bool?
+    /// Phase 2 (contract v2.10 §5.3). The file's revision at the moment a write was refused, so
+    /// a caller can retry once with it instead of re-reading and guessing. Optional and
+    /// additive: an older decoder simply never sees it.
+    let revision: UInt64?
 
     init(
         viewID: String?,
@@ -466,7 +470,8 @@ struct LocalAPIErrorDetails: Codable, Equatable, Sendable {
         number: Int? = nil,
         milestone: String?,
         cachedAt: Date?,
-        stale: Bool?
+        stale: Bool?,
+        revision: UInt64? = nil
     ) {
         self.viewID = viewID
         self.repository = repository
@@ -474,6 +479,7 @@ struct LocalAPIErrorDetails: Codable, Equatable, Sendable {
         self.milestone = milestone
         self.cachedAt = cachedAt
         self.stale = stale
+        self.revision = revision
     }
 }
 

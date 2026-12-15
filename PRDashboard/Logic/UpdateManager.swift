@@ -5,6 +5,19 @@ import os
 
 private let updateLogger = Logger(subsystem: "com.prdashboard", category: "UpdateManager")
 
+enum UpdateLaunchPolicy {
+    /// Deterministic UI launches must not schedule automatic update checks.
+    ///
+    /// Ten seconds in, a check that finds a release orders the Software Update window over the
+    /// test's window and can swallow a synthesized click. This turns off the schedule itself, not
+    /// the "no update available" outcome: whether that window appears depends on the update source
+    /// as well as the clock, so a run that happens to find nothing would look clean and the next
+    /// one fail.
+    static func startsAutomaticChecks(arguments: [String]) -> Bool {
+        !arguments.contains { $0.hasPrefix("--ui-testing") }
+    }
+}
+
 @MainActor
 final class UpdateManager: ObservableObject {
     @Published private(set) var state: UpdateState = .idle
@@ -83,6 +96,13 @@ final class UpdateManager: ObservableObject {
     private let apiReleasesURL = URL(string: "https://api.github.com/repos/xiaocang/ghpr-view/releases")!
     private let autoCheckInterval: TimeInterval
     private let initialAutoCheckDelay: TimeInterval
+    /// Whether `start()` may schedule automatic checks at all.
+    ///
+    /// `false` in deterministic UI launches: a timer that fires ten seconds in can open the
+    /// Software Update window over another test's window and swallow a synthesized click. This
+    /// disables the schedule itself, not the "no update available" outcome, because when that
+    /// window appears depends on the update source as well as the clock.
+    private let startsAutomaticChecks: Bool
     private let resolveHomebrewInstallation: (URL) -> HomebrewInstallation?
     private let lastAutoCheckKey = "PRDashboard.LastAutoUpdateCheckAt"
     private let appName = "PRDashboard"
@@ -105,6 +125,7 @@ final class UpdateManager: ObservableObject {
         session: URLSession = .shared,
         autoCheckInterval: TimeInterval = 24 * 60 * 60,
         initialAutoCheckDelay: TimeInterval = 10,
+        startsAutomaticChecks: Bool = true,
         resolveHomebrewInstallation: @escaping (URL) -> HomebrewInstallation? = { HomebrewInstallation.resolve(appURL: $0) }
     ) {
         self.configuration = configuration
@@ -114,6 +135,7 @@ final class UpdateManager: ObservableObject {
         self.session = session
         self.autoCheckInterval = autoCheckInterval
         self.initialAutoCheckDelay = initialAutoCheckDelay
+        self.startsAutomaticChecks = startsAutomaticChecks
         self.resolveHomebrewInstallation = resolveHomebrewInstallation
         self.lastAutoCheckAt = userDefaults.object(forKey: lastAutoCheckKey) as? Date
     }
@@ -893,7 +915,10 @@ final class UpdateManager: ObservableObject {
         automaticCheckTimer?.invalidate()
         automaticCheckTimer = nil
 
-        guard configuration.automaticallyCheckForUpdates else { return }
+        // The single automatic-scheduling gate: `start()`, the configuration publisher (which
+        // re-emits its current value right after startup) and retry scheduling all come here.
+        // Manual checks go through `checkForUpdates(userInitiated:)` instead and stay available.
+        guard startsAutomaticChecks, configuration.automaticallyCheckForUpdates else { return }
 
         let nextDueDate: Date
         if launchAutomaticCheckPending {
@@ -911,7 +936,7 @@ final class UpdateManager: ObservableObject {
         automaticCheckTimer?.invalidate()
         automaticCheckTimer = nil
 
-        guard configuration.automaticallyCheckForUpdates else { return }
+        guard startsAutomaticChecks, configuration.automaticallyCheckForUpdates else { return }
 
         let interval = max(date.timeIntervalSinceNow, 0.1)
         let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in

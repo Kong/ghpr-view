@@ -200,7 +200,12 @@ struct SavedViewDefinition: Equatable, Codable, Sendable {
 
     /// Engine input for this view. The only place where optional overrides become a
     /// concrete `BlockerRules`, so #17's engine never learns about the config layer.
-    var resolvedRules: BlockerRules { blockerRules.resolved() }
+    ///
+    /// Callers that know the profile pass its `defaultBlockerRules`; the no-argument form keeps the
+    /// product defaults for code that has no profile in hand (and for the config layer's own tests).
+    func resolvedRules(defaults: BlockerRules = BlockerRules()) -> BlockerRules {
+        blockerRules.resolved(defaults: defaults)
+    }
 
     var isValidIdentifier: Bool {
         id.range(of: Self.idPattern, options: .regularExpression) != nil

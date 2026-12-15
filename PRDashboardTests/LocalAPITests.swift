@@ -377,6 +377,72 @@ final class LocalAPITests: XCTestCase {
         XCTAssertEqual(response.error?.code, LocalAPIErrorCode.invalidRequest.rawValue)
     }
 
+    // MARK: - §5.2: a named profile on the snapshot/pr read
+
+    /// Naming a profile this file does not hold is a refusal, not a fallback to the active one:
+    /// otherwise "read profile B" would quietly answer about A.
+    func testSnapshotAndPRRefuseAnUnknownProfileInsteadOfFallingBack() {
+        let snapshot = makeTwoPRSnapshot()
+        for request in [
+            LocalAPIRequest(command: .snapshot, profileID: "ghost"),
+            LocalAPIRequest(command: .pr, repository: "owner/repo", number: 202, profileID: "ghost")
+        ] {
+            var builtSnapshot = false
+            let response = LocalAPIHandler.response(
+                for: request,
+                snapshotProvider: {
+                    builtSnapshot = true
+                    return snapshot
+                },
+                profileExists: { $0 == "personal-default" || $0 == "team-kong" }
+            )
+            XCTAssertFalse(response.ok, "\(request.command)")
+            XCTAssertEqual(response.error?.code, LocalAPIErrorCode.profileNotFound.rawValue,
+                           "\(request.command)")
+            XCTAssertFalse(builtSnapshot, "a refused read must not build a payload it will not send")
+        }
+    }
+
+    /// An empty id is a malformed request, not "the profile named the empty string": the same
+    /// rule `profile_use` follows, so both entry points give one answer.
+    func testSnapshotRefusesAnEmptyProfileIDAsInvalid() {
+        let response = LocalAPIHandler.response(
+            for: LocalAPIRequest(command: .snapshot, profileID: "   "),
+            snapshotProvider: { fatalError("snapshot should not be built") },
+            profileExists: { _ in true }
+        )
+        XCTAssertFalse(response.ok)
+        XCTAssertEqual(response.error?.code, LocalAPIErrorCode.invalidRequest.rawValue)
+    }
+
+    /// A valid named read answers with the shared payload — PR facts and counts do not depend on
+    /// the profile — and building it does not switch anything: the check is a read.
+    func testSnapshotAndPRAnswerAValidNamedProfileWithTheSharedPayload() {
+        let snapshot = makeTwoPRSnapshot()
+        for request in [
+            LocalAPIRequest(command: .snapshot, profileID: "team-kong"),
+            LocalAPIRequest(command: .pr, repository: "OWNER/repo", number: 202, profileID: "team-kong")
+        ] {
+            let response = LocalAPIHandler.response(
+                for: request,
+                snapshotProvider: { snapshot },
+                profileExists: { $0 == "team-kong" }
+            )
+            XCTAssertTrue(response.ok, "\(request.command): \(response.error?.message ?? "")")
+        }
+    }
+
+    /// Without the check installed (a build that has no profiles file) the read still answers:
+    /// the guard is additive, so old callers keep their behaviour.
+    func testAReadWithNoProfileCheckBehavesAsBefore() {
+        let snapshot = makeTwoPRSnapshot()
+        let response = LocalAPIHandler.response(
+            for: LocalAPIRequest(command: .snapshot, profileID: "whatever"),
+            snapshotProvider: { snapshot }
+        )
+        XCTAssertTrue(response.ok)
+    }
+
     func testLocalAPIImportReviewRequiresRepositoryNumberAndReview() {
         var didInvokeImporter = false
         let response = LocalAPIHandler.response(

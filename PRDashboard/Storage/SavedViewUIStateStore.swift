@@ -134,6 +134,26 @@ final class SavedViewUIStateStore {
         try writer(data, fileURL)
     }
 
+    /// Rewrites the file in the shape this build writes — the v1 → v2 step of §2.6.
+    ///
+    /// Loading a v1 document already folds its global keys into `personal-default` in memory, so this
+    /// is read-then-save. It is a single operation rather than a rule the caller reimplements, so the
+    /// one thing that runs at the first `profiles.json` write can be tested as itself.
+    ///
+    /// Never throws: the caller is the profile write's completion, and a UI-state problem must not
+    /// become a profile error. A missing file (nothing to migrate), an unreadable one, and one a
+    /// newer build owns all leave the bytes alone and return `false`.
+    @discardableResult
+    func migrateToCurrentShape() -> Bool {
+        guard case .loaded(let state) = load() else { return false }
+        do {
+            try save(state)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     private struct SavedViewUIStateVersionProbe: Decodable {
         let version: Int
     }

@@ -171,8 +171,43 @@ protocol PRManagerType: AnyObject {
 @MainActor
 final class PRManager: PRManagerType, ObservableObject {
     @Published private(set) var prList: PRList = .empty
-    // A boot-time empty list and the cached projection are not proof of a complete open set.
-    private(set) var lastPublishedOpenPRRoundAt: Date?
+    /// The last round that finished and published, as one value.
+    ///
+    /// One value, not four fields (`at`, `username`, fingerprint, list), because the four must move
+    /// together: a stamp without its list, or a list whose timestamp was cleared, is exactly the
+    /// "screen says X's complete round but the data is Y's" bug. Publish sets it once; sign-out and a
+    /// collection-changing configuration change clear it once. The team-wide tables read this,
+    /// never the live `prList`, which a refresh repaints with half-finished frames.
+    ///
+    /// A boot-time empty list and the cached projection are not proof of a complete open set, so
+    /// this is `nil` until a real pass publishes.
+    struct PublishedRound {
+        let at: Date
+        let username: String
+        /// The collection/judgement fingerprint it was gathered under; a later configuration whose
+        /// fingerprint differs invalidates the round (see `collectionFingerprint`).
+        let collectionFingerprint: String
+        let prList: PRList
+    }
+    private(set) var lastPublishedRound: PublishedRound?
+    /// Derived so the socket/views surfaces that only need the moment keep their behaviour.
+    var lastPublishedOpenPRRoundAt: Date? { lastPublishedRound?.at }
+    var lastPublishedOpenPRRoundUsername: String? { lastPublishedRound?.username }
+    /// The activation the published round was **started** under.
+    ///
+    /// §3.3: a round is judged by the activation it was sent under, not by the profile that is
+    /// active when it lands. Tagging at publish time would stamp a round fetched for the old
+    /// profile with the new activation — exactly the case the generation exists to refuse — so the
+    /// ticket is taken once in `startRefresh` and carried here unchanged.
+    ///
+    /// `nil` means "nobody is tracking activations" (older callers, socket-only paths): the round
+    /// then belongs to whatever is active now, which is the pre-§3.3 behaviour.
+    var lastPublishedRoundTicket: RefreshTicket? { roundStamp.published }
+    /// Injected by the app, which is the only layer that knows the activation. Kept as a closure so
+    /// this type never learns what a profile is.
+    var savedViewsRoundTicketProvider: (() -> RefreshTicket?)?
+    /// Stamped in `startRefresh`, published next to `lastPublishedOpenPRRoundAt`.
+    private var roundStamp = RefreshRoundStamp()
     @Published private(set) var refreshState: RefreshState = .idle
     @Published private(set) var rateLimitInfo: RateLimitInfo = .empty
     @Published private(set) var restRateLimitInfo: RateLimitInfo = .empty
@@ -199,6 +234,7 @@ final class PRManager: PRManagerType, ObservableObject {
         case auth
         case recovery
         case queued
+        case configuration
     }
 
     private struct RecoveryRetryPlan {
@@ -679,6 +715,9 @@ final class PRManager: PRManagerType, ObservableObject {
 
     private func startRefresh(username: String, trigger: RefreshTrigger) {
         let refreshGeneration = foregroundRefreshGeneration
+        // Stamped here and nowhere else: this is the last moment before the work goes async, so it
+        // is the only point where "which activation asked for this round" is still a fact.
+        roundStamp.begin(savedViewsRoundTicketProvider?())
         let hadUsableData = prList.hasUsableData
         let visiblePRs = prList.allPRs
         refreshState = .loading
@@ -855,7 +894,18 @@ final class PRManager: PRManagerType, ObservableObject {
                 ) else {
                     return
                 }
-                self.lastPublishedOpenPRRoundAt = newPRList.lastUpdated
+                // One assignment for the whole round: the moment, the account, the configuration it
+                // was gathered under, and the list itself land together, so no reader can see a
+                // stamp pointing at a different list.
+                self.lastPublishedRound = PublishedRound(
+                    at: newPRList.lastUpdated,
+                    username: username,
+                    collectionFingerprint: Self.collectionFingerprint(self.configuration),
+                    prList: newPRList
+                )
+                // Move the stamp with the round it belongs to; leaving the old one in place would
+                // let a later push read a previous round's activation.
+                self.roundStamp.publish()
                 self.prList = newPRList
                 self.applyReadState(to: &self.prList)
                 self.refreshState = .idle
@@ -1543,7 +1593,7 @@ final class PRManager: PRManagerType, ObservableObject {
 
     private func cancelRefreshWork(reason: String) {
         foregroundRefreshGeneration += 1
-        lastPublishedOpenPRRoundAt = nil
+        lastPublishedRound = nil
         activeRefreshTask?.cancel()
         activeRefreshTask = nil
         queuedRefresh = false
@@ -2159,7 +2209,13 @@ final class PRManager: PRManagerType, ObservableObject {
     }
 
     private func updateConfiguration(_ config: Configuration, jiraTokenChanged: Bool) {
-        if config != configuration || jiraTokenChanged {
+        let configurationChanged = config != configuration
+        // Only the fields that change *which* PRs are collected or *how* they are judged start a new
+        // round. A colour, a Slack template, a notification target — those save without interrupting
+        // an in-flight refresh or dropping a good round; keying on whole-`Configuration` equality
+        // made every settings save cancel a collection for no reason.
+        let collectionChanged = Self.collectionFingerprint(config) != Self.collectionFingerprint(configuration)
+        if configurationChanged || jiraTokenChanged {
             invalidateBackgroundRefreshWork(reason: "configuration_change")
         }
         let previousOpenAtCmuxFirst = configuration.openAtCmuxFirst
@@ -2174,6 +2230,27 @@ final class PRManager: PRManagerType, ObservableObject {
             username: config.httpProxyUsername,
             password: Keychain.loadProxyPassword()
         )
+
+        // A collection-changing config invalidates the round: a foreground round started under the
+        // old configuration must not publish and stamp the new one — it would describe a set the new
+        // filters never produced — and Team Ops must read "unknown" until a round runs under the new
+        // configuration. Bump the generation so the in-flight task's publish is refused, drop it, and
+        // forget the published round. `refreshState` goes back to idle only if it was loading; an
+        // existing error message stays, because changing a setting should not erase it. A change that
+        // does not affect the set (the common save) skips all of this and lets the round stand.
+        if collectionChanged {
+            foregroundRefreshGeneration += 1
+            activeRefreshTask?.cancel()
+            activeRefreshTask = nil
+            queuedRefresh = false
+            lastPublishedRound = nil
+            if prList.isLoading {
+                prList.isLoading = false
+            }
+            if case .loading = refreshState {
+                refreshState = .idle
+            }
+        }
 
         // Restart polling with new interval if currently polling
         if timer != nil {
@@ -2206,6 +2283,35 @@ final class PRManager: PRManagerType, ObservableObject {
         activityMonitor.applyConfiguration(config)
         updateActivityMonitorPause()
         updateCIWatchTimer()
+
+        // Start the round this configuration needs, unless a path above already did (the cmux and
+        // Jira changes each ask for one; `activeRefreshTask`/`queuedRefresh` tell us so). Without
+        // this a repository/draft change would leave Team Ops "unknown" until the next timer tick.
+        if collectionChanged && activeRefreshTask == nil && !queuedRefresh {
+            requestRefresh(trigger: .configuration)
+        }
+    }
+
+    /// The configuration fields that change **which PRs are collected or how they are judged**, as a
+    /// stable string. Two configs with the same fingerprint describe the same set, so a round
+    /// gathered under one stays valid under the other.
+    ///
+    /// Deliberately not `Configuration ==`: that includes Slack templates, notification targets,
+    /// proxies and the like, and treating a comment-template edit as a new collection would throw
+    /// away a complete round and fire a refresh for nothing. `repositories` is order- and
+    /// duplicate-insensitive (the filter is a set), so reordering the list is the same fingerprint.
+    nonisolated static func collectionFingerprint(_ config: Configuration) -> String {
+        let repos = Set(
+            config.repositories
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        ).sorted()
+        return [
+            "repos=\(repos.joined(separator: ","))",
+            "drafts=\(config.showDrafts)",
+            "approvals=\(config.minimumApprovalsForReadyToMerge)",
+            "ciExclude=\(config.ciStatusExcludeFilter)",
+        ].joined(separator: ";")
     }
 
     private func clearJiraMetadata(in prList: inout PRList) {

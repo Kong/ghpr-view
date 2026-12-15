@@ -4,6 +4,8 @@ import XCTest
 /// The shared UI state document on disk, and the controller that owns it.
 final class SavedViewUIStateStoreTests: XCTestCase {
 
+    private let profile = SavedViewUIState.defaultProfileID
+
     private var directory: URL!
 
     override func setUpWithError() throws {
@@ -18,11 +20,12 @@ final class SavedViewUIStateStoreTests: XCTestCase {
 
     private func state(selected: String = "alpha") -> SavedViewUIState {
         var state = SavedViewUIState()
-        state.select(selected, on: .menuBar)
-        state.setFilter(SavedViewQuickFilter(text: "ci"), for: selected)
+        state.select(selected, on: .menuBar, for: profile)
+        state.setFilter(SavedViewQuickFilter(text: "ci"), for: selected, in: profile)
         state.setPinOrder(
             SavedViewPinOrder(pinned: [SavedViewRowRef(repository: "kong/kong", number: 4)]),
-            for: selected
+            for: selected,
+            in: profile
         )
         return state
     }
@@ -152,9 +155,10 @@ final class SavedViewUIStateStoreTests: XCTestCase {
         let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
 
         XCTAssertEqual(object?["version"] as? Int, SavedViewUIState.currentVersion)
-        // Enum-keyed dictionaries are written as plain objects so the file stays diffable.
-        let selection = object?["selectedBySurface"] as? [String: String]
-        XCTAssertEqual(selection?["menuBar"], "alpha")
+        // Enum-keyed dictionaries are written as plain objects so the file stays diffable, and the
+        // profile dimension is one more plain level rather than a second document.
+        let byProfile = object?["selectionByProfile"] as? [String: [String: String]]
+        XCTAssertEqual(byProfile?[profile]?["menuBar"], "alpha")
     }
 
     // MARK: - Controller
@@ -167,7 +171,7 @@ final class SavedViewUIStateStoreTests: XCTestCase {
 
         controller.load()
 
-        XCTAssertEqual(controller.state.selectedViewID(on: .menuBar), "alpha")
+        XCTAssertEqual(controller.state.selectedViewID(for: profile, on: .menuBar), "alpha")
         XCTAssertNil(controller.persistError)
     }
 
@@ -180,7 +184,7 @@ final class SavedViewUIStateStoreTests: XCTestCase {
         controller.select("beta", on: .menuBar)
 
         // The in-memory value still moves: the surface stays usable.
-        XCTAssertEqual(controller.state.selectedViewID(on: .menuBar), "beta")
+        XCTAssertEqual(controller.state.selectedViewID(for: profile, on: .menuBar), "beta")
         XCTAssertNotNil(controller.persistError)
     }
 
@@ -264,7 +268,7 @@ final class SavedViewUIStateStoreTests: XCTestCase {
         guard case .loaded(let persisted) = store.load() else {
             return XCTFail("expected a written document")
         }
-        XCTAssertEqual(persisted.scrollAnchor(for: "alpha"), anchor)
+        XCTAssertEqual(persisted.scrollAnchor(for: "alpha", in: profile), anchor)
     }
 
     @MainActor
@@ -279,8 +283,8 @@ final class SavedViewUIStateStoreTests: XCTestCase {
         guard case .loaded(let persisted) = store.load() else {
             return XCTFail("expected a written document")
         }
-        XCTAssertEqual(persisted.selectedViewID(on: .workspace), "alpha")
-        XCTAssertEqual(persisted.pinOrder(for: "alpha").pinned.map(\.number), [1])
+        XCTAssertEqual(persisted.selectedViewID(for: profile, on: .workspace), "alpha")
+        XCTAssertEqual(persisted.pinOrder(for: "alpha", in: profile).pinned.map(\.number), [1])
     }
 
     @MainActor
@@ -297,7 +301,7 @@ final class SavedViewUIStateStoreTests: XCTestCase {
         guard case .loaded(let persisted) = store.load() else {
             return XCTFail("expected a written document")
         }
-        XCTAssertTrue(persisted.pinOrderByView.isEmpty)
+        XCTAssertTrue(persisted.pinOrderByProfile.isEmpty)
     }
 
     @MainActor
@@ -351,5 +355,76 @@ final class SavedViewUIStateStoreTests: XCTestCase {
         XCTAssertEqual(rendered.phase, .ready)
         XCTAssertEqual(rendered.allRows.map(\.ref.number), [1])
         XCTAssertEqual(rendered.filter.onlyBlocking, true)
+    }
+
+    // MARK: - §2.6: per-profile scope on disk
+
+    /// A v1 file on disk is read as v2 with its four global keys under `personal-default`, and the
+    /// next save writes the v2 shape — this is the migration the first `profiles.json` write triggers.
+    func testAVersion1FileIsReadUnderTheDefaultProfileAndSavedAsVersion2() throws {
+        let store = SavedViewUIStateStore(directory: directory)
+        struct LegacyV1: Encodable {
+            let version = 1
+            let selectedBySurface = ["menuBar": "alpha"]
+            let filterByView = ["alpha": SavedViewQuickFilter(text: "ci")]
+        }
+        try JSONEncoder().encode(LegacyV1()).write(to: store.fileURL)
+
+        guard case .loaded(let loaded) = store.load() else {
+            return XCTFail("a v1 file must load")
+        }
+        XCTAssertEqual(loaded.version, SavedViewUIState.currentVersion)
+        XCTAssertEqual(loaded.selectedViewID(for: profile, on: .menuBar), "alpha")
+        XCTAssertEqual(loaded.filter(for: "alpha", in: profile).text, "ci")
+
+        // The rewrite itself, not its two halves: the operation the first profiles.json write runs.
+        XCTAssertTrue(store.migrateToCurrentShape())
+
+        let written = try JSONSerialization.jsonObject(with: Data(contentsOf: store.fileURL)) as? [String: Any]
+        XCTAssertEqual(written?["version"] as? Int, 2)
+        XCTAssertNotNil(written?["selectionByProfile"])
+        XCTAssertNil(written?["selectedBySurface"], "the v1 keys are not written again")
+        // Migration is idempotent byte for byte: a second save of the same document changes nothing.
+        let firstBytes = try Data(contentsOf: store.fileURL)
+        XCTAssertTrue(store.migrateToCurrentShape(), "a second run still succeeds…")
+        XCTAssertEqual(try Data(contentsOf: store.fileURL), firstBytes, "…and changes nothing")
+    }
+
+    /// A file a newer build owns is never rewritten by the migration, byte for byte.
+    func testTheMigrationLeavesANewerBuildsFileAlone() throws {
+        let store = SavedViewUIStateStore(directory: directory)
+        let newer = Data("{\"version\":3,\"selectionByProfile\":{}}".utf8)
+        try newer.write(to: store.fileURL)
+
+        XCTAssertFalse(store.migrateToCurrentShape())
+        XCTAssertEqual(try Data(contentsOf: store.fileURL), newer)
+    }
+
+    /// The A/B round trip: each profile's state is read and written through its own scope, and
+    /// switching back does not resurrect the other profile's filter.
+    @MainActor
+    func testSwitchingScopeIsolatesAProfilesStateFromAnothers() throws {
+        let store = SavedViewUIStateStore(directory: directory)
+        let controller = SavedViewUIStateController(store: store, profileID: "team-a")
+        controller.load()
+        controller.setFilter(SavedViewQuickFilter(text: "a"), for: "alpha")
+        controller.select("alpha", on: .menuBar)
+
+        controller.setProfileScope("team-b")
+        XCTAssertEqual(controller.filter(for: "alpha"), SavedViewQuickFilter(), "B must not inherit A's filter")
+        XCTAssertNil(controller.selection(on: .menuBar).storedViewID)
+        controller.setFilter(SavedViewQuickFilter(text: "b"), for: "beta")
+
+        // The write while B is active must have kept A's state in the file.
+        guard case .loaded(let persisted) = store.load() else {
+            return XCTFail("expected a written document")
+        }
+        XCTAssertEqual(persisted.filter(for: "alpha", in: "team-a").text, "a")
+        XCTAssertEqual(persisted.filter(for: "beta", in: "team-b").text, "b")
+
+        controller.setProfileScope("team-a")
+        XCTAssertEqual(controller.filter(for: "alpha").text, "a", "switching back restores A, not B")
+        XCTAssertEqual(controller.selection(on: .menuBar).storedViewID, "alpha")
+        XCTAssertEqual(controller.filter(for: "beta"), SavedViewQuickFilter())
     }
 }
