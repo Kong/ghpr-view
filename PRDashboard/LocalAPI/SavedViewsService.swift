@@ -108,7 +108,11 @@ struct SavedViewsService {
             return searchPRs(request)
         case .viewDigest:
             return digest(request)
-        case .ping, .snapshot, .pr, .importReview:
+        // The profile and Team Ops commands belong to their own provider (contract v2.10 §5.1),
+        // never to this one: routing them here would make Saved Views answer for a surface it
+        // does not own.
+        case .ping, .snapshot, .pr, .importReview, .profilesList, .profileUse, .teamLoad,
+             .teamBottlenecks:
             return .failure(code: .unsupportedCommand, message: "Unsupported command: \(request.command)")
         }
     }
@@ -316,12 +320,13 @@ struct SavedViewsService {
             )
         }
 
-        // No membership gate here, on purpose. A milestone view's PR list comes from a GitHub search
-        // this build does not perform, so its membership is *normally* unknown — that is the view's
-        // shape, not a failure. The counters are the answer to this command and they are known; the
-        // answer says so through `membershipKnown`, and reports no stage counts, risks or blockers
-        // rather than an empty list that would read as "none". Commands that genuinely need the
-        // members (view_query, list, summaries) keep the gate.
+        // No membership gate here, on purpose. This command answers with a milestone's counters,
+        // and they can be known while the member list is not: the rows are filtered locally from
+        // what this build tracks, so a view naming a repository it never collected has no members
+        // to show — a shape, not a failure. The answer says which through `membershipKnown`, and
+        // reports no stage counts, risks or blockers rather than an empty list that would read as
+        // "none". Commands that genuinely need the members (view_query, list, summaries) keep the
+        // gate.
 
         guard let view = parsed.viewID.flatMap({ id in evaluation.views.first { $0.id == id } }),
               view.progress != nil else {

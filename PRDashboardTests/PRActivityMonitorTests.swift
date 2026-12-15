@@ -28,7 +28,8 @@ final class PRActivityMonitorTests: XCTestCase {
         store: PRActivityStore? = nil,
         acquisition: FakeMonitorAcquisition? = nil,
         channels: [PRActivityDigestChannel] = [],
-        isMuted: @escaping (PullRequestReference) -> Bool = { _ in false }
+        isMuted: @escaping (PullRequestReference) -> Bool = { _ in false },
+        notificationMode: @escaping () -> NotificationMode = { .normal }
     ) -> (PRActivityMonitor, FakeMonitorAcquisition) {
         let fake = acquisition ?? FakeMonitorAcquisition(viewer: viewer)
         let monitor = PRActivityMonitor(
@@ -39,6 +40,7 @@ final class PRActivityMonitorTests: XCTestCase {
         )
         monitor.setAcquisition(fake)
         monitor.setChannels(channels)
+        monitor.setNotificationModeProvider(notificationMode)
         monitor.setViewerForTesting(viewer)
         return (monitor, fake)
     }
@@ -917,6 +919,90 @@ final class PRActivityMonitorTests: XCTestCase {
         monitor.runDigestForTesting()
         try? await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertEqual(channel.deliveredBatches.count, 1, "A later window with no new events must stay silent")
+    }
+
+    // MARK: - The active profile's notification mode (contract §2.3)
+
+    /// `focus_mute` on the active profile silences delivery and nothing else: the pass still runs,
+    /// still records the event, and no batch is built. This is the state an imported profile is
+    /// activated in ("reminders off until asked"), so it must hold for both channels — they both sit
+    /// behind `deliverDueDigest`.
+    func testFocusMuteSuppressesDeliveryWhileCollectionKeepsRunning() async {
+        let channel = deliveredChannel()
+        let (monitor, fake) = makeMonitor(
+            configuration: .default,
+            channels: [channel],
+            notificationMode: { .focusMute }
+        )
+        await seedActionableItem(monitor, fake)
+        monitor.runDigestForTesting()
+        try? await Task.sleep(nanoseconds: 200_000_000)
+
+        XCTAssertEqual(channel.attemptCount, 0, "A muted profile must not be handed a batch")
+        XCTAssertEqual(
+            monitor.currentStateForTesting()?.digest.batches.count ?? -1,
+            0,
+            "No batch is built at all, so there is nothing queued to leak out later"
+        )
+        XCTAssertEqual(
+            monitor.currentStateForTesting()?.events.isEmpty ?? true,
+            false,
+            "Collection still records the event while delivery is muted"
+        )
+    }
+
+    /// Muting is a delivery preference, not a collector pause: passes keep running and keep landing
+    /// events, and only the announcement is withheld (`lastAutoDigestAt` does not move).
+    func testFocusMuteDoesNotStopTheCollectionPass() async throws {
+        let channel = deliveredChannel()
+        let (monitor, fake) = makeMonitor(
+            configuration: .default,
+            channels: [channel],
+            notificationMode: { .focusMute }
+        )
+        discoveredPR(fake)
+        setObservation(fake, [observation(source: .header, payload: header()), observation(source: .reviews, payload: MonitorSourcePayload(reviews: []))])
+        await monitor.runPassForTesting()
+        let before = try XCTUnwrap(monitor.currentStateForTesting()).events.count
+
+        setObservation(fake, [
+            observation(source: .header, payload: header()),
+            observation(source: .reviews, payload: MonitorSourcePayload(reviews: [review()])),
+        ])
+        await monitor.runPassForTesting()
+        monitor.runDigestForTesting()
+        try? await Task.sleep(nanoseconds: 200_000_000)
+
+        let state = try XCTUnwrap(monitor.currentStateForTesting())
+        XCTAssertGreaterThan(state.events.count, before, "the muted pass still observed and recorded the review request")
+        XCTAssertEqual(state.digest.batches.count, 0)
+        XCTAssertNil(state.digest.lastAutoDigestAt, "a suppressed digest must not consume the window")
+        XCTAssertEqual(channel.attemptCount, 0)
+    }
+
+    /// Unmuting resumes on the next digest, and the events collected while muted go out with it:
+    /// the window timer never started, so they are not stranded.
+    func testUnmutingDeliversTheEventsCollectedWhileMuted() async throws {
+        let channel = deliveredChannel()
+        var mode: NotificationMode = .focusMute
+        let (monitor, fake) = makeMonitor(
+            configuration: .default,
+            channels: [channel],
+            notificationMode: { mode }
+        )
+        await seedActionableItem(monitor, fake)
+        monitor.runDigestForTesting()
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(channel.attemptCount, 0)
+
+        mode = .normal
+        monitor.runDigestForTesting()
+        await waitForDelivery(channel)
+
+        XCTAssertEqual(channel.deliveredBatches.count, 1, "unmuting lets the next digest go out")
+        let delivered = try XCTUnwrap(channel.deliveredBatches.first)
+        XCTAssertFalse(delivered.entries.isEmpty, "the events collected while muted are in that digest")
+        XCTAssertNotNil(monitor.currentStateForTesting()?.digest.lastAutoDigestAt)
     }
 
     func testFailedDeliveryKeepsEventsAnnounceableForTheNextWindow() async {

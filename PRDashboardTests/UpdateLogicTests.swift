@@ -441,6 +441,278 @@ final class UpdateLogicTests: XCTestCase {
         withExtendedLifetime(manager) {}
     }
 
+    /// Changing the configuration while a foreground refresh is in flight must invalidate that round,
+    /// not let it publish and stamp the new configuration. We block the old round at the cmux probe
+    /// (past its fetch), change the configuration to one whose interval is deliberately invalid so no
+    /// second round starts, and check the teardown: `prList.isLoading` is reset (otherwise the four
+    /// `hasCompleteSavedViewsOpenSet` surfaces freeze on "incomplete") and nothing is published or
+    /// stamped under the new configuration.
+    @MainActor
+    func testAConfigurationChangeCancelsTheInFlightRoundAndResetsLoading() async throws {
+        let defaults = UserDefaults.standard
+        let defaultsKeys = [
+            "PRDashboard.Configuration",
+            "PRDashboard.LastDirectMentionDiscoveryAt",
+            "PRDashboard.LastMentionedRefreshSucceededAt",
+            "PRDashboard.LastAuthoredMentionReferenceCoverageAt",
+            "PRDashboard.LastAuthoredMentionReferenceCoverageUsername",
+        ]
+        let savedDefaults = defaultsKeys.map { ($0, defaults.object(forKey: $0)) }
+        defer {
+            for (key, value) in savedDefaults {
+                if let value {
+                    defaults.set(value, forKey: key)
+                } else {
+                    defaults.removeObject(forKey: key)
+                }
+            }
+        }
+
+        let emptyIndex = """
+        {
+          "data": {
+            "search": { "nodes": [] },
+            "rateLimit": { "cost": 1, "remaining": 4999, "resetAt": "2026-01-02T01:00:00Z" }
+          }
+        }
+        """.data(using: .utf8)!
+        let session = makeMockGitHubGraphQLSession()
+        MockGitHubGraphQLURLProtocol.reset { request in
+            (Self.httpResponse(for: request, statusCode: 200), emptyIndex)
+        }
+        defer { MockGitHubGraphQLURLProtocol.reset() }
+
+        let provider = BlockingCmuxStatusProvider()
+        defer { provider.release() }
+        let oauthManager = GitHubOAuthManager(
+            loadPersistedAuthState: {
+                AuthState(accessToken: "test-token", username: "tester", authMethod: .pat)
+            },
+            invalidatePersistedAuthCache: {}
+        )
+        let apiClient = GitHubAPIClient(
+            token: "test-token",
+            graphQLEndpoint: "https://example.test/graphql",
+            session: session
+        )
+        let manager = PRManager(
+            apiClient: apiClient,
+            notificationManager: NotificationManager(useSystemNotificationCenter: false),
+            oauthManager: oauthManager,
+            cmuxStatusProvider: provider,
+            loadKeychainSecrets: false
+        )
+        var firstConfig = manager.configuration
+        firstConfig.openAtCmuxFirst = true
+        manager.updateConfiguration(firstConfig)
+        manager.refresh()
+
+        await waitForCondition(timeout: 10) { provider.isEntered }
+        XCTAssertTrue(provider.isEntered, "the first round should reach the cmux probe before we change configuration")
+        XCTAssertTrue(manager.prList.isLoading, "the in-flight round is loading")
+        XCTAssertTrue(manager.prList.error == nil)
+
+        // Change a collection field (repositories) while the round sits at the cmux probe, so the new
+        // narrow fingerprint notices it. The invalid interval just keeps the follow-up
+        // `requestRefresh` from starting a second round, isolating the teardown of the first.
+        var secondConfig = manager.configuration
+        secondConfig.repositories = ["owner/other-repo"]
+        secondConfig.refreshInterval = 30
+        manager.updateConfiguration(secondConfig)
+
+        XCTAssertFalse(
+            manager.prList.isLoading,
+            "a configuration change must reset loading, or the hasCompleteSavedViewsOpenSet surfaces freeze"
+        )
+        XCTAssertNil(manager.lastPublishedOpenPRRoundAt, "the changed configuration has no published round yet")
+        XCTAssertNil(manager.lastPublishedOpenPRRoundUsername)
+
+        // Let the blocked first round resume: the bumped generation must stop it from publishing.
+        provider.release()
+        await waitForCondition(timeout: 5) { provider.isFinished }
+        for _ in 0..<20 {
+            await Task.yield()
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        XCTAssertFalse(manager.prList.hasUsableData, "the cancelled round must not publish its data")
+        XCTAssertNil(manager.lastPublishedOpenPRRoundAt, "the cancelled round must not stamp the new configuration")
+        XCTAssertNil(manager.lastPublishedOpenPRRoundUsername)
+        withExtendedLifetime(manager) {}
+    }
+
+    /// A collection-neutral save (Slack template, notifications, Jira server…) must not interrupt an
+    /// in-flight refresh or drop a round. The invalidation keys on the collection fingerprint, not
+    /// whole-`Configuration` equality, so the common settings save leaves the running round alone.
+    @MainActor
+    func testAnOrdinarySettingsSaveLeavesTheInFlightRefreshRunning() async throws {
+        let defaults = UserDefaults.standard
+        let defaultsKeys = [
+            "PRDashboard.Configuration",
+            "PRDashboard.LastDirectMentionDiscoveryAt",
+            "PRDashboard.LastMentionedRefreshSucceededAt",
+            "PRDashboard.LastAuthoredMentionReferenceCoverageAt",
+            "PRDashboard.LastAuthoredMentionReferenceCoverageUsername",
+        ]
+        let savedDefaults = defaultsKeys.map { ($0, defaults.object(forKey: $0)) }
+        defer {
+            for (key, value) in savedDefaults {
+                if let value {
+                    defaults.set(value, forKey: key)
+                } else {
+                    defaults.removeObject(forKey: key)
+                }
+            }
+        }
+
+        let emptyIndex = """
+        {
+          "data": {
+            "search": { "nodes": [] },
+            "rateLimit": { "cost": 1, "remaining": 4999, "resetAt": "2026-01-02T01:00:00Z" }
+          }
+        }
+        """.data(using: .utf8)!
+        let session = makeMockGitHubGraphQLSession()
+        MockGitHubGraphQLURLProtocol.reset { request in
+            (Self.httpResponse(for: request, statusCode: 200), emptyIndex)
+        }
+        defer { MockGitHubGraphQLURLProtocol.reset() }
+
+        let provider = BlockingCmuxStatusProvider()
+        defer { provider.release() }
+        let oauthManager = GitHubOAuthManager(
+            loadPersistedAuthState: {
+                AuthState(accessToken: "test-token", username: "tester", authMethod: .pat)
+            },
+            invalidatePersistedAuthCache: {}
+        )
+        let apiClient = GitHubAPIClient(
+            token: "test-token",
+            graphQLEndpoint: "https://example.test/graphql",
+            session: session
+        )
+        let manager = PRManager(
+            apiClient: apiClient,
+            notificationManager: NotificationManager(useSystemNotificationCenter: false),
+            oauthManager: oauthManager,
+            cmuxStatusProvider: provider,
+            loadKeychainSecrets: false
+        )
+        var firstConfig = manager.configuration
+        firstConfig.openAtCmuxFirst = true
+        manager.updateConfiguration(firstConfig)
+        manager.refresh()
+
+        await waitForCondition(timeout: 10) { provider.isEntered }
+        XCTAssertTrue(manager.prList.isLoading, "the in-flight round is loading")
+
+        // An ordinary save: a Slack template change does not alter the collected set.
+        var ordinary = manager.configuration
+        ordinary.slackMessageTemplate = "On it — reviewing now."
+        manager.updateConfiguration(ordinary)
+
+        XCTAssertTrue(
+            manager.prList.isLoading,
+            "an ordinary save must not reset loading or cancel the in-flight round"
+        )
+        XCTAssertNil(manager.lastPublishedOpenPRRoundAt, "nothing has published yet")
+
+        provider.release()
+        await waitForCondition(timeout: 5) { provider.isFinished }
+        // The untouched round finishes and publishes normally.
+        await waitForCondition(timeout: 5) { manager.lastPublishedOpenPRRoundAt != nil }
+        XCTAssertEqual(manager.lastPublishedOpenPRRoundUsername, "tester")
+        withExtendedLifetime(manager) {}
+    }
+
+    /// "Keeps the round" is stronger than "does not cancel the in-flight one": once a full round has
+    /// published, an ordinary save must leave *that* round intact — same stamp, same account, same
+    /// list — and must not start a new one. The team-wide tables read the published round, so
+    /// clearing it here would blank them for a settings change that alters nothing about collection.
+    @MainActor
+    func testAnOrdinarySettingsSaveKeepsThePublishedRound() async throws {
+        let defaults = UserDefaults.standard
+        let defaultsKeys = [
+            "PRDashboard.Configuration",
+            "PRDashboard.LastDirectMentionDiscoveryAt",
+            "PRDashboard.LastMentionedRefreshSucceededAt",
+            "PRDashboard.LastAuthoredMentionReferenceCoverageAt",
+            "PRDashboard.LastAuthoredMentionReferenceCoverageUsername",
+        ]
+        let savedDefaults = defaultsKeys.map { ($0, defaults.object(forKey: $0)) }
+        defer {
+            for (key, value) in savedDefaults {
+                if let value {
+                    defaults.set(value, forKey: key)
+                } else {
+                    defaults.removeObject(forKey: key)
+                }
+            }
+        }
+
+        let emptyIndex = """
+        {
+          "data": {
+            "search": { "nodes": [] },
+            "rateLimit": { "cost": 1, "remaining": 4999, "resetAt": "2026-01-02T01:00:00Z" }
+          }
+        }
+        """.data(using: .utf8)!
+        let session = makeMockGitHubGraphQLSession()
+        MockGitHubGraphQLURLProtocol.reset { request in
+            (Self.httpResponse(for: request, statusCode: 200), emptyIndex)
+        }
+        defer { MockGitHubGraphQLURLProtocol.reset() }
+
+        let provider = BlockingCmuxStatusProvider()
+        defer { provider.release() }
+        let oauthManager = GitHubOAuthManager(
+            loadPersistedAuthState: {
+                AuthState(accessToken: "test-token", username: "tester", authMethod: .pat)
+            },
+            invalidatePersistedAuthCache: {}
+        )
+        let apiClient = GitHubAPIClient(
+            token: "test-token",
+            graphQLEndpoint: "https://example.test/graphql",
+            session: session
+        )
+        let manager = PRManager(
+            apiClient: apiClient,
+            notificationManager: NotificationManager(useSystemNotificationCenter: false),
+            oauthManager: oauthManager,
+            cmuxStatusProvider: provider,
+            loadKeychainSecrets: false
+        )
+        manager.refresh()
+        await waitForCondition(timeout: 10) { manager.lastPublishedOpenPRRoundAt != nil }
+        guard let publishedAt = manager.lastPublishedOpenPRRoundAt,
+              let publishedRound = manager.lastPublishedRound else {
+            return XCTFail("the first pass should have published a round")
+        }
+        XCTAssertEqual(publishedRound.username, "tester")
+
+        // An ordinary save: a Slack template change does not alter the collected set.
+        var ordinary = manager.configuration
+        ordinary.slackMessageTemplate = "On it — reviewing now."
+        manager.updateConfiguration(ordinary)
+
+        XCTAssertEqual(
+            manager.lastPublishedOpenPRRoundAt,
+            publishedAt,
+            "an ordinary save must not drop the published round"
+        )
+        XCTAssertEqual(manager.lastPublishedOpenPRRoundUsername, "tester")
+        XCTAssertEqual(
+            manager.lastPublishedRound?.prList.lastUpdated,
+            publishedRound.prList.lastUpdated,
+            "the round list itself must be the one that published, not a fresh empty one"
+        )
+        XCTAssertFalse(manager.prList.isLoading, "an ordinary save must not start a new round")
+        withExtendedLifetime(manager) {}
+    }
+
     func testGitHubGraphQLUnauthorizedHandlerIsOneShotAndReplacementTokenIsUsed() async throws {
         let session = makeMockGitHubGraphQLSession()
         let responseData = """
@@ -1348,6 +1620,84 @@ final class UpdateLogicTests: XCTestCase {
                 URL(string: "https://api.github.com/repos/xiaocang/ghpr-view/releases/tags/v999.0.0")!
             )
         )
+    }
+
+    /// Deterministic UI launches disable the schedule itself, not just the "no update" outcome:
+    /// when the Software Update window appears depends on both the clock and the update source,
+    /// so a run that happens to find no release would otherwise look clean and the next one fail.
+    @MainActor
+    func testUIStartsDoNotScheduleAutomaticUpdateChecks() async throws {
+        let session = makeMockUpdateSession()
+        installMockReleaseResponses()
+        defer { MockUpdateURLProtocol.reset() }
+
+        let manager = UpdateManager(
+            configuration: .default,
+            session: session,
+            autoCheckInterval: 60,
+            initialAutoCheckDelay: 0.01,
+            startsAutomaticChecks: false
+        )
+        var presentationCount = 0
+        manager.onRequestPresentation = { presentationCount += 1 }
+
+        manager.start()
+
+        // Longer than the injected delay, so a scheduled check would have fired by now.
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(presentationCount, 0)
+        XCTAssertNil(manager.displayedRelease)
+        XCTAssertTrue(MockUpdateURLProtocol.requestedURLs.isEmpty, "nothing may be fetched or presented in UI-test mode")
+    }
+
+    /// The app subscribes to `prManager.$configuration`, and a `@Published` publisher emits its
+    /// current value on subscription — after `start()` has already returned. That callback calls
+    /// `updateConfiguration`, which reschedules, so the gate has to live in the scheduling
+    /// primitives rather than only in `start()`.
+    @MainActor
+    func testInitialConfigurationDispatchCannotRescheduleInUIStarts() async throws {
+        let session = makeMockUpdateSession()
+        installMockReleaseResponses()
+        defer { MockUpdateURLProtocol.reset() }
+
+        let manager = UpdateManager(
+            configuration: .default,
+            session: session,
+            autoCheckInterval: 60,
+            initialAutoCheckDelay: 0.01,
+            startsAutomaticChecks: false
+        )
+        var presentationCount = 0
+        manager.onRequestPresentation = { presentationCount += 1 }
+
+        // Mirrors the app: start first, then the publisher's initial value arrives.
+        manager.start()
+        manager.updateConfiguration(.default)
+
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(presentationCount, 0)
+        XCTAssertNil(manager.displayedRelease)
+        XCTAssertTrue(MockUpdateURLProtocol.requestedURLs.isEmpty, "an initial configuration dispatch must not start a check")
+    }
+
+    func testOnlyUIStartsDisableTheAutomaticUpdateSchedule() {
+        XCTAssertTrue(
+            UpdateLaunchPolicy.startsAutomaticChecks(arguments: []),
+            "a normal launch keeps the existing automatic-check behaviour"
+        )
+        for argument in [
+            "--ui-testing-uiux",
+            "--ui-testing-activity-store",
+            "--ui-testing-browser-settings",
+            "--ui-testing-browser-pairing",
+            "--ui-testing-browser-permission-upgrade",
+            "--ui-testing-browser-pr-actions"
+        ] {
+            XCTAssertFalse(
+                UpdateLaunchPolicy.startsAutomaticChecks(arguments: [argument]),
+                "\(argument) must not schedule a check that can order a window over the test"
+            )
+        }
     }
 
     func testMentionParserRecognizesSameRepositoryReferences() {
@@ -3252,6 +3602,48 @@ final class UpdateLogicTests: XCTestCase {
         XCTAssertEqual(placeholder.baseNeedsUpdate, false)
     }
 
+    /// A milestone the index no longer reports must leave the cached pull request, not be
+    /// resurrected from the cache. Without this, a view for a milestone keeps listing a pull
+    /// request that has been taken off it.
+    func testPlaceholderDropsACachedMilestoneTheIndexNoLongerReports() {
+        var cached = makePullRequest(id: 18002, number: 18002, category: .authored)
+        cached.githubMilestone = GitHubMilestone(title: "aigw-2.4.1")
+        cached.milestoneEvidence = .known
+
+        let indexed = makeIndexedPR(
+            id: cached.id,
+            number: cached.number,
+            baseNeedsUpdate: nil,
+            milestoneEvidence: .confirmedNone
+        )
+
+        let placeholder = indexed.placeholderPullRequest(using: cached)
+
+        XCTAssertNil(placeholder.githubMilestone, "the index answered: this pull request has no milestone")
+        XCTAssertEqual(placeholder.milestoneEvidence, .confirmedNone)
+    }
+
+    /// A milestone field the response could not answer is not a removal. The row stays, the old
+    /// title stays as a label, and the evidence says the question is still open — so a view
+    /// reports unknown instead of quietly dropping the pull request.
+    func testPlaceholderKeepsTheRowUnknownWhenTheMilestoneFieldWasNotAnswered() {
+        var cached = makePullRequest(id: 18003, number: 18003, category: .authored)
+        cached.githubMilestone = GitHubMilestone(title: "aigw-2.4.1")
+        cached.milestoneEvidence = .known
+
+        let indexed = makeIndexedPR(
+            id: cached.id,
+            number: cached.number,
+            baseNeedsUpdate: nil,
+            milestoneEvidence: .unknown
+        )
+
+        let placeholder = indexed.placeholderPullRequest(using: cached)
+
+        XCTAssertEqual(placeholder.githubMilestone?.title, "aigw-2.4.1", "the old title is still the best label")
+        XCTAssertEqual(placeholder.milestoneEvidence, .unknown, "but nothing confirmed it this round")
+    }
+
     func testPlaceholderPreservesVisibleJiraAndApprovalsWithoutDetailCache() {
         var visible = makePullRequest(id: 18001, number: 18001, category: .authored)
         visible.jiraTicket = "EG-1234"
@@ -4586,7 +4978,8 @@ final class UpdateLogicTests: XCTestCase {
         hasBaseConflicts: Bool = false,
         githubLabels: [GitHubLabel]? = nil,
         githubLabelsEndCursor: String? = nil,
-        githubMilestone: GitHubMilestone? = nil
+        githubMilestone: GitHubMilestone? = nil,
+        milestoneEvidence: MilestoneEvidence = .unknown
     ) -> IndexedPR {
         IndexedPR(
             databaseId: id,
@@ -4613,7 +5006,8 @@ final class UpdateLogicTests: XCTestCase {
             githubLabels: githubLabels,
             githubLabelsEndCursor: githubLabelsEndCursor,
             githubMilestone: githubMilestone,
-            snapshot: makeIndexSnapshot()
+            snapshot: makeIndexSnapshot(),
+            milestoneEvidence: milestoneEvidence
         )
     }
 
@@ -5638,5 +6032,202 @@ final class RaftHeldDraftErrorTests: XCTestCase {
         XCTAssertTrue(error.localizedDescription.contains("no delivery occurred"), "The user must be told no message was delivered")
         XCTAssertTrue(error.localizedDescription.contains(recoveryPath), "The recovery copy path must be shown")
         XCTAssertFalse(error.localizedDescription.contains("do not echo this text"), "Raw CLI draft content must not be echoed")
+    }
+}
+
+/// A milestone the collection could not read is a question, not "no milestone".
+///
+/// Three places have to agree for that to hold: the raw JSON probe (the only thing that can tell an
+/// explicit `null` from a key the response never sent), the parser that turns a node into a pull
+/// request, and the mention refresh's merge, which used to drop or overwrite the answer entirely.
+final class MilestoneEvidencePathTests: XCTestCase {
+
+    // MARK: - The raw JSON is the only place that can tell `null` from absent
+
+    func testTheRawProbeTellsAnExplicitNullFromAMissingKey() throws {
+        let json = """
+        {"data":{"search":{"nodes":[
+          {"databaseId":1,"number":11,"milestone":{"title":"v2.4"}},
+          {"databaseId":2,"number":12,"milestone":{"title":null}},
+          {"databaseId":3,"number":13,"milestone":null},
+          {"databaseId":4,"number":14}
+        ]}}}
+        """
+        let evidence = GitHubAPIClient.milestoneEvidenceByID(in: Data(json.utf8))
+        XCTAssertEqual(evidence[1], .known)
+        XCTAssertEqual(evidence[2], .unknown, "an object whose title was withheld proves nothing")
+        XCTAssertEqual(evidence[3], .confirmedNone, "only an explicit null is an answer")
+        XCTAssertEqual(evidence[4], .unknown, "a key that was never sent is not an answer")
+    }
+
+    func testAFieldErrorAnywhereOnTheMilestonePathCounts() {
+        let deep = #"{"data":{},"errors":[{"message":"x","path":["pr_0","pullRequest","milestone","title"]}]}"#
+        XCTAssertTrue(GitHubAPIClient.milestoneErrorSeen(in: Data(deep.utf8)),
+                      "a failure reported for the subfield is still a failure to read the milestone")
+        let other = #"{"data":{},"errors":[{"message":"x","path":["pr_0","pullRequest","labels"]}]}"#
+        XCTAssertFalse(GitHubAPIClient.milestoneErrorSeen(in: Data(other.utf8)))
+        XCTAssertFalse(GitHubAPIClient.milestoneErrorSeen(in: Data(#"{"data":{}}"#.utf8)))
+    }
+
+    func testOnlyAliasesWhoseEveryFailureIsTheMilestoneAreKept() {
+        let milestoneOnly = #"{"data":{},"errors":[{"message":"x","path":["pr_0","pullRequest","milestone"]}]}"#
+        XCTAssertEqual(GitHubAPIClient.milestoneOnlyErrorAliases(in: Data(milestoneOnly.utf8)), ["pr_0"])
+
+        let mixed = """
+        {"data":{},"errors":[
+          {"message":"x","path":["pr_0","pullRequest","milestone"]},
+          {"message":"y","path":["pr_1","pullRequest","labels"]}
+        ]}
+        """
+        XCTAssertEqual(GitHubAPIClient.milestoneOnlyErrorAliases(in: Data(mixed.utf8)), ["pr_0"],
+                       "judged per alias: pr_1's unrelated failure cannot cost pr_0 its row")
+
+        let sameRowBoth = """
+        {"data":{},"errors":[
+          {"message":"x","path":["pr_0","pullRequest","milestone"]},
+          {"message":"y","path":["pr_0","pullRequest","title"]}
+        ]}
+        """
+        XCTAssertEqual(GitHubAPIClient.milestoneOnlyErrorAliases(in: Data(sameRowBoth.utf8)), [],
+                       "another field failed on this very pull request, so the ordinary handling applies")
+    }
+
+    // MARK: - The parser keeps the row and leaves the milestone a question
+
+    func testAPullRequestWhoseMilestoneWasRejectedKeepsItsRowWithUnknownEvidence() throws {
+        let node = try decodeSearchNode()
+        let rejected = GitHubAPIClient.makeSearchPullRequest(
+            from: node, category: .mentioned, excludeFilter: "", milestoneRejected: true
+        )
+        let pr = try XCTUnwrap(rejected, "the row is kept: every other field came back")
+        XCTAssertEqual(pr.milestoneEvidence, .unknown,
+                       "a field the response refused is not 'this pull request has no milestone'")
+        XCTAssertNil(pr.githubMilestone)
+    }
+
+    func testACleanAnswerIsReadThroughTheProbeSoAMissingKeyStaysUnknown() throws {
+        let node = try decodeSearchNode()
+        let missingKey = GitHubAPIClient.makeSearchPullRequest(
+            from: node, category: .mentioned, excludeFilter: "", milestoneEvidence: .unknown
+        )
+        XCTAssertEqual(try XCTUnwrap(missingKey).milestoneEvidence, .unknown)
+
+        let confirmed = GitHubAPIClient.makeSearchPullRequest(
+            from: node, category: .mentioned, excludeFilter: "", milestoneEvidence: .confirmedNone
+        )
+        XCTAssertEqual(try XCTUnwrap(confirmed).milestoneEvidence, .confirmedNone)
+    }
+
+    func testWithoutARawProbeAnAbsentObjectIsNotAnAnswer() throws {
+        let node = try decodeSearchNode()
+        let unprobed = try XCTUnwrap(GitHubAPIClient.makeSearchPullRequest(
+            from: node, category: .mentioned, excludeFilter: ""
+        ))
+        XCTAssertEqual(unprobed.milestoneEvidence, .unknown,
+                       "an absent object may be a `null` or a key this response never carried")
+
+        let untitled = try decodeSearchNode(milestoneJSON: #"{"title":null}"#)
+        let objectWithoutTitle = try XCTUnwrap(GitHubAPIClient.makeSearchPullRequest(
+            from: untitled, category: .mentioned, excludeFilter: ""
+        ))
+        XCTAssertEqual(objectWithoutTitle.milestoneEvidence, .unknown,
+                       "an object whose title was withheld proves nothing either")
+    }
+
+    func testATitledObjectIsReadEvenWithoutAProbe() throws {
+        let node = try decodeSearchNode(milestoneJSON: #"{"title":"v2.4"}"#)
+        let pr = try XCTUnwrap(GitHubAPIClient.makeSearchPullRequest(
+            from: node, category: .mentioned, excludeFilter: ""
+        ))
+        XCTAssertEqual(pr.milestoneEvidence, .known, "a title that did come back is an answer")
+        XCTAssertEqual(pr.githubMilestone?.title, "v2.4")
+    }
+
+    // MARK: - The mention refresh merge
+
+    func testTheMentionRefreshWritesACleanAnswerButNotARejectedOne() {
+        var old = makePullRequest(id: 1, number: 1)
+        old.githubMilestone = GitHubMilestone(title: "v2.4")
+        old.milestoneEvidence = .known
+
+        var rejected = old
+        rejected.githubMilestone = nil
+        rejected.milestoneEvidence = .unknown
+        var merged = GitHubAPIClient.mergeMentionedRefreshResults(existing: [old], refreshedByID: [1: rejected])
+        XCTAssertEqual(merged.first?.githubMilestone?.title, "v2.4",
+                       "the previous title stays as a label for the view to show")
+        XCTAssertEqual(merged.first?.milestoneEvidence, .unknown, "and it decides nothing this round")
+
+        var cleared = old
+        cleared.githubMilestone = nil
+        cleared.milestoneEvidence = .confirmedNone
+        merged = GitHubAPIClient.mergeMentionedRefreshResults(existing: [old], refreshedByID: [1: cleared])
+        XCTAssertNil(merged.first?.githubMilestone, "a clean 'no milestone' is an answer and replaces the title")
+        XCTAssertEqual(merged.first?.milestoneEvidence, .confirmedNone)
+
+        var moved = old
+        moved.githubMilestone = GitHubMilestone(title: "v3.0")
+        moved.milestoneEvidence = .known
+        merged = GitHubAPIClient.mergeMentionedRefreshResults(existing: [old], refreshedByID: [1: moved])
+        XCTAssertEqual(merged.first?.githubMilestone?.title, "v3.0", "a mention-only pull request can change milestone")
+        XCTAssertEqual(merged.first?.milestoneEvidence, .known)
+    }
+
+    // MARK: - Helpers
+
+    private func decodeSearchNode(milestoneJSON: String? = nil) throws -> GraphQLResponse.PRNode {
+        let milestoneField = milestoneJSON.map { ",\n          \"milestone\": \($0)" } ?? ""
+        let json = """
+        {"data":{"search":{"nodes":[{
+          "number": 11,
+          "title": "Fix the thing",
+          "url": "https://github.com/owner/repo/pull/11",
+          "state": "OPEN",
+          "isDraft": false,
+          "createdAt": "2026-12-01T00:00:00Z",
+          "updatedAt": "2026-12-02T00:00:00Z",
+          "databaseId": 1101,
+          "repository": {"owner": {"login": "owner"}, "name": "repo"}\(milestoneField)
+        }],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}
+        """
+        let response = try JSONDecoder.githubDecoder.decode(GraphQLResponse.self, from: Data(json.utf8))
+        return try XCTUnwrap(response.data.search.nodes.first)
+    }
+
+    private func makePullRequest(id: Int, number: Int) -> PullRequest {
+        PullRequest(
+            id: id,
+            number: number,
+            title: "PR #\(number)",
+            author: "tester",
+            authorAvatarURL: nil,
+            repositoryOwner: "owner",
+            repositoryName: "repo",
+            url: URL(string: "https://github.com/owner/repo/pull/\(number)")!,
+            state: .open,
+            isDraft: false,
+            createdAt: Date(timeIntervalSince1970: 1_713_666_000),
+            updatedAt: Date(timeIntervalSince1970: 1_713_666_108),
+            mergedAt: nil,
+            body: nil,
+            conversationComments: [],
+            lastCommitAt: Date(timeIntervalSince1970: 1_713_666_108),
+            headCommitOid: "abc123",
+            reviewThreads: [],
+            category: .mentioned,
+            hasBaseConflicts: false,
+            ciStatus: .unknown,
+            checkSuccessCount: 0,
+            checkFailureCount: 0,
+            checkPendingCount: 0,
+            githubCIState: nil,
+            myLastReviewState: nil,
+            myLastReviewAt: nil,
+            reviewRequestedAt: nil,
+            myThreadsAllResolved: false,
+            approvalCount: 0,
+            changesRequestedCount: 0,
+            ciExtendedInfo: nil
+        )
     }
 }

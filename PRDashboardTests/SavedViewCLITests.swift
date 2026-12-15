@@ -337,6 +337,60 @@ final class SavedViewCLITests: XCTestCase {
         )
     }
 
+    // MARK: - §5.2: the profile travels with the command
+
+    /// Every scoped command carries the profile the caller named, and carries nothing when they
+    /// named none — the app decides what "no profile" means, the CLI does not guess.
+    func testEveryScopedCommandCarriesTheProfileItWasGiven() throws {
+        let commands: [(String, [String])] = [
+            ("views", ["list"]),
+            ("view", ["v"]),
+            ("milestone", ["v"]),
+            ("milestone", ["Kong/kong:3.10.0"]),
+            ("digest", ["v"]),
+            ("query", ["is:open"])
+        ]
+        for (subcommand, arguments) in commands {
+            let command = try parse(subcommand, arguments)
+            XCTAssertEqual(
+                SavedViewCLI.request(for: command, profileID: "team-kong").profileID,
+                "team-kong",
+                "\(subcommand) \(arguments) lost the profile"
+            )
+            XCTAssertNil(
+                SavedViewCLI.request(for: command).profileID,
+                "\(subcommand) \(arguments) invented a profile"
+            )
+        }
+    }
+
+    /// `--profile` is pulled out before the subcommand parser sees it, so each parser keeps its own
+    /// flag list and `--profile` is accepted everywhere rather than only where it was remembered.
+    func testTheProfileOptionIsStrippedBeforeParsingAndTravelsOnTheRequest() throws {
+        let extracted = try SavedViewCLI.extractProfileOption(
+            from: ["v", "--filter", "ci_failed", "--profile", "team-kong", "--refresh"]
+        )
+
+        XCTAssertEqual(extracted.profileID, "team-kong")
+        XCTAssertEqual(extracted.arguments, ["v", "--filter", "ci_failed", "--refresh"])
+
+        let command = try parse("view", extracted.arguments)
+        XCTAssertEqual(SavedViewCLI.request(for: command, profileID: extracted.profileID).profileID, "team-kong")
+    }
+
+    func testTheProfileOptionAcceptsTheEqualsForm() throws {
+        let extracted = try SavedViewCLI.extractProfileOption(from: ["--profile=work", "list"])
+        XCTAssertEqual(extracted.profileID, "work")
+        XCTAssertEqual(extracted.arguments, ["list"])
+    }
+
+    func testAProfileOptionWithoutAValueIsRefused() {
+        XCTAssertThrowsError(try SavedViewCLI.extractProfileOption(from: ["list", "--profile"])) { error in
+            XCTAssertEqual(error as? SavedViewCLIError, .usage("--profile requires a profile id."))
+        }
+        XCTAssertThrowsError(try SavedViewCLI.extractProfileOption(from: ["list", "--profile", "--json"]))
+    }
+
     private func item(
         repo: String = "Kong/kong",
         number: Int = 1,

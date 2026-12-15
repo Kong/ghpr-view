@@ -175,6 +175,14 @@ struct PRSnapshot: Equatable, Codable, Sendable {
     /// `false` => the Ready-for-review timeline query failed or was never sent.
     var timelineInspected: Bool = false
 
+    /// When the PR was merged, or `nil`.
+    ///
+    /// Only meaningful for `state == .merged`: an open or closed PR has no merge time, and it must
+    /// stay `nil` rather than borrow `closedAt`. The standup bucket "merged in the last 24h" skips
+    /// a PR whose `mergedAt` is unknown — guessing a time there would put a PR in a bucket nobody
+    /// can verify.
+    var mergedAt: Date?
+
     /// When the wait for a review starts, or `nil` when there is no honest starting point.
     ///
     /// One rule, in one place. Two call sites need it — the hard "nobody picked this up" claim and
@@ -232,6 +240,21 @@ struct PRSnapshot: Equatable, Codable, Sendable {
 
     var dataIncomplete: Bool {
         !incompleteSources.isDisjoint(with: Self.mergeDecisionSources)
+    }
+
+    /// Sources that can produce or hide a blocker verdict, not just the merge verdict. Two sit
+    /// outside the merge decision: an unread `.timeline` leaves `reviewStartAt` nil, so
+    /// `unassignedReview` is skipped; an unread `.conversationComments` leaves
+    /// `lastHumanActivityAt` nil, so `stale` is skipped. Both are "we under-reported", not "no
+    /// blocker", so a verdict that rests on them cannot be stated.
+    static let stageDecisionSources: Set<SourceKind> = mergeDecisionSources
+        .union([.timeline, .conversationComments])
+
+    /// Whether this PR's blocker verdict can be concluded at all. `timelineInspected == false` is
+    /// "this pass did not ask", which writes no `.timeline` gap but leaves the same blind spot, so
+    /// it is folded in here once instead of being re-remembered by every caller.
+    var stageIsDecidable: Bool {
+        timelineInspected && incompleteSources.isDisjoint(with: Self.stageDecisionSources)
     }
 
     func isAuthor(_ login: String) -> Bool {

@@ -76,6 +76,64 @@ final class SavedViewsRuntimeTests: XCTestCase {
         )
     }
 
+    /// A complete pass over a PR GitHub neither approved nor asked a review for, and nobody reviewed:
+    /// the one shape where `allowReadyWithoutReview` is the only thing standing between the PR and
+    /// `.ready`. Every other fixture is approved, which makes the rule invisible.
+    private func unreviewedOutcome(number: Int = 42) -> MonitorSnapshotOutcome {
+        let header = MonitorHeaderSnapshot(
+            state: .open, isDraft: false, title: "A PR",
+            url: URL(string: "https://github.com/Kong/kong/pull/\(number)"),
+            headOID: "sha1", baseRefName: "main", headRefName: "feature",
+            updatedAt: now, isArchived: false, mergeable: "MERGEABLE",
+            mergeStateStatus: "CLEAN", reviewDecision: nil, headRefOID: "sha1"
+        )
+        let observation = MonitorPRObservation(
+            prNodeID: "PR_\(number)",
+            reference: PullRequestReference(owner: "Kong", repo: "kong", number: number),
+            observations: MonitorSourceKind.allCases.map { source -> MonitorSourceObservation in
+                var payload = MonitorSourcePayload()
+                switch source {
+                case .header:
+                    payload.header = header
+                case .reviews:
+                    payload.reviews = []
+                    payload.latestOpinionatedReviews = []
+                case .reviewThreads:
+                    payload.reviewThreads = []
+                case .reviewRequests:
+                    payload.reviewRequests = MonitorReviewRequestSnapshot(requests: [], events: [])
+                case .conversationComments:
+                    payload.conversationComments = []
+                default:
+                    break
+                }
+                return MonitorSourceObservation(
+                    source: source, isComplete: true, incompleteReason: nil,
+                    payload: payload, observedAt: now
+                )
+            },
+            capturedHeadOID: "sha1",
+            capturedAt: now
+        )
+        return MonitorSnapshotOutcome(
+            observations: [observation],
+            captures: [capture(checks: [check("unit", conclusion: "SUCCESS")])],
+            // A complete pass asks the Ready-timeline query, so the fixture must say it did — an
+            // absent key is "this pass never asked", which leaves `timelineInspected == false` and
+            // makes the PR's stage undecidable. `readyForReviewAt: nil` with `isComplete: true` is
+            // "asked, no draft→ready event", so `.timeline` stays out of the gap set and the merge
+            // sources remain whole; `isComplete: true` is load-bearing, not decoration.
+            // `createdAt: now` is a second safeguard only: what keeps this fixture unblocked is the
+            // missing requested reviewer (`needsReview == false`, `BlockerEngine.swift:434-446`),
+            // so `unassignedReview` is never evaluated regardless of `createdAt`. If a future edit
+            // adds a reviewer here, the wait must stay under 24h or the assertion below becomes 1.
+            readyForReview: [identifier: MonitorReadyForReviewCapture(
+                readyForReviewAt: nil, createdAt: now, isComplete: true, reason: nil
+            )],
+            deferralReason: nil
+        )
+    }
+
     private func pr(number: Int = 42, headOID: String? = "sha1", isDraft: Bool = false) -> MonitoredPR {
         MonitoredPR(
             prNodeID: "PR_\(number)",
@@ -591,5 +649,240 @@ final class SavedViewsRuntimeTests: XCTestCase {
 
         XCTAssertEqual(evaluation.generatedAt, now)
         XCTAssertNil(evaluation.views.first?.lastSyncedAt, "nothing was synced, and the field says so")
+    }
+
+    // MARK: - Views use the profile's defaults (Codex #38: Views vs Team Ops disagreed)
+
+    /// The production disagreement this closes: the same PR, evaluated by Team Ops under the
+    /// profile's `allowReadyWithoutReview`, and by a view that set nothing. The view must inherit the
+    /// profile's rule — an unreviewed PR is `.ready` here exactly as Team Ops calls it — or the app
+    /// shows one verdict in the panel and another in the Team Ops panel for the same pull request.
+    func testAViewFallBackToProfileDefaultsAgreesWithTeamOpsOnTheSamePR() async throws {
+        let subject = SavedViewsRuntime()
+        await subject.record(outcome: unreviewedOutcome(), prs: [pr()], at: now)
+        let profile = Profile(
+            id: "team-kong", name: "Kong", kind: .team,
+            views: [view(id: BuiltinViews.authoredID, rules: ViewBlockerRules())],
+            defaultBlockerRules: BlockerRules(allowReadyWithoutReview: true)
+        )
+
+        let evaluation = subject.evaluation(
+            views: profile.views, snapshot: localSnapshot(authored: [row()]),
+            viewer: ViewerContext(login: "viewer"),
+            profileRules: profile.defaultBlockerRules,
+            now: now, calendar: Calendar(identifier: .gregorian)
+        )
+        let stage = evaluation.views.first?.prs.first?.stageRaw
+        XCTAssertEqual(stage, PRStage.ready.rawValue,
+                       "the view left the rule unset, so the profile's `allowReadyWithoutReview` applies")
+
+        // Team Ops evaluates the same PR through the same rules; the two surfaces must agree: it is
+        // ready, not blocked.
+        let mapped = try XCTUnwrap(subject.snapshots(headers: [row()]).snapshots[identifier])
+        let teamOps = TeamOpsAggregator.summary(TeamOpsInput(
+            profileID: profile.id,
+            teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")]),
+            allPRs: [mapped],
+            openSetComplete: true,
+            visiblePRIDs: [PRKey(mapped)],
+            visibleMembershipKnown: true,
+            rules: profile.defaultBlockerRules,
+            syncOutcome: .notAttempted,
+            now: now,
+            calendar: Calendar(identifier: .gregorian)
+        ))
+        // Compare the whole `CardCount`, not `.number`: if this ever goes undecidable the failure
+        // says `.incomplete` on the spot, instead of `nil` — which is what hid today's fixture gap.
+        XCTAssertEqual(teamOps.cards.blocked, .value(0), "Team Ops does not consider it blocked either")
+        XCTAssertEqual(teamOps.cards.readyToMerge.number, 1, "and it counts it as ready")
+    }
+
+    /// The complement: an explicit view override still wins over the profile. A view that says
+    /// "require a review even if the profile does not" must stay `.inReview`, proving the fallback
+    /// is a fallback and not a substitution.
+    func testAnExplicitViewOverrideBeatsTheStricterProfileDefault() async {
+        let subject = SavedViewsRuntime()
+        await subject.record(outcome: unreviewedOutcome(), prs: [pr()], at: now)
+        let profileRules = BlockerRules(allowReadyWithoutReview: true)
+        let strict = view(id: BuiltinViews.authoredID,
+                          rules: ViewBlockerRules(allowReadyWithoutReview: false))
+
+        let evaluation = subject.evaluation(
+            views: [strict], snapshot: localSnapshot(authored: [row()]),
+            viewer: ViewerContext(login: "viewer"),
+            profileRules: profileRules,
+            now: now, calendar: Calendar(identifier: .gregorian)
+        )
+        let stage = evaluation.views.first?.prs.first?.stageRaw
+        XCTAssertNotEqual(stage, PRStage.ready.rawValue,
+                          "the view set `allowReadyWithoutReview: false`, which overrides the profile")
+        XCTAssertEqual(stage, PRStage.inReview.rawValue)
+    }
+
+    // MARK: - Milestone membership
+
+    private func milestoneRow(
+        number: Int,
+        repository: String = "Kong/kong",
+        milestoneTitle: String?,
+        milestoneKnown: Bool? = true
+    ) -> LocalPRSnapshot {
+        var row = LocalPRSnapshot(
+            id: number, section: .authored, repository: repository, number: number,
+            title: "A PR", author: "author", url: "https://github.com/\(repository)/pull/\(number)",
+            state: "open", isDraft: false, isPinned: false, hasBaseConflicts: false,
+            unresolvedCount: 0, ciStatus: nil, checkSuccessCount: 0, checkFailureCount: 0,
+            checkPendingCount: 0, ciIsRunning: false, approvalCount: 0, changesRequestedCount: nil,
+            myReviewStatus: nil, jiraTicket: nil, ciWorkflows: nil, updatedAt: now, mergedAt: nil
+        )
+        row.milestoneTitle = milestoneTitle
+        row.milestoneKnown = milestoneKnown
+        return row
+    }
+
+    private func milestoneView(
+        id: String = "release", repo: String = "Kong/kong", title: String = "v2.4", number: Int? = nil
+    ) -> SavedViewDefinition {
+        SavedViewDefinition(
+            id: id, name: id, kind: .milestone,
+            source: SavedViewSource(milestone: MilestoneBinding(repo: repo, title: title, number: number))
+        )
+    }
+
+    /// The title alone is not enough: a same-named milestone in another repository is another
+    /// milestone, and a sibling milestone in the same repository is not this one.
+    func testAMilestoneViewMatchesOnlyItsRepositoryAndTitle() {
+        let snapshot = localSnapshot(authored: [
+            milestoneRow(number: 1, milestoneTitle: "v2.4"),
+            milestoneRow(number: 2, milestoneTitle: "v2.5"),
+            milestoneRow(number: 3, repository: "Kong/other", milestoneTitle: "v2.4")
+        ])
+
+        let rows = SavedViewsBridge.membershipRows(of: milestoneView(), in: snapshot)
+
+        XCTAssertEqual(rows?.map(\.number), [1])
+    }
+
+    /// "No milestone" is a fact worth excluding on; "not collected" is not. Without the evidence
+    /// bit, a pull request that moved off the milestone would keep matching forever.
+    func testAMilestoneViewExcludesAConfirmedAbsenceButAnUnansweredRowMakesItUnknown() {
+        let answered = localSnapshot(authored: [
+            milestoneRow(number: 1, milestoneTitle: "v2.4"),
+            milestoneRow(number: 2, milestoneTitle: nil)
+        ])
+        XCTAssertEqual(SavedViewsBridge.membershipRows(of: milestoneView(), in: answered)?.map(\.number), [1],
+                       "a pull request the read says has no milestone is not a member")
+
+        let unanswered = localSnapshot(authored: [
+            milestoneRow(number: 1, milestoneTitle: "v2.4"),
+            milestoneRow(number: 2, milestoneTitle: nil, milestoneKnown: nil)
+        ])
+        XCTAssertNil(SavedViewsBridge.membershipRows(of: milestoneView(), in: unanswered),
+                     "one unread row makes the whole view unknown, never 'not a member'")
+    }
+
+    /// The upgrade path, straight through the real converter.
+    ///
+    /// A cache written before `milestoneEvidence` existed holds a title and no answer. Reading that
+    /// title as an answer would put the original bug back for one round: a pull request whose
+    /// milestone was removed on GitHub would keep matching until the next detail fetch landed.
+    /// The factory has to carry the title as a label and the question as unanswered, and the view
+    /// has to treat the round as unknown rather than as a membership.
+    func testALegacyCachedTitleWithoutEvidenceReachesTheViewAsUnknown() throws {
+        // The shape an older build actually wrote: the key is absent, not an explicit null.
+        let legacy = try decodeLegacyPullRequest(title: "v2.4")
+        XCTAssertEqual(legacy.githubMilestone?.title, "v2.4", "the label is still there")
+        XCTAssertNil(legacy.milestoneEvidence, "and the answer is not")
+
+        let snapshot = LocalSnapshotFactory.makeSnapshot(
+            input: LocalSnapshotInput(
+                appVersion: "1.9.0",
+                buildVersion: "41",
+                bundleIdentifier: "com.xiaocang.PRDashboard",
+                authState: .empty,
+                prList: PRList(lastUpdated: now, pullRequests: [legacy], isLoading: false, error: nil),
+                rateLimitInfo: .empty,
+                pinnedPRIdentifiers: [],
+                minimumApprovalsForReadyToMerge: 1,
+                refreshStatus: "idle",
+                refreshError: nil
+            ),
+            now: now
+        )
+        let row = try XCTUnwrap(snapshot.pullRequests.authored.first)
+        XCTAssertEqual(row.id, 1)
+        XCTAssertEqual(row.milestoneTitle, "v2.4", "the old title is kept as a label to show")
+        XCTAssertNil(row.milestoneKnown, "an old cache is not an answer")
+        XCTAssertNil(SavedViewsBridge.membershipRows(of: milestoneView(), in: snapshot),
+                     "the view must read the round as unknown, not as a membership")
+
+        // The positive control: the same row with an answer does reach the view, so the `nil` above
+        // is about the missing evidence and not about a chain that never matches anything.
+        var answered = legacy
+        answered.milestoneEvidence = .known
+        let answeredSnapshot = LocalSnapshotFactory.makeSnapshot(
+            input: LocalSnapshotInput(
+                appVersion: "1.9.0",
+                buildVersion: "41",
+                bundleIdentifier: "com.xiaocang.PRDashboard",
+                authState: .empty,
+                prList: PRList(lastUpdated: now, pullRequests: [answered], isLoading: false, error: nil),
+                rateLimitInfo: .empty,
+                pinnedPRIdentifiers: [],
+                minimumApprovalsForReadyToMerge: 1,
+                refreshStatus: "idle",
+                refreshError: nil
+            ),
+            now: now
+        )
+        XCTAssertEqual(SavedViewsBridge.membershipRows(of: milestoneView(), in: answeredSnapshot)?.map(\.number),
+                       [1])
+    }
+
+    /// One pull request as an older build's cache wrote it: a milestone title, no evidence key.
+    private func decodeLegacyPullRequest(title: String) throws -> PullRequest {
+        var pr = PullRequest(
+            id: 1, number: 1, title: "A PR", author: "author", authorAvatarURL: nil,
+            repositoryOwner: "Kong", repositoryName: "kong",
+            url: URL(string: "https://github.com/Kong/kong/pull/1")!,
+            state: .open, isDraft: false, createdAt: now, updatedAt: now, mergedAt: nil,
+            body: nil, conversationComments: [], lastCommitAt: now, headCommitOid: "abc123",
+            reviewThreads: [], category: .authored, hasBaseConflicts: false,
+            ciStatus: .success, checkSuccessCount: 0, checkFailureCount: 0, checkPendingCount: 0,
+            githubCIState: "SUCCESS", myLastReviewState: nil, myLastReviewAt: nil,
+            reviewRequestedAt: nil, myThreadsAllResolved: false, approvalCount: 0,
+            changesRequestedCount: 0, ciExtendedInfo: nil
+        )
+        pr.githubMilestone = GitHubMilestone(title: title)
+        let encoded = try JSONEncoder().encode(pr)
+        var object = try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        object.removeValue(forKey: "milestoneEvidence")
+        return try JSONDecoder().decode(PullRequest.self, from: JSONSerialization.data(withJSONObject: object))
+    }
+
+    func testAMilestoneViewForARepositoryWithNoTrackedRowsIsUnknownNotEmpty() {
+        let snapshot = localSnapshot(authored: [milestoneRow(number: 1, milestoneTitle: "v2.4")])
+
+        XCTAssertNil(SavedViewsBridge.membershipRows(of: milestoneView(repo: "Kong/never-collected"),
+                                                     in: snapshot),
+                     "nothing tracked from that repository says nothing about its milestones")
+    }
+
+    /// A snapshot written before the field existed carries no evidence, and must read as unknown
+    /// rather than as a confident absence.
+    func testASnapshotRowWithoutMilestoneFieldsDecodesAsUnknown() throws {
+        let encoded = try JSONEncoder().encode(milestoneRow(number: 1, milestoneTitle: "v2.4"))
+        var object = try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        object.removeValue(forKey: "milestoneTitle")
+        object.removeValue(forKey: "milestoneKnown")
+
+        let decoded = try JSONDecoder().decode(
+            LocalPRSnapshot.self,
+            from: JSONSerialization.data(withJSONObject: object)
+        )
+
+        XCTAssertNil(decoded.milestoneKnown, "an old file answered nothing")
+        let snapshot = localSnapshot(authored: [decoded])
+        XCTAssertNil(SavedViewsBridge.membershipRows(of: milestoneView(), in: snapshot))
     }
 }

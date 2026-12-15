@@ -466,3 +466,98 @@ final class SavedViewMilestonesTests: XCTestCase {
         XCTAssertTrue(text.contains("3/8 merged (38%)"), text)
     }
 }
+
+/// Quick input for the milestone field: the titles this app has already collected.
+///
+/// The pool is the snapshot itself, so every test here is really about one question — whether a
+/// title is something the collection actually *answered* for that repository, as opposed to a
+/// title kept for display or a milestone from a different repository.
+@MainActor
+final class MilestoneSuggestionsTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+    private func row(
+        number: Int,
+        repository: String = "Kong/kong",
+        section: LocalPRSection = .authored,
+        milestoneTitle: String?,
+        milestoneKnown: Bool? = true
+    ) -> LocalPRSnapshot {
+        var row = LocalPRSnapshot(
+            id: number, section: section, repository: repository, number: number,
+            title: "A PR", author: "author", url: "https://github.com/\(repository)/pull/\(number)",
+            state: "open", isDraft: false, isPinned: false, hasBaseConflicts: false,
+            unresolvedCount: 0, ciStatus: nil, checkSuccessCount: 0, checkFailureCount: 0,
+            checkPendingCount: 0, ciIsRunning: false, approvalCount: 0, changesRequestedCount: nil,
+            myReviewStatus: nil, jiraTicket: nil, ciWorkflows: nil, updatedAt: now,
+            mergedAt: section == .merged ? now : nil
+        )
+        row.milestoneTitle = milestoneTitle
+        row.milestoneKnown = milestoneKnown
+        return row
+    }
+
+    private func snapshot(
+        authored: [LocalPRSnapshot] = [],
+        mentioned: [LocalPRSnapshot] = [],
+        merged: [LocalPRSnapshot] = []
+    ) -> LocalSnapshot {
+        LocalSnapshot(
+            schemaVersion: LocalAPIProtocol.schemaVersion,
+            generatedAt: now,
+            app: LocalAppSnapshot(version: "1", build: "1", bundleIdentifier: "b"),
+            auth: LocalAuthSnapshot(isAuthenticated: true, username: "viewer", method: "oauth"),
+            refresh: LocalRefreshSnapshot(status: "idle", isLoading: false, lastUpdated: now, error: nil),
+            rateLimit: LocalRateLimitSnapshot(limit: 5000, remaining: 4000, resetAt: now, isLow: false),
+            summary: LocalSummarySnapshot(
+                authored: authored.count, reviewRequests: 0, mentioned: mentioned.count,
+                directMentions: 0, mergedLast24h: merged.count, totalUnresolved: 0,
+                authoredUnresolved: 0, readyToMerge: 0, changesRequested: 0, ciFailing: 0,
+                ciRunning: 0, waitingForMyReview: 0
+            ),
+            pullRequests: LocalPRSectionsSnapshot(
+                authored: authored, reviewRequests: [], mentioned: mentioned,
+                directMentions: [], mergedLast24h: merged
+            )
+        )
+    }
+
+    func testOnlyTheNamedRepositorysTitlesAreOffered() {
+        let subject = snapshot(authored: [
+            row(number: 1, milestoneTitle: "v2.4"),
+            row(number: 2, repository: "Kong/other", milestoneTitle: "v9.9")
+        ])
+        XCTAssertEqual(MilestoneSuggestions.titles(in: subject, repository: "kong/KONG"), ["v2.4"],
+                       "the repository is matched the way filtering compares it, case-insensitively")
+        XCTAssertEqual(MilestoneSuggestions.titles(in: subject, repository: "Kong/other"), ["v9.9"])
+        XCTAssertEqual(MilestoneSuggestions.titles(in: subject, repository: "Kong/absent"), [])
+        XCTAssertEqual(MilestoneSuggestions.titles(in: subject, repository: "  "), [],
+                       "an empty repository field has nothing to offer")
+    }
+
+    func testTitlesAreDeduplicatedCaseInsensitivelyAndSorted() {
+        let subject = snapshot(authored: [
+            row(number: 1, milestoneTitle: "v2.5"),
+            row(number: 2, milestoneTitle: "V2.4"),
+            row(number: 3, milestoneTitle: "v2.4")
+        ])
+        XCTAssertEqual(MilestoneSuggestions.titles(in: subject, repository: "Kong/kong"), ["V2.4", "v2.5"],
+                       "one suggestion per milestone, keeping the spelling first seen, in a stable order")
+    }
+
+    func testAnUnansweredTitleIsNotOffered() {
+        let subject = snapshot(authored: [
+            row(number: 1, milestoneTitle: "v2.4", milestoneKnown: true),
+            row(number: 2, milestoneTitle: "kept-for-display", milestoneKnown: nil),
+            row(number: 3, milestoneTitle: "stale-after-a-rejection", milestoneKnown: false)
+        ])
+        XCTAssertEqual(MilestoneSuggestions.titles(in: subject, repository: "Kong/kong"), ["v2.4"],
+                       "a title kept for display is not something the collection answered")
+    }
+
+    func testACollectedMergedPullRequestContributesItsTitle() {
+        let subject = snapshot(merged: [row(number: 7, section: .merged, milestoneTitle: "aigw-2.4.1")])
+        XCTAssertEqual(MilestoneSuggestions.titles(in: subject, repository: "Kong/kong"), ["aigw-2.4.1"],
+                       "the pool is every collected section, so a milestone only a merged PR carried is still offered")
+    }
+}

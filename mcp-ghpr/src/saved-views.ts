@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ResourceTemplate, type McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { describeProfileFailure, profileIdSchema } from "./profile.js";
 
 // Saved Views tools. Like `import_review`, these are a thin shell around the app's local API: the
 // app owns the evaluation, the truncation and the wording; these tools only choose the command,
@@ -132,19 +133,9 @@ function unwrap(response: SavedViewsResponse): SavedViewsResponse {
   if (response.ok) return response;
   const code = response.error?.code ?? "internal_error";
   const message = response.error?.message ?? "PRDashboard refused the request.";
-  if (code === "unsupported_command") {
-    throw new SavedViewsToolError(
-      `${message} The running PRDashboard predates this command; update the app.`,
-      code,
-    );
-  }
-  if (code === "data_unavailable") {
-    throw new SavedViewsToolError(
-      `${message} PRDashboard has not collected this data yet; open the app and let it refresh.`,
-      code,
-    );
-  }
-  throw new SavedViewsToolError(message, code);
+  // One hint table for every refusal a tool can meet, profile-related or not: the sentences used
+  // to live here, and a second copy is how two tools end up explaining the same failure two ways.
+  throw new SavedViewsToolError(describeProfileFailure(code, message), code);
 }
 
 /** A limit above the maximum is clamped, not refused: the app's own dispatcher clamps too. */
@@ -194,14 +185,16 @@ export function registerSavedViewsTools(server: McpServer, transport: SavedViews
         "unknown \u2014 not zero.",
       inputSchema: {
         kind: z.enum(["all", "builtin", "search", "milestone"]).optional().describe("Filter by view kind."),
+        profile_id: profileIdSchema,
       },
       annotations: { title: "List Saved Views", readOnlyHint: true, openWorldHint: false },
     },
-    async (input: { kind?: string }) => {
+    async (input: { kind?: string; profile_id?: string }) => {
       const response = unwrap(
         await transport({
           command: "views_list",
           ...(input.kind ? { viewKind: input.kind } : {}),
+          ...(input.profile_id ? { profileID: input.profile_id } : {}),
         }),
       );
       const views = response.views?.views ?? [];
@@ -246,14 +239,16 @@ export function registerSavedViewsTools(server: McpServer, transport: SavedViews
         view_id: z.string().min(1).describe("Saved View id, as returned by list_views."),
         limit: limitSchema("Maximum PRs to return."),
         filters: z.array(z.string()).optional().describe("Blocker kinds to keep, e.g. ['ci_failed']."),
+        profile_id: profileIdSchema,
       },
       annotations: { title: "Query a Saved View", readOnlyHint: true, openWorldHint: false },
     },
-    async (input: { view_id: string; limit?: number; filters?: string[] }) => {
+    async (input: { view_id: string; limit?: number; filters?: string[]; profile_id?: string }) => {
       const response = unwrap(
         await transport({
           command: "view_query",
           viewID: input.view_id,
+          ...(input.profile_id ? { profileID: input.profile_id } : {}),
           // Lists are always compact: `full` is only for a single named PR, and the app refuses
           // a list that asks for it.
           detailLevel: "compact",
@@ -312,6 +307,7 @@ export function registerSavedViewsTools(server: McpServer, transport: SavedViews
         milestone_title: z.string().min(1).optional().describe("Milestone title, used with repo."),
         include_merged: z.boolean().optional().describe("Include merged PRs in the blocking list."),
         limit: limitSchema("Maximum blocking PRs to list."),
+        profile_id: profileIdSchema,
       },
       annotations: { title: "Get milestone status", readOnlyHint: true, openWorldHint: false },
     },
@@ -321,6 +317,7 @@ export function registerSavedViewsTools(server: McpServer, transport: SavedViews
       milestone_title?: string;
       include_merged?: boolean;
       limit?: number;
+      profile_id?: string;
     }) => {
       if (!input.view_id && !(input.repo && input.milestone_title)) {
         throw missingMilestoneTarget("get_milestone_status");
@@ -328,6 +325,7 @@ export function registerSavedViewsTools(server: McpServer, transport: SavedViews
       const response = unwrap(
         await transport({
           command: "milestone_summary",
+          ...(input.profile_id ? { profileID: input.profile_id } : {}),
           ...(input.view_id ? { viewID: input.view_id } : {}),
           ...(input.repo ? { repository: input.repo } : {}),
           ...(input.milestone_title ? { milestone: input.milestone_title } : {}),
@@ -406,13 +404,15 @@ export function registerSavedViewsTools(server: McpServer, transport: SavedViews
         query: z.string().min(1).describe("Query string, e.g. 'is:open review-requested:@me'."),
         scope: z.enum(["cache_only", "live_github"]).optional().describe("Where to look (default cache_only)."),
         limit: limitSchema("Maximum results."),
+        profile_id: profileIdSchema,
       },
       annotations: { title: "Search pull requests", readOnlyHint: true, openWorldHint: true },
     },
-    async (input: { query: string; scope?: string; limit?: number }) => {
+    async (input: { query: string; scope?: string; limit?: number; profile_id?: string }) => {
       const response = unwrap(
         await transport({
           command: "prs_search",
+          ...(input.profile_id ? { profileID: input.profile_id } : {}),
           query: input.query,
           scope: input.scope ?? "cache_only",
           limit: clampLimit(input.limit),
@@ -449,14 +449,16 @@ export function registerSavedViewsTools(server: McpServer, transport: SavedViews
         view_id: z.string().min(1).describe("Saved View the PR belongs to."),
         repository: z.string().min(1).describe("OWNER/NAME."),
         number: z.number().int().positive().describe("PR number."),
+        profile_id: profileIdSchema,
       },
       annotations: { title: "Get one pull request's blockers", readOnlyHint: true, openWorldHint: false },
     },
-    async (input: { view_id: string; repository: string; number: number }) => {
+    async (input: { view_id: string; repository: string; number: number; profile_id?: string }) => {
       const response = unwrap(
         await transport({
           command: "view_query",
           viewID: input.view_id,
+          ...(input.profile_id ? { profileID: input.profile_id } : {}),
           repository: input.repository,
           number: input.number,
           detailLevel: "full",
@@ -516,14 +518,22 @@ export function registerSavedViewsTools(server: McpServer, transport: SavedViews
         template: z.enum(["release", "standup"]).optional().describe("Digest template (default release)."),
         include_merged: z.boolean().optional().describe("Include the merged-in-the-last-24h section."),
         limit: limitSchema("Maximum items per group."),
+        profile_id: profileIdSchema,
       },
       annotations: { title: "Get a Saved View digest", readOnlyHint: true, openWorldHint: false },
     },
-    async (input: { view_id: string; template?: string; include_merged?: boolean; limit?: number }) => {
+    async (input: {
+      view_id: string;
+      template?: string;
+      include_merged?: boolean;
+      limit?: number;
+      profile_id?: string;
+    }) => {
       const response = unwrap(
         await transport({
           command: "view_digest",
           viewID: input.view_id,
+          ...(input.profile_id ? { profileID: input.profile_id } : {}),
           template: input.template ?? "release",
           includeMerged: input.include_merged ?? false,
           limit: clampLimit(input.limit),

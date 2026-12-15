@@ -207,6 +207,20 @@ enum LocalSnapshotFactory {
             changesRequestedCount: pr.changesRequestedCount,
             myReviewStatus: pr.myReviewStatus?.rawValue,
             jiraTicket: pr.jiraTicket,
+            // The evidence travels with the pull request: `.known`/`.confirmedNone` are answers a
+            // read gave, `.unknown` is a question nobody answered. A cache written before the
+            // evidence field existed has no answer either: its title is a label to show, never a
+            // reason to include the pull request in a milestone view. Reading it as an answer would
+            // put the old "a removed milestone still matches" bug back for one upgrade round.
+            milestoneTitle: pr.githubMilestone?.title,
+            milestoneKnown: {
+                switch pr.milestoneEvidence {
+                case .known, .confirmedNone: return true
+                // Not false: the field answers "did anyone ask", and nobody did — which is also
+                // the only thing the absent evidence of an old cache can mean.
+                case .unknown, nil: return nil
+                }
+            }(),
             ciWorkflows: pr.ciWorkflows.map {
                 LocalCIWorkflowSnapshot(
                     name: $0.name,

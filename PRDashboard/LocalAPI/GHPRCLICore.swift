@@ -25,6 +25,10 @@ struct GHPRCLIOptions: Equatable {
     let limit: Int?
     let repository: String?
     let number: Int?
+    /// `--profile`: read the snapshot surfaces as this profile instead of the active one. Only
+    /// the commands §5.2 names carry it on the wire; the others have no profile semantics, and
+    /// sending it anyway would imply the app could honour it.
+    let profileID: String?
 }
 
 enum GHPRCLIParseError: LocalizedError, Equatable {
@@ -89,6 +93,8 @@ enum GHPRCLI {
       snapshot    Print the current app snapshot
       contract    Inspect or export Extension Platform contracts
       skill       Scaffold, validate, test, preview, install, or pack a Skill
+      profile     List profiles or switch the active one
+      team        Team Ops: review load and bottlenecks
     Options:
       --json                      Print JSON
       --socket PATH               Use a custom Unix socket path
@@ -96,6 +102,7 @@ enum GHPRCLI {
       --limit N                   Limit PR rows
       --repo OWNER/NAME           Repository for `pr` command
       --number N                  PR number for `pr` command
+      --profile ID                Read as this profile (default: the active one)
       -h, --help                  Show this help
     """
 
@@ -110,6 +117,7 @@ enum GHPRCLI {
         var limit: Int?
         var repository: String?
         var number: Int?
+        var profileID: String?
 
         var index = 0
         while index < arguments.count {
@@ -149,6 +157,21 @@ enum GHPRCLI {
                 repository = arguments[index]
             } else if argument.hasPrefix("--repo=") {
                 repository = String(argument.dropFirst("--repo=".count))
+            } else if argument == "--profile" {
+                index += 1
+                guard index < arguments.count else {
+                    throw GHPRCLIParseError.usage("--profile requires a profile id.")
+                }
+                profileID = arguments[index]
+            } else if argument.hasPrefix("--profile=") {
+                // The `=` form every other flag here accepts; `SavedViewCLI` takes it too, so a
+                // person who writes it out of habit should not get a different answer depending on
+                // which family the command belongs to.
+                let value = String(argument.dropFirst("--profile=".count))
+                guard !value.isEmpty else {
+                    throw GHPRCLIParseError.usage("--profile requires a profile id.")
+                }
+                profileID = value
             } else if argument == "--number" {
                 index += 1
                 guard index < arguments.count else {
@@ -179,7 +202,8 @@ enum GHPRCLI {
             section: section,
             limit: limit,
             repository: repository,
-            number: number
+            number: number,
+            profileID: profileID
         )
     }
 
@@ -215,6 +239,13 @@ enum GHPRCLI {
                 return runSavedViews(subcommand: subcommand, arguments: remaining, environment: environment,
                                      stdout: stdout, stderr: stderr)
             }
+            if arguments.indices.contains(commandIndex), ProfileCLI.families.contains(arguments[commandIndex]) {
+                let family = arguments[commandIndex]
+                var remaining = arguments
+                remaining.remove(at: commandIndex)
+                return runProfiles(family: family, arguments: remaining, environment: environment,
+                                   stdout: stdout, stderr: stderr)
+            }
         }
 
         if arguments.contains("-h") || arguments.contains("--help") {
@@ -248,10 +279,11 @@ enum GHPRCLI {
             request = LocalAPIRequest(
                 command: .pr,
                 repository: repository,
-                number: number
+                number: number,
+                profileID: options.profileID
             )
         case .status, .prs, .snapshot:
-            request = LocalAPIRequest(command: .snapshot)
+            request = LocalAPIRequest(command: .snapshot, profileID: options.profileID)
         }
 
         let response: LocalAPIResponse
@@ -364,9 +396,14 @@ enum GHPRCLI {
     ) -> Int32 {
         let command: SavedViewCLICommand
         let socketPath: String
+        let profileID: String?
         do {
             let extracted = try SavedViewCLI.extractSocketOption(from: arguments)
-            command = try SavedViewCLI.parse(subcommand: subcommand, arguments: extracted.arguments)
+            // `--profile` belongs to every scoped command (§5.2): pulling it out here keeps each
+            // subcommand parser unchanged and still puts it on the wire.
+            let scoped = try SavedViewCLI.extractProfileOption(from: extracted.arguments)
+            command = try SavedViewCLI.parse(subcommand: subcommand, arguments: scoped.arguments)
+            profileID = scoped.profileID
             socketPath = extracted.path ?? LocalSocketPath.resolvedPath(environment: environment)
         } catch let error as SavedViewCLIError {
             stderr(error.message)
@@ -380,7 +417,7 @@ enum GHPRCLI {
         do {
             response = try LocalSocketClient(
                 socketPath: socketPath
-            ).send(SavedViewCLI.request(for: command))
+            ).send(SavedViewCLI.request(for: command, profileID: profileID))
         } catch let error as LocalSocketClientError {
             // Both "the app is too old for this command" and "the app is not listening" are
             // unavailable (2); the hint is what tells a person which of the two it is.
@@ -405,6 +442,99 @@ enum GHPRCLI {
         } catch {
             stderr((error as? SavedViewCLI.SavedViewCLIRenderError)?.message ?? error.localizedDescription)
             return SavedViewCLI.exitCode(for: error).rawValue
+        }
+    }
+
+    /// Profiles and Team Ops. The extra step over `runSavedViews` is `profile_use`'s retry: a
+    /// person typing `ghpr profile use work` cannot be expected to read a revision off a conflict
+    /// and type it back, so the one retry §5.4 allows happens here, and only once — a second
+    /// refusal is a real race and is reported as such.
+    private static func runProfiles(
+        family: String,
+        arguments: [String],
+        environment: [String: String],
+        stdout: (String) -> Void,
+        stderr: (String) -> Void
+    ) -> Int32 {
+        let command: ProfileCLICommand
+        let socketPath: String
+        do {
+            let extracted = try SavedViewCLI.extractSocketOption(from: arguments)
+            command = try ProfileCLI.parse(family: family, arguments: extracted.arguments)
+            socketPath = extracted.path ?? LocalSocketPath.resolvedPath(environment: environment)
+        } catch let error as ProfileCLIError {
+            stderr(error.message)
+            return ProfileCLI.exitCode(for: error).rawValue
+        } catch {
+            stderr(error.localizedDescription)
+            return GHPRCLIExitCode.usage.rawValue
+        }
+
+        let client = LocalSocketClient(socketPath: socketPath)
+        var response: LocalAPIResponse
+        do {
+            response = try client.send(ProfileCLI.request(for: command))
+            // A switch is read-then-write, and both halves are the caller's (§5.4). The server
+            // refuses a write with no revision, so an unpinned `use` asks the file what it holds
+            // and sends that; one retry with the revision a conflict reported covers the window
+            // between the two requests, and a second conflict is reported rather than looped.
+            if case .use(let profileID, let pin, _) = command, pin == nil {
+                let listed = try client.send(LocalAPIRequest(command: .profilesList))
+                guard listed.ok, let revision = listed.profiles?.revision else {
+                    let refusal = listed.error
+                    stderr(refusal?.message ?? "Could not read the profiles file.")
+                    return GHPRCLIExitCode.protocolError.rawValue
+                }
+                response = try client.send(
+                    LocalAPIRequest(
+                        command: .profileUse,
+                        profileID: profileID,
+                        expectedRevision: revision
+                    )
+                )
+                // Only the unpinned form retries. With `--revision N` the caller said "switch
+                // only if it is still N", and a conflict is that answer: retrying with the
+                // revision the conflict reported would turn an explicit pin into decoration.
+                if let revision = ProfileCLI.retryRevision(for: response) {
+                    response = try client.send(
+                        LocalAPIRequest(
+                            command: .profileUse,
+                            profileID: profileID,
+                            expectedRevision: revision
+                        )
+                    )
+                }
+            }
+        } catch let error as LocalSocketClientError {
+            stderr("\(error.localizedDescription)\n\(SavedViewCLI.connectionHint(socketPath: socketPath))")
+            switch error {
+            case .unavailable:
+                return GHPRCLIExitCode.unavailable.rawValue
+            case .writeFailed, .readFailed, .emptyResponse, .invalidResponse:
+                return GHPRCLIExitCode.protocolError.rawValue
+            }
+        } catch {
+            stderr(error.localizedDescription)
+            return GHPRCLIExitCode.protocolError.rawValue
+        }
+
+        guard response.ok else {
+            let code = response.error?.code ?? ""
+            let message = response.error?.message ?? "Local API request failed."
+            let refusal = SavedViewCLI.SavedViewCLIRenderError.failed(code: code, message: message)
+            stderr(refusal.hint.map { "\(message)\n\($0)" } ?? message)
+            return ProfileCLI.exitCode(for: refusal).rawValue
+        }
+
+        do {
+            stdout(try ProfileCLI.render(response, for: command))
+            return GHPRCLIExitCode.success.rawValue
+        } catch let error as SavedViewCLI.SavedViewCLIRenderError {
+            stderr(error.hint.map { "\(error.message)\n\($0)" } ?? error.message)
+            return ProfileCLI.exitCode(for: error).rawValue
+        } catch {
+            stderr(error.localizedDescription)
+            return GHPRCLIExitCode.protocolError.rawValue
         }
     }
 

@@ -12,6 +12,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case general
     case pullRequests
     case views
+    case team
     case alerts
     case integrations
     case advanced
@@ -23,6 +24,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .general: return "General"
         case .pullRequests: return "Pull Requests"
         case .views: return "Views"
+        case .team: return "Team"
         case .alerts: return "Alerts"
         case .integrations: return "Integrations"
         case .advanced: return "Advanced"
@@ -34,6 +36,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .general: return "gearshape"
         case .pullRequests: return "list.bullet.rectangle"
         case .views: return "bookmark"
+        case .team: return "person.3"
         case .alerts: return "bell"
         case .integrations: return "puzzlepiece.extension"
         case .advanced: return "wrench.and.screwdriver"
@@ -50,10 +53,17 @@ final class SettingsNavigation: ObservableObject {
 
     func viewsModel(
         previewProvider: SettingsViewsModel.PreviewProvider?,
+        milestoneResolver: SettingsViewsModel.MilestoneResolver? = nil,
+        milestoneSuggestions: SettingsViewsModel.MilestoneSuggestionProvider? = nil,
         onSaved: (() -> Void)?
     ) -> SettingsViewsModel {
         if let storedViewsModel { return storedViewsModel }
-        let model = SettingsViewsModel(previewProvider: previewProvider, onSaved: onSaved)
+        let model = SettingsViewsModel(
+            previewProvider: previewProvider,
+            milestoneResolver: milestoneResolver,
+            milestoneSuggestions: milestoneSuggestions,
+            onSaved: onSaved
+        )
         storedViewsModel = model
         return model
     }
@@ -100,6 +110,19 @@ struct SettingsDraft {
     var slackBotToken: String = ""
     var slackUserID: String = ""
     var commentShortcuts: [CommentShortcut] = []
+}
+
+/// A Views draft prepared for the window's single Save.
+///
+/// The window writes this catalog and the team roster in one transaction over `profiles.json`, so
+/// it needs what the page already holds: which profile the catalog belongs to (`nil` = the active
+/// one), the catalog itself, and the revision it was read at. That revision is compared with the
+/// other page's against one read of the file; a page whose base has moved is refused, which is why
+/// this app's own writes hand the new revision over instead of leaving the other page to guess.
+struct PendingViewsDraft: Equatable {
+    var profileID: String?
+    var views: [SavedViewDefinition]
+    var revision: UInt64
 }
 
 enum SlackSetupState: Equatable {
@@ -165,6 +188,13 @@ struct SettingsView: View {
     var onSavedViewsChanged: (() -> Void)? = nil
     /// Injected by the app so the Views page reuses its own read-only evaluation for previews.
     var savedViewsPreview: SettingsViewsModel.PreviewProvider? = nil
+    /// Injected by the app so a typed milestone number can be turned into the title filtering
+    /// compares. The page never opens its own GitHub path.
+    var milestoneResolver: SettingsViewsModel.MilestoneResolver? = nil
+    /// Injected by the app so the milestone field can offer titles it has already collected.
+    var milestoneSuggestions: SettingsViewsModel.MilestoneSuggestionProvider? = nil
+    /// Injected by the app so the Team page can ask for a roster without reaching GitHub itself.
+    var teamRosterRefresher: TeamRosterRefresher? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var launchAtLogin: Bool = SMAppService.mainApp.status == .enabled
@@ -180,7 +210,10 @@ struct SettingsView: View {
         SettingsContent(onSavedViewsChanged: onSavedViewsChanged,
                         draft: $draft, status: status, navigation: navigation, actions: actions,
                         raftExternalAgentIntegration: RaftExternalAgentIntegration.shared,
-                        savedViewsPreview: savedViewsPreview)
+                        savedViewsPreview: savedViewsPreview,
+                        milestoneResolver: milestoneResolver,
+                        milestoneSuggestions: milestoneSuggestions,
+                        teamRosterRefresher: teamRosterRefresher)
             .onAppear(perform: loadCurrentSettings)
             .onDisappear {
                 jiraConnectionTestTask?.cancel()
@@ -543,10 +576,20 @@ struct SettingsContent: View {
     var raftExternalAgentIntegration: RaftExternalAgentIntegration? = nil
     /// Injected by the app so the Views page reuses its own read-only evaluation for previews.
     var savedViewsPreview: SettingsViewsModel.PreviewProvider? = nil
+    /// Injected by the app so a typed milestone number resolves to its title without the page
+    /// reaching GitHub itself.
+    var milestoneResolver: SettingsViewsModel.MilestoneResolver? = nil
+    /// Injected by the app so the milestone field can offer titles it has already collected.
+    var milestoneSuggestions: SettingsViewsModel.MilestoneSuggestionProvider? = nil
+    /// Injected by the app so the Team page can ask for a roster without reaching GitHub itself.
+    var teamRosterRefresher: TeamRosterRefresher? = nil
     @State private var showPATSwitchSheet = false
     @StateObject private var viewsLeave = SettingsViewsLeaveGuard()
     @State private var showLeaveConfirmation = false
     @State private var viewsModel: SettingsViewsModel?
+    /// The active profile's roster. Read on open and again whenever its page is selected, since the
+    /// roster can change underneath the window.
+    @StateObject private var teamMembers = SettingsTeamMembersModel()
     @State private var showClearCacheConfirmation = false
     @State private var showAllEventCategories = false
 
@@ -569,6 +612,9 @@ struct SettingsContent: View {
                     showLeaveConfirmation = true
                 } else {
                     navigation.tab = tab
+                    // Entering the Team page refreshes it without throwing away edits in progress:
+                    // the page itself decides between "read it again" and "keep what is typed".
+                    if tab == .team { teamMembers.revisit() }
                 }
             }
         )
@@ -611,10 +657,12 @@ struct SettingsContent: View {
                         .keyboardShortcut(.cancelAction)
                     Spacer()
                     Button("Save") {
-                        // One Save for the whole window, and it is synchronous: a refused edit
-                        // keeps the user on the Views page with the draft still in hand.
-                        guard navigation.saveViews() else {
-                            navigation.tab = .views
+                        // One Save for the whole window, and it is synchronous: the Views catalog
+                        // and the team roster live in the same file, so they are written by one
+                        // transaction, and a refusal keeps the person on the page that refused it
+                        // with the drafts still in hand.
+                        if let refused = SettingsWindowSave(views: viewsModel, team: teamMembers).run() {
+                            navigation.tab = refused
                             return
                         }
                         actions.save(draft)
@@ -630,9 +678,22 @@ struct SettingsContent: View {
         }
         .frame(minWidth: SettingsWindowMetrics.width, minHeight: SettingsWindowMetrics.height)
         .onAppear {
-            let model = navigation.viewsModel(previewProvider: savedViewsPreview, onSaved: onSavedViewsChanged)
+            let model = navigation.viewsModel(
+                previewProvider: savedViewsPreview,
+                milestoneResolver: milestoneResolver,
+                milestoneSuggestions: milestoneSuggestions,
+                onSaved: onSavedViewsChanged
+            )
             viewsModel = model
             viewsLeave.isDirty = { model.hasUnsavedWork }
+            // The Team page reads and writes the same profiles file, so its fetch entry point is
+            // handed over here rather than found by the page itself.
+            teamMembers.refresher = teamRosterRefresher
+            // The two pages write one file. Each hands the other the pair it wrote, so a save made
+            // here never makes the other page's draft look stale — and a revision neither page saw
+            // still does. The wiring is one shared function (also driven by the tests) that only
+            // connects them when both resolve to the same `profiles.json`.
+            SettingsWindowSave.installReceipts(views: model, team: teamMembers)
         }
         .sheet(isPresented: $showPATSwitchSheet) { patSwitchSheet }
         .confirmationDialog(
@@ -669,7 +730,11 @@ struct SettingsContent: View {
             return
         }
         switch destination {
-        case .tab(let tab): navigation.tab = tab
+        case .tab(let tab):
+            navigation.tab = tab
+            // Same entry as the sidebar: leaving the Views page lands on Team the same way a click
+            // does, so it gets the same treatment rather than a stale roster.
+            if tab == .team { teamMembers.revisit() }
         case .close: actions.cancel()
         }
     }
@@ -685,6 +750,8 @@ struct SettingsContent: View {
                 if let viewsModel {
                     SettingsViewsSection(model: viewsModel)
                 }
+            case .team:
+                TeamMembersSettingsPage(model: teamMembers)
             case .alerts:
                 alertSettings
             case .integrations:
@@ -1486,7 +1553,7 @@ final class SettingsViewsModel: ObservableObject {
     @Published private(set) var loadProblem: String?
     @Published var errorMessage: String?
 
-    private let store: SavedViewsStore
+    private let store: any ViewsCatalogStore
     /// Called after a save has actually been written, so the app can re-read the views it draws.
     /// Set by whoever owns the surfaces; the settings page does not reach into them.
     private let onSaved: (() -> Void)?
@@ -1505,14 +1572,81 @@ final class SettingsViewsModel: ObservableObject {
     /// Reads an evaluation for a draft definition. It is injected by the app's Settings
     /// construction point so the editor reuses the app's own read-only path instead of
     /// opening a second one. Nil means this build cannot preview, and the page says so.
-    typealias PreviewProvider = (SavedViewDefinition) -> SavedViewEvaluation?
+    ///
+    /// The second argument is the **pinned profile's** blocker defaults, supplied by this editor's
+    /// own store (`editingProfileDefaults`) rather than resolved by the provider from the active
+    /// profile: the editor pins the profile it was opened for, and the person can switch the active
+    /// profile while the draft is open. A provider that resolved the active profile itself would
+    /// preview a draft under one profile's rules while Save writes another's.
+    ///
+    /// `nil` means the store pins no profile at all (the legacy single file), and the provider
+    /// supplies its own fallback. A pinned profile that has been deleted never reaches the provider:
+    /// the page reports the preview as unavailable instead, because a Save would be refused.
+    typealias PreviewProvider = (SavedViewDefinition, BlockerRules?) -> SavedViewEvaluation?
 
     private let previewProvider: PreviewProvider?
 
-    init(store: SavedViewsStore? = nil, previewProvider: PreviewProvider? = nil, onSaved: (() -> Void)? = nil) {
+    /// Turns a milestone number into its title (`owner/name`, number → title). Injected for the
+    /// same reason as the preview: the page does not open its own GitHub path. Nil means this
+    /// build cannot look numbers up, and the editor says so instead of refusing silently.
+    typealias MilestoneResolver = (_ repo: String, _ number: Int) async -> Result<String, MilestoneLookupFailure>
+
+    /// Why a number could not be turned into a title, in words the editor can show.
+    struct MilestoneLookupFailure: Error, Equatable {
+        var message: String
+        init(_ message: String) { self.message = message }
+    }
+
+    private let milestoneResolver: MilestoneResolver?
+
+    /// The milestone titles this app has already seen in one repository's collected pull requests,
+    /// offered as quick input. Injected for the same reason as the resolver: the page does not hold
+    /// a snapshot of its own. Nil means this build offers no suggestions, and the field stays a
+    /// plain text field.
+    typealias MilestoneSuggestionProvider = (_ repo: String) -> [String]
+
+    private let milestoneSuggestionProvider: MilestoneSuggestionProvider?
+
+    /// What the milestone field offers for the repository it currently names. Answers change as the
+    /// repository changes, because the provider is asked with the draft's own repository text.
+    var milestoneSuggestions: [String] {
+        guard let editor, editor.kind == .milestone, let provider = milestoneSuggestionProvider else {
+            return []
+        }
+        let repo = editor.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !repo.isEmpty else { return [] }
+        return provider(repo)
+    }
+
+    /// What the milestone-number lookup is doing, shown beside the field it belongs to.
+    enum MilestoneLookup: Equatable {
+        case idle
+        case lookingUp(Int)
+        case resolved(Int, title: String)
+        case failed(Int, message: String)
+    }
+    @Published private(set) var milestoneLookup: MilestoneLookup = .idle
+    private var milestoneLookupTask: Task<Void, Never>?
+
+    /// The profile this editor writes to, named for the page header (errata (b)).
+    ///
+    /// Read from `store.editingProfileID` — the same pinned id the write path uses — so the label
+    /// cannot disagree with the write target, and switching the active profile leaves it unchanged.
+    /// Nil when the store does not edit a named profile (the legacy single-file store).
+    var editingProfileTitle: String? { store.editingProfileName }
+
+    init(
+        store: (any ViewsCatalogStore)? = nil,
+        previewProvider: PreviewProvider? = nil,
+        milestoneResolver: MilestoneResolver? = nil,
+        milestoneSuggestions: MilestoneSuggestionProvider? = nil,
+        onSaved: (() -> Void)? = nil
+    ) {
         self.store = store ?? Self.defaultStore()
         // An explicitly requested Debug fixture takes precedence over the wired app provider.
         self.previewProvider = Self.fixturePreviewProvider() ?? previewProvider
+        self.milestoneResolver = milestoneResolver
+        self.milestoneSuggestionProvider = Self.fixtureMilestoneSuggestionProvider() ?? milestoneSuggestions
         self.onSaved = onSaved
         reload()
     }
@@ -1522,21 +1656,49 @@ final class SettingsViewsModel: ObservableObject {
     private static func fixturePreviewProvider() -> PreviewProvider? {
         #if DEBUG
         if let mode = ProcessInfo.processInfo.environment["GHPR_VIEWS_PREVIEW_FIXTURE"], !mode.isEmpty {
-            return { definition in SettingsPreviewFixture.preview(mode: mode, for: definition) }
+            return { definition, _ in SettingsPreviewFixture.preview(mode: mode, for: definition) }
         }
         #endif
         return nil
     }
 
+    /// A UI test can hand the milestone field a fixed set of suggestions without a snapshot.
+    /// The value is `owner/name=title,title;owner/other=title`, which also lets a test watch the
+    /// list change when the repository field changes. Debug only.
+    private static func fixtureMilestoneSuggestionProvider() -> MilestoneSuggestionProvider? {
+        #if DEBUG
+        guard let raw = ProcessInfo.processInfo.environment["GHPR_VIEWS_MILESTONE_SUGGESTIONS"],
+              !raw.isEmpty else { return nil }
+        var byRepo: [String: [String]] = [:]
+        for entry in raw.split(separator: ";") {
+            let halves = entry.split(separator: "=", maxSplits: 1)
+            guard halves.count == 2 else { continue }
+            let titles = halves[1].split(separator: ",").map(String.init)
+            byRepo[halves[0].lowercased()] = titles
+        }
+        return { repo in
+            byRepo[repo.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()] ?? []
+        }
+        #else
+        return nil
+        #endif
+    }
+
     /// A UI test points `GHPR_VIEWS_DIR` at a temporary directory so a save never
     /// touches the real `views.json`; the shipped build always uses the default.
-    private static func defaultStore() -> SavedViewsStore {
+    ///
+    /// The shipped editor writes the profile's `views[]` in `profiles.json`. The profile the
+    /// editor was opened for is pinned here, at open time, so a Save after switching to another
+    /// profile still writes the profile the draft was edited under, not the one active at Save.
+    private static func defaultStore() -> any ViewsCatalogStore {
         #if DEBUG
         if let path = ProcessInfo.processInfo.environment["GHPR_VIEWS_DIR"], !path.isEmpty {
             return SavedViewsStore(directory: URL(fileURLWithPath: path, isDirectory: true))
         }
         #endif
-        return SavedViewsStore()
+        let profileStore = ProfileStore()
+        let pinned = profileStore.snapshot().document.activeProfileID
+        return ProfileViewsStore(store: profileStore, profileID: { pinned })
     }
 
     var hasChanges: Bool { draft != saved }
@@ -1544,6 +1706,89 @@ final class SettingsViewsModel: ObservableObject {
     /// Dirtiness as the user experiences it: an edit still sitting in the editor counts, because
     /// closing the window would throw that away just as surely as an unwritten draft.
     var hasUnsavedWork: Bool { hasChanges || editor != nil }
+
+    /// The one sentence a refused save uses, whichever page noticed: the draft describes a file
+    /// that has since moved, and the way out is the same either way.
+    static let staleDraftMessage = "The saved views changed elsewhere; reload before saving your edits."
+
+    /// What the window's single Save can do with this page.
+    enum WindowDraft: Equatable {
+        /// Nothing here would be written.
+        case nothingToSave
+        /// The page refuses before anything else is attempted: a read-only file, or a row that did
+        /// not commit.
+        case refused
+        /// Ready to join the window's transaction.
+        case ready(PendingViewsDraft)
+    }
+
+    /// The draft as the window's Save sees it.
+    ///
+    /// Committing the open row is part of the gate, not a detail of the write: a save that took the
+    /// draft and ignored the editor would drop the view being typed, and a row that fails to commit
+    /// keeps the whole click from writing anything.
+    func windowDraft() -> WindowDraft {
+        guard !(isReadOnly && hasChanges) else { return .refused }
+        commitEditing()
+        guard editor == nil else { return .refused }
+        guard hasChanges else { return .nothingToSave }
+        return .ready(PendingViewsDraft(
+            profileID: store.editingProfileID,
+            views: draft,
+            revision: baseRevision
+        ))
+    }
+
+    /// Takes the catalog the window's transaction wrote, and the revision that transaction
+    /// produced, without reading the file again: a re-read can already carry a write that landed
+    /// after this one, and adopting that would hand away the protection the next save needs.
+    func adoptWindowWrite(_ views: [SavedViewDefinition], revision: UInt64) {
+        saved = views
+        draft = views
+        baseRevision = revision
+        currentDocument?.views = views
+        // The same notice the page's own save gives: the catalog reached the file, so whatever
+        // draws it has to re-read rather than keep showing the views from before this click.
+        onSaved?()
+    }
+
+    /// Puts a sentence on the page when the window's save was refused for a reason this page holds.
+    func report(_ sentence: String) {
+        errorMessage = sentence
+    }
+
+    /// The revision this page's draft was read at, for the window's one read of the file.
+    var saveBase: UInt64 { baseRevision }
+
+    /// The `profiles.json` this page writes, for proving both pages point at the same file. A
+    /// matching revision is not proof: two different files can hold identical bytes and so an
+    /// identical revision.
+    var profilesFileURL: URL? { store.documentURL }
+
+    /// Whether two pages' stores resolve to the same `profiles.json`. Compared by resolved path
+    /// rather than raw `URL` equality, because `NSTemporaryDirectory()` yields `/var/...` where the
+    /// real path is `/private/var/...` and the two would otherwise read as different files.
+    static func sameProfilesFile(_ a: URL?, _ b: URL?) -> Bool {
+        guard let a, let b else { return false }
+        return a.resolvingSymlinksInPath().standardizedFileURL.path
+            == b.resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    /// Called once this page's own write has committed, with the revision the draft was based on
+    /// and the one the transaction produced.
+    ///
+    /// The other page of this window writes the same file. Handing it this pair is what keeps that
+    /// page's draft from looking stale after a save the person just made here — and only that page:
+    /// a version neither page saw is still refused.
+    var onOwnWrite: ((_ before: UInt64, _ written: UInt64) -> Void)?
+
+    /// Moves this page's base onto a revision this window wrote, and only when the draft is based
+    /// on the revision that write replaced. Any other base means something this page never saw also
+    /// moved the file, and the next save has to be refused as stale.
+    func adoptOwnWrite(from before: UInt64, to written: UInt64) {
+        guard baseRevision == before else { return }
+        baseRevision = written
+    }
 
     /// The one write path both Save buttons and the close confirmation use. Returns whether the
     /// draft reached the store, so a caller can stay on the page when it did not.
@@ -1663,15 +1908,27 @@ final class SettingsViewsModel: ObservableObject {
         templateRequestsOneLabel = false
         editorIssues = []
         preview = nil
+        previewNote = nil
         previewUnavailable = false
+        milestoneLookup = Self.milestoneLookupState(for: draft)
+        milestoneLookupTask?.cancel()
+        milestoneLookupTask = nil
+        // The previous draft's preview verdict does not carry over: this editor may be for a view
+        // whose profile is perfectly fine, and the notice says otherwise.
+        previewTargetMissing = false
         editor = draft
     }
 
     func cancelEditing() {
         editor = nil
+        milestoneLookupTask?.cancel()
+        milestoneLookupTask = nil
+        milestoneLookup = .idle
         editorIssues = []
         preview = nil
+        previewNote = nil
         previewUnavailable = false
+        previewTargetMissing = false
         // A cancelled template drop must not leave a slot waiting: otherwise the next unrelated
         // new or edited view would land in the slot this one gave up.
         pendingSlot = nil
@@ -1681,8 +1938,22 @@ final class SettingsViewsModel: ObservableObject {
     /// The preview of the editor's current draft, or nil before one was asked for. It only
     /// reads: no write, no reminder, no request of its own.
     @Published private(set) var preview: SavedViewDraftPreview?
+    /// Why the preview is not simply a match count: a milestone nobody has read yet, or a round
+    /// that did not cover every open pull request. Shown under the summary, so "0 of 0 fetched,
+    /// total unknown" is explained instead of left to look like a broken answer.
+    ///
+    /// Written together with `preview` — always set on the same line, and cleared together. Two
+    /// facts follow from that pairing and the rule in `previewNote(for:definition:)`, and the screen
+    /// leans on both: an incomplete preview always has a note, so the warning is never silent; and a
+    /// note only appears with a preview, so it can never describe an answer that is gone. Anything
+    /// that clears one on its own breaks that — clear both, or the screen will state stale facts.
+    @Published private(set) var previewNote: String?
     /// True when this build has no provider, so the page must say so instead of showing 0.
     @Published private(set) var previewUnavailable = false
+    /// True when the profile this draft was opened for no longer exists. Distinct from
+    /// `previewUnavailable`: this build can preview, but there is no profile left for the result to
+    /// belong to — a Save is refused, so a preview would show an outcome that cannot happen.
+    @Published private(set) var previewTargetMissing = false
 
     /// The identifiers the page's draft already uses. Validation reads this beside the saved
     /// document, so a view added but not yet saved still reserves its ID for the next one.
@@ -1692,22 +1963,179 @@ final class SettingsViewsModel: ObservableObject {
 
     func requestPreview() {
         guard let editor else { return }
+        if requiresMilestoneLookup(editor) { resolveMilestoneIfNeeded() }
         guard case .ok(let definition, _) = SavedViewsDraftValidator.validate(editor, existing: currentDocument, takenIDs: draftIDs) else {
             editorIssues = {
                 if case .invalid(let issues) = SavedViewsDraftValidator.validate(editor, existing: currentDocument, takenIDs: draftIDs) { return issues }
                 return []
             }()
             preview = nil
+            previewNote = nil
             previewUnavailable = false
+            previewTargetMissing = false
             return
         }
-        guard let previewProvider, let evaluation = previewProvider(definition) else {
+        // A profile that no longer exists has no future Save to describe, so there is nothing
+        // honest to draw. Falling back to the active profile's rules here would show verdicts the
+        // Save can never produce — it is refused instead — so this state says "unavailable" rather
+        // than quietly previewing someone else's profile.
+        let pinned = store.editingProfileDefaults
+        if case .missing = pinned {
             preview = nil
-            previewUnavailable = true
+            previewNote = nil
+            previewUnavailable = false
+            previewTargetMissing = true
             return
         }
         previewUnavailable = false
-        preview = SavedViewDraftPreview(evaluation: evaluation)
+        previewTargetMissing = false
+        guard let previewProvider, let evaluation = previewProvider(definition, pinned.rules) else {
+            preview = nil
+            previewNote = nil
+            previewUnavailable = true
+            return
+        }
+        let draftPreview = SavedViewDraftPreview(evaluation: evaluation)
+        preview = draftPreview
+        previewNote = Self.previewNote(for: draftPreview, definition: definition)
+    }
+
+    /// The sentence under the summary. "0 of 0 fetched, total unknown" is a true answer to a
+    /// question the person did not ask; these say which reason produced it.
+    ///
+    /// A title-only milestone view is a permanent state, not a wait: counters are keyed by
+    /// `owner/repo#number`, so no refresh will ever produce progress for a view that has no
+    /// number. The note says that instead of promising a total later.
+    private static func previewNote(for preview: SavedViewDraftPreview, definition: SavedViewDefinition) -> String? {
+        if !preview.isComplete {
+            return "This round did not read every open pull request, so the preview cannot give a total."
+        }
+        if definition.kind == .milestone {
+            if definition.source.milestone?.number == nil {
+                return "This view has no milestone number, so delivery progress is not counted. The list is filtered by milestone title."
+            }
+            if preview.total == 0 {
+                return "No tracked pull request in this repository carries this milestone title this round."
+            }
+        }
+        return nil
+    }
+
+    /// True when the draft's milestone field holds a number whose title the editor does not have.
+    /// Digits alone cannot filter — filtering compares titles — so this is the one state that
+    /// needs a read before the view can mean anything.
+    private func requiresMilestoneLookup(_ draft: SavedViewDraft) -> Bool {
+        guard draft.kind == .milestone else { return false }
+        let identifier = draft.milestoneIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Int(identifier) != nil else { return false }
+        return draft.milestoneResolvedFor != draft.currentMilestoneResolutionKey
+            || (draft.milestoneTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Reads one milestone's title by its number, when the field asks for it.
+    ///
+    /// The answer is written only if the editor still holds the repository and identifier the read
+    /// was started for: a person who types `42`, then changes the repository before the answer
+    /// lands, must not receive a title from the repository they left.
+    func resolveMilestoneIfNeeded() {
+        guard let editor, editor.kind == .milestone else { return }
+        let identifier = editor.milestoneIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let number = Int(identifier) else {
+            milestoneLookupTask?.cancel()
+            milestoneLookupTask = nil
+            milestoneLookup = .idle
+            return
+        }
+        guard requiresMilestoneLookup(editor) else {
+            milestoneLookup = .resolved(number, title: editor.milestoneTitle ?? "")
+            return
+        }
+        guard let resolver = milestoneResolver else {
+            milestoneLookup = .failed(
+                number,
+                message: "This build cannot look up milestone numbers. Type the milestone title instead."
+            )
+            return
+        }
+        let repo = editor.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard repo.split(separator: "/").count == 2 else {
+            milestoneLookup = .failed(
+                number,
+                message: "Enter the repository as owner/name before looking up milestone #\(number)."
+            )
+            return
+        }
+        if case .lookingUp(let inFlight) = milestoneLookup, inFlight == number { return }
+        milestoneLookupTask?.cancel()
+        milestoneLookup = .lookingUp(number)
+        milestoneLookupTask = Task { @MainActor [weak self] in
+            let result = await resolver(repo, number)
+            guard !Task.isCancelled, let self else { return }
+            guard var current = self.editor,
+                  current.kind == .milestone,
+                  current.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines) == repo,
+                  current.milestoneIdentifier.trimmingCharacters(in: .whitespacesAndNewlines) == identifier
+            else { return }
+            switch result {
+            case .success(let title):
+                current.milestoneTitle = title
+                current.milestoneNumber = number
+                current.milestoneResolvedFor = SavedViewDraft.milestoneResolutionKey(
+                    repo: repo,
+                    identifier: identifier
+                )
+                self.editor = current
+                self.milestoneLookup = .resolved(number, title: title)
+                // The refusal this number produced no longer applies.
+                self.refreshEditorIssues()
+            case .failure(let message):
+                self.milestoneLookup = .failed(number, message: message.message)
+            }
+        }
+    }
+
+    /// Re-runs validation after a lookup changed the draft, so a refusal does not outlive its cause.
+    private func refreshEditorIssues() {
+        guard let editor else { return }
+        if case .invalid(let issues) = SavedViewsDraftValidator.validate(
+            editor, existing: currentDocument, takenIDs: draftIDs
+        ) {
+            editorIssues = issues
+        } else {
+            editorIssues = []
+        }
+    }
+
+    /// Fills the milestone field from a suggestion. The suggestion is a title, so the binding
+    /// becomes title-only: any number an earlier lookup produced belonged to another identifier and
+    /// is dropped, and the resolved key moves with the field so `build()` cannot resurrect it.
+    func chooseMilestoneSuggestion(_ title: String) {
+        guard var current = editor, current.kind == .milestone else { return }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        current.milestoneIdentifier = trimmed
+        current.milestoneTitle = trimmed
+        current.milestoneNumber = nil
+        current.milestoneResolvedFor = SavedViewDraft.milestoneResolutionKey(
+            repo: current.milestoneRepo,
+            identifier: trimmed
+        )
+        editor = current
+        milestoneLookupTask?.cancel()
+        milestoneLookupTask = nil
+        milestoneLookup = .idle
+        refreshEditorIssues()
+    }
+
+    /// What the field says about the number it already holds, for an editor that opens on one.
+    private static func milestoneLookupState(for draft: SavedViewDraft) -> MilestoneLookup {
+        guard draft.kind == .milestone else { return .idle }
+        // The draft decides whether a number is honestly displayable; this only renders it. Reading
+        // the field's digits here would announce a `#…` for a title that happens to be a number, or
+        // for an answer that belonged to a repository the editor has since changed.
+        guard let number = draft.resolvedNumberForDisplay,
+              let title = draft.milestoneTitle else { return .idle }
+        return .resolved(number, title: title)
     }
 
     /// Validates the whole draft in one pass and puts the result into the page's draft.
@@ -1764,6 +2192,9 @@ final class SettingsViewsModel: ObservableObject {
 
     func commitEditing() {
         guard let editor else { return }
+        // A number that has not been looked up cannot be saved as a milestone, so pressing Commit
+        // starts the read instead of only refusing: the person is told once what is happening.
+        if requiresMilestoneLookup(editor) { resolveMilestoneIfNeeded() }
         // A label template is one label, not a search box: anything that would produce zero or
         // several labels is refused here, so an "empty" label view can never reach the bar.
         if templateRequestsOneLabel {
@@ -1797,15 +2228,19 @@ final class SettingsViewsModel: ObservableObject {
     /// the draft stays on screen, so the user does not lose the edits they just made.
     func save() {
         guard !isReadOnly else { return }
+        let before = baseRevision
         do {
-            try store.applyViews(draft, expectedRevision: baseRevision)
+            let written = try store.applyViews(draft, expectedRevision: before)
             errorMessage = nil
+            // Before the re-read, so the pair names this transaction and nothing that landed after
+            // it: the other page moves only if it was based on exactly what this write replaced.
+            if let written { onOwnWrite?(before, written) }
             readCatalog()
             // Only after the write succeeded: a failed save leaves the previous views in force, and
             // re-evaluating then would draw a change the user does not have.
             onSaved?()
         } catch SavedViewsStoreError.previewIsStale {
-            errorMessage = "The saved views changed elsewhere; reload before saving your edits."
+            errorMessage = Self.staleDraftMessage
         } catch {
             errorMessage = Self.describe(error)
         }
@@ -1823,7 +2258,7 @@ final class SettingsViewsModel: ObservableObject {
             case .fileUnreadable:
                 return "The saved views file exists but cannot be read, so it was left untouched."
             case .invalidDraft(let violations):
-                return Self.describe(violations)
+                return Self.sentence(for: violations)
             default:
                 return "Saving the views failed: \(storeError)"
             }
@@ -1833,7 +2268,10 @@ final class SettingsViewsModel: ObservableObject {
 
     /// Each violation already carries a stable case, so the sentence is built from those
     /// rather than from whatever text the store happened to print.
-    private static func describe(_ violations: [SavedViewsDefinitionViolation]) -> String {
+    ///
+    /// Shared with the window's transaction, which validates this page's draft before it writes
+    /// anything: two spellings of "a view has no name" would drift apart.
+    static func sentence(for violations: [SavedViewsDefinitionViolation]) -> String {
         let reasons = violations.map { violation -> String in
             switch violation {
             case .missingName:
@@ -1847,6 +2285,99 @@ final class SettingsViewsModel: ObservableObject {
             }
         }
         return "Nothing was saved: " + Set(reasons).sorted().joined(separator: "; ") + "."
+    }
+}
+
+@MainActor
+struct SettingsWindowSave {
+    let views: SettingsViewsModel?
+    let team: SettingsTeamMembersModel
+
+    /// Shown when the two pages edit different `profiles.json` files and both have a draft. Not the
+    /// stale sentence: nothing moved elsewhere, so Reload is the wrong advice — the person has to
+    /// save one page at a time. Only reachable under a DEBUG/test override that points each page at
+    /// its own directory; the shipped build has the two pages on one file.
+    static let crossFileMessage =
+        "These two pages edit different profiles files, so one Save cannot write both. Save each page on its own."
+
+    /// Connects the two pages' `(before, written)` receipts, and only when they write the same
+    /// `profiles.json`. Two pages on different files never advance each other's base — even when
+    /// the files hold identical bytes and so an identical revision. Both the window's `onAppear`
+    /// and the regression tests call this one function, so a test exercises the production wiring
+    /// rather than a copy of it.
+    static func installReceipts(views: SettingsViewsModel?, team: SettingsTeamMembersModel) {
+        guard let views,
+              SettingsViewsModel.sameProfilesFile(views.profilesFileURL, team.profilesFileURL) else {
+            return
+        }
+        team.onOwnWrite = { [weak views] before, written in
+            views?.adoptOwnWrite(from: before, to: written)
+        }
+        views.onOwnWrite = { [weak team] before, written in
+            team?.adoptOwnWrite(from: before, to: written)
+        }
+    }
+
+    /// Writes what the window's Save owns. Returns the page to land on when something refused, or
+    /// `nil` when the window may close.
+    ///
+    /// The Views page is asked first, because it is also the page the window falls back to when both
+    /// refuse: two refusals stop at the earlier page rather than depending on the order of checks
+    /// inside the write.
+    func run() -> SettingsTab? {
+        guard let views else { return saveRoster() }
+        switch views.windowDraft() {
+        case .refused:
+            return .views
+        case .nothingToSave:
+            return saveRoster()
+        case .ready(let pending):
+            guard SettingsViewsModel.sameProfilesFile(views.profilesFileURL, team.profilesFileURL) else {
+                return saveOnSeparateFiles()
+            }
+            guard team.hasChanges else {
+                // A clean roster page takes the window's original path: it writes nothing and
+                // adopts nothing.
+                return views.saveNow() ? nil : .views
+            }
+            switch team.save(withViews: pending) {
+            case .saved(let catalog, let revision):
+                if let catalog { views.adoptWindowWrite(catalog, revision: revision) }
+                return nil
+            case .teamRefused:
+                return .team
+            case .viewsRefused(let sentence):
+                views.report(sentence)
+                return .views
+            }
+        }
+    }
+
+    /// The two pages do not write the same file: a legacy standalone `views.json`, or a DEBUG
+    /// override that points each page at its own `profiles.json`. Even when those files hold
+    /// identical bytes and so an identical revision, they are not one file, so one click never
+    /// writes both.
+    private func saveOnSeparateFiles() -> SettingsTab? {
+        guard views != nil else { return .views }
+        // The legacy standalone `views.json` path keeps its original two-step handling.
+        if views?.profilesFileURL == nil {
+            guard views?.saveNow() == true else { return .views }
+            return saveRoster()
+        }
+        // Two different `profiles.json` files: saving both at once would write two places from one
+        // click, so refuse the whole click and keep both drafts. Saving one page on its own still
+        // reaches that page's own file.
+        if team.hasChanges {
+            views?.report(Self.crossFileMessage)
+            return .views
+        }
+        return views?.saveNow() == true ? nil : .views
+    }
+
+    /// The roster page alone, for the clicks that never opened a Views draft.
+    private func saveRoster() -> SettingsTab? {
+        guard team.hasChanges else { return nil }
+        return team.save() ? nil : .team
     }
 }
 
@@ -1904,6 +2435,14 @@ struct SettingsViewsSection: View {
 
     var body: some View {
         Section("Saved Views") {
+            if let title = model.editingProfileTitle {
+                // Says which profile a Save will reach. The editor is pinned to the profile it was
+                // opened under, so this must not follow the active profile.
+                Label("Editing profile: \(title)", systemImage: "person.crop.circle")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("settings-views-editing-profile")
+            }
             if model.isReadOnly {
                 Text("This file was written by a newer version of the app, so the views cannot be edited here.")
                     .foregroundStyle(.secondary)
@@ -2226,16 +2765,26 @@ private struct SettingsViewEditor: View {
     /// fields below it does, so the editor hands the field focus when it appears: the field
     /// the user came for is the field they type into.
     @FocusState private var nameHasFocus: Bool
+    /// Leaving the milestone field triggers its number lookup, so the person does not have to
+    /// discover that pressing Commit first is what starts it.
+    @FocusState private var milestoneHasFocus: Bool
 
     var body: some View {
         if let draft = model.editor {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 16) {
                 Text(draft.existingID == nil ? "New view" : "Edit \(draft.existingID ?? "")")
                     .font(.headline)
 
-                TextField("Name", text: binding(\.name, fallback: ""))
-                    .focused($nameHasFocus)
-                    .accessibilityIdentifier("settings-view-editor-name")
+                Text("Fields marked * are required.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                fieldRow("Name", required: true) {
+                    TextField("e.g. Release blockers", text: binding(\.name, fallback: ""))
+                        .textFieldStyle(.roundedBorder)
+                        .focused($nameHasFocus)
+                        .accessibilityIdentifier("settings-view-editor-name")
+                }
 
                 Picker("Kind", selection: binding(\.kind, fallback: .search)) {
                     Text("Search").tag(SavedViewKind.search)
@@ -2244,10 +2793,15 @@ private struct SettingsViewEditor: View {
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("settings-view-editor-kind")
 
+                Divider()
+
                 switch draft.kind {
                 case .search:
-                    TextField("Query", text: binding(\.query, fallback: ""))
-                        .accessibilityIdentifier("settings-view-editor-query")
+                    fieldRow("Query", required: true) {
+                        TextField("e.g. is:pr is:open label:bug", text: binding(\.query, fallback: ""))
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityIdentifier("settings-view-editor-query")
+                    }
                     // The same query seen as conditions. Both directions write through the one
                     // raw string, so what the user typed and what the form shows never diverge.
                     Picker("State", selection: conditionsBinding(\.state, fallback: nil)) {
@@ -2263,26 +2817,46 @@ private struct SettingsViewEditor: View {
                            isOn: conditionsBinding(\.reviewRequestedFromViewer, fallback: false))
                         .accessibilityIdentifier("settings-view-editor-review-requested")
                 case .milestone:
-                    TextField("Repository (owner/name)", text: binding(\.milestoneRepo, fallback: ""))
-                        .accessibilityIdentifier("settings-view-editor-milestone-repo")
-                    TextField("Milestone", text: binding(\.milestoneTitle, fallback: ""))
-                        .accessibilityIdentifier("settings-view-editor-milestone-title")
-                    TextField("Milestone number", value: binding(\.milestoneNumber, fallback: nil),
-                              format: .number)
-                        .accessibilityIdentifier("settings-view-editor-milestone-number")
-                    Toggle("Count merged pull requests", isOn: binding(\.includeMerged, fallback: true))
-                        .accessibilityIdentifier("settings-view-editor-include-merged")
-                    TextField("Additional query", text: binding(\.additionalQuery, fallback: ""))
-                        .accessibilityIdentifier("settings-view-editor-additional-query")
+                    fieldRow("Repository", required: true) {
+                        TextField("owner/name", text: binding(\.milestoneRepo, fallback: ""))
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityIdentifier("settings-view-editor-milestone-repo")
+                    }
+                    // One field, because "which milestone" is one choice: GitHub's number and the
+                    // title people know it by name the same thing, and asking for both invited a
+                    // number to be typed into a text role (or the reverse).
+                    fieldRow("Milestone (title or number)", required: true,
+                             hint: "Type the milestone title, e.g. aigw-2.4.1, or GitHub's number, e.g. 42.") {
+                        TextField("aigw-2.4.1 or 42", text: binding(\.milestoneIdentifier, fallback: ""))
+                            .textFieldStyle(.roundedBorder)
+                            .focused($milestoneHasFocus)
+                            .accessibilityIdentifier("settings-view-editor-milestone")
+                            .onSubmit { model.resolveMilestoneIfNeeded() }
+                            .onChange(of: milestoneHasFocus) { focused in
+                                guard !focused else { return }
+                                model.resolveMilestoneIfNeeded()
+                            }
+                    }
+                    milestoneLookupStatus
+                    milestoneSuggestionRow
+                    // "Count merged pull requests" and "Additional query" are not drawn: nothing in
+                    // the local milestone filter reads them, so a control here would look like it
+                    // did something. The values still travel through the draft, so an existing
+                    // view keeps them across a rename or a title change.
                 case .builtin:
                     EmptyView()
                 }
 
+                Divider()
+
                 ForEach(model.editorIssues, id: \.code) { issue in
-                    Text(issue.message).foregroundStyle(.red)
+                    Text(issue.message)
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                        .accessibilityIdentifier("settings-view-editor-issue-\(issue.code)")
                 }
 
-                HStack {
+                HStack(spacing: 10) {
                     Button("Commit") { model.commitEditing() }
                         .accessibilityIdentifier("settings-view-editor-commit")
                     Button("Cancel") { model.cancelEditing() }
@@ -2296,15 +2870,37 @@ private struct SettingsViewEditor: View {
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("settings-view-preview-unavailable")
                 }
+                if model.previewTargetMissing {
+                    Text("The profile this view belongs to no longer exists, so it cannot be saved or previewed.")
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("settings-view-preview-target-missing")
+                }
                 if let preview = model.preview {
                     Text(preview.summary)
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("settings-view-preview-summary")
+                    if let note = model.previewNote {
+                        Text(note)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            // One explanation, not two: when the answer is incomplete this line *is*
+                            // the warning, so it carries the incomplete identifier. A note beside a
+                            // complete answer is only an explanation, and keeps its own identifier.
+                            // The identifier encodes *whether the answer is complete*, not what the
+                            // sentence says — the same text can legitimately appear under either
+                            // name, so do not "unify" these two back into one.
+                            .accessibilityIdentifier(preview.isComplete
+                                ? "settings-view-preview-note"
+                                : "settings-view-preview-incomplete")
+                    }
                     ForEach(Array(preview.shown.enumerated()), id: \.offset) { index, pr in
                         Text("\(pr.repository)#\(pr.number) \(pr.title)")
                             .accessibilityIdentifier("settings-view-preview-row-\(index)")
                     }
-                    if !preview.isComplete {
+                    // Fallback, not dead weight: a note exists for every incomplete answer today, so
+                    // this branch does not render. It stays so that an incomplete preview can never
+                    // end up silent if the note rule changes.
+                    if !preview.isComplete, model.previewNote == nil {
                         Text("This list may be incomplete.")
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("settings-view-preview-incomplete")
@@ -2321,6 +2917,84 @@ private struct SettingsViewEditor: View {
                 }
                 guard !Task.isCancelled else { return }
                 nameHasFocus = true
+            }
+        }
+    }
+
+    /// One labelled input. The border is the point: an unstyled field inside a Form reads as text
+    /// on the page, so the person cannot see where typing goes or that a field is waiting for them.
+    private func fieldRow<Content: View>(
+        _ label: String,
+        required: Bool = false,
+        hint: String? = nil,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                Text(label)
+                    .font(.subheadline)
+                    .fontWeight(.medium)
+                if required {
+                    Text("*")
+                        .font(.subheadline)
+                        .foregroundStyle(.red)
+                } else {
+                    Text("Optional")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            content()
+                .frame(maxWidth: .infinity)
+            if let hint {
+                Text(hint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// What the milestone lookup is doing, said where the number was typed. Silence here would
+    /// leave the person guessing why Commit keeps refusing a number that looks fine.
+    @ViewBuilder private var milestoneLookupStatus: some View {
+        switch model.milestoneLookup {
+        case .idle:
+            EmptyView()
+        case .lookingUp(let number):
+            Text("Looking up milestone #\(number)…")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("settings-view-editor-milestone-looking-up")
+        case .resolved(let number, let title):
+            Text("Milestone #\(number) is “\(title)”.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("settings-view-editor-milestone-resolved")
+        case .failed(_, let message):
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(.red)
+                .accessibilityIdentifier("settings-view-editor-milestone-lookup-failed")
+        }
+    }
+
+    /// Quick input: the titles this app has already seen in the repository the field names. It is
+    /// a shortcut, not a picker — the field still takes anything typed, and a repository with
+    /// nothing collected simply shows no suggestions.
+    @ViewBuilder private var milestoneSuggestionRow: some View {
+        let suggestions = Array(model.milestoneSuggestions.prefix(8))
+        if !suggestions.isEmpty {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Seen in this repository's collected pull requests")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    ForEach(suggestions, id: \.self) { title in
+                        Button(title) { model.chooseMilestoneSuggestion(title) }
+                            .buttonStyle(.link)
+                            .accessibilityIdentifier("settings-view-editor-milestone-suggestion-\(title)")
+                    }
+                }
             }
         }
     }

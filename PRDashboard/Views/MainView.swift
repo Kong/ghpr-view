@@ -10,6 +10,9 @@ struct MainView: View {
     var savedViews: SavedViewsAppContext? = nil
     @ObservedObject var extensionPlatformController: ExtensionPlatformController
     @ObservedObject var interaction: PanelInteractionCoordinator
+    /// The profile switcher, or `nil` when the app has not wired it. Hidden with a single profile,
+    /// so the panel is unchanged until there is a real choice to offer.
+    var profilePill: ProfilePillModel? = nil
     @State private var extensionActionError: String?
     @State private var localPresentationRevision: UInt64 = 0
     @State private var panelClock = Date()
@@ -17,7 +20,9 @@ struct MainView: View {
     var body: some View {
         Group {
             if viewModel.authState.isAuthenticated {
-                PRPanelView(
+                VStack(spacing: 0) {
+                    if let profilePill { ProfilePillView(model: profilePill) }
+                    PRPanelView(
                     snapshot: panelSnapshot,
                     actions: panelActions,
                     searchText: Binding(
@@ -33,6 +38,7 @@ struct MainView: View {
                         presentationCoordinator?.present(.settings(.views))
                     })
                 )
+                }
             } else {
                 AuthView(viewModel: viewModel)
                     .frame(width: 400, height: 500)

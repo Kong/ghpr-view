@@ -216,7 +216,8 @@ final class SavedViewsStore {
     /// identity fields it was stored with, and one the draft omits is restored rather than
     /// dropped. `expectedRevision` comes from `snapshot()`, so a draft that went stale while
     /// the page was open throws `previewIsStale` instead of overwriting newer work.
-    func applyViews(_ views: [SavedViewDefinition], expectedRevision: UInt64) throws {
+    @discardableResult
+    func applyViews(_ views: [SavedViewDefinition], expectedRevision: UInt64) throws -> UInt64? {
         let violations = Self.violations(in: views)
         guard violations.isEmpty else { throw SavedViewsStoreError.invalidDraft(violations) }
         try mutate(requiringRevision: expectedRevision) { document in
@@ -240,6 +241,9 @@ final class SavedViewsStore {
             }
             document.views = BuiltinViews.normalized(next)
         }
+        // This store writes `views.json`, not the `profiles.json` the roster page edits: there is
+        // no shared revision to hand over.
+        return nil
     }
 
     /// The rules a whole draft has to satisfy before it is written. It mirrors the form

@@ -78,4 +78,41 @@ final class ViewBlockerRulesTests: XCTestCase {
         XCTAssertEqual(rules.staleHours, 60)
         XCTAssertEqual(rules.resolved().staleHours, 60)
     }
+
+    // MARK: - Profile defaults as the fallback base
+
+    func testAnUnsetFieldFallsBackToTheProfileDefaultNotTheProductDefault() {
+        // A profile that allows ready-without-review, and a view that set nothing: the view must
+        // inherit the profile's rule, or it would disagree with Team Ops on the same PR.
+        var profile = BlockerRules()
+        profile.allowReadyWithoutReview = true
+        profile.staleHours = 96
+
+        let resolved = ViewBlockerRules().resolved(defaults: profile)
+
+        XCTAssertTrue(resolved.allowReadyWithoutReview, "the profile's default is the fallback base")
+        XCTAssertEqual(resolved.staleHours, 96)
+    }
+
+    func testAnExplicitViewOverrideStillBeatsTheProfileDefault() {
+        var profile = BlockerRules()
+        profile.treatDraftAsBlocked = true
+        profile.staleHours = 96
+
+        // The view sets draft-blocking off and its own threshold; the other fields inherit.
+        let rules = ViewBlockerRules(staleHours: 12, treatDraftAsBlocked: false)
+        let resolved = rules.resolved(defaults: profile)
+
+        XCTAssertFalse(resolved.treatDraftAsBlocked, "an explicit false wins over the profile")
+        XCTAssertEqual(resolved.staleHours, 12, "an explicit value wins over the profile")
+        XCTAssertEqual(resolved.allowReadyWithoutReview, profile.allowReadyWithoutReview,
+                       "fields the view did not set still inherit")
+    }
+
+    func testAProfileWithProductDefaultsBehavesExactlyAsBefore() {
+        // The compatibility promise: `defaultBlockerRules` defaults to `BlockerRules()`, so an
+        // untouched profile must resolve identically to the no-argument form.
+        let rules = ViewBlockerRules(staleHours: 12)
+        XCTAssertEqual(rules.resolved(defaults: BlockerRules()), rules.resolved())
+    }
 }

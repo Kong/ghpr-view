@@ -29,6 +29,7 @@ struct SavedViewWorkspaceColumns: Equatable, Sendable {
 final class SavedViewWorkspaceModel: ObservableObject {
     private let coordinator: SavedViewsUICoordinator
     private var rowStateSubscription: AnyCancellable?
+    private var selectionSubscription: AnyCancellable?
     /// Per view, because switching views in the left column must not carry one view's open row
     /// into another view's list.
     private var openRow: [String: SavedViewRowRef] = [:]
@@ -36,12 +37,77 @@ final class SavedViewWorkspaceModel: ObservableObject {
     /// rather than a copied value: the columns must be derived from the coordinator, never cached.
     @Published private(set) var revision = 0
 
+    /// Everything Team Ops needs from one round, captured once. The view set differs per tab, so the
+    /// summary is derived from this plus a view's own rows rather than stored per view.
+    struct TeamOpsRound {
+        var profileID: String
+        var teamContext: TeamContext
+        var allPRs: [PRSnapshot]
+        /// Whether `allPRs` is the complete open set for this round, or the empty array before the
+        /// first collection finished. Carried through so the team-wide load can withhold its counts
+        /// until the set is known (an empty pre-collection set is not "nobody is busy").
+        var openSetComplete: Bool
+        var rules: BlockerRules
+        /// What the round says about the roster. Passed in, never read from the environment here.
+        var syncOutcome: TeamSyncOutcome
+        var now: Date
+        var calendar: Calendar
+    }
+
+    private var teamOpsRound: TeamOpsRound?
+
+    /// Nil means the active profile is not a team profile (or no round has been handed over): the
+    /// workspace then offers no Team Ops tab at all, rather than an empty team.
+    var hasTeamOps: Bool { teamOpsRound != nil }
+
+    func setTeamOpsRound(_ round: TeamOpsRound?) {
+        teamOpsRound = round
+        revision &+= 1
+    }
+
+    /// One view's Team Ops: the cards and standup buckets follow that view's rows — its filter hit
+    /// set — while the tables stay team-wide, which is what `visiblePRIDs` means in the input.
+    func teamOps(for viewID: String) -> TeamOpsSummary? {
+        guard let round = teamOpsRound, let columns = columns(for: viewID) else { return nil }
+        let visible = Set(columns.rows.map { PRKey(repo: $0.ref.repository, number: $0.ref.number) })
+        return TeamOpsAggregator.summary(TeamOpsInput(
+            profileID: round.profileID,
+            teamContext: round.teamContext,
+            allPRs: round.allPRs,
+            openSetComplete: round.openSetComplete,
+            visiblePRIDs: visible,
+            // An empty hit set is only a fact about the view when the view has rows to show. An
+            // unread view (not yet evaluated, loading, failed, membership unknown) hands over the
+            // same empty set, and the aggregator must not turn that into `0 blocked`. The phase is
+            // the only thing that distinguishes the two, so it is answered here and nowhere else.
+            visibleMembershipKnown: columns.phase.rowsAreMeaningful,
+            rules: round.rules,
+            syncOutcome: round.syncOutcome,
+            now: round.now,
+            calendar: round.calendar
+        ))
+    }
+
     init(coordinator: SavedViewsUICoordinator) {
         self.coordinator = coordinator
         rowStateSubscription = coordinator.rowStateChanges.sink { [weak self] in
             self?.roundDidChange()
         }
+        // The selection and the profile scope belong to the controller, so a switch moves what this
+        // window shows without the window keeping a second copy of the id. Redraw on any of it.
+        selectionSubscription = coordinator.workspaceChanges.sink { [weak self] in
+            self?.roundDidChange()
+        }
     }
+
+    /// The view the workspace is showing for the active profile, resolved against this catalog.
+    ///
+    /// Reading the controller rather than holding a copy is what makes a profile switch land on the
+    /// new profile's view (or a visible fallback) instead of asking for a view that profile lacks.
+    var workspaceSelection: SavedViewSelection { coordinator.workspaceSelection }
+
+    /// Select a view for the workspace in the active profile.
+    func selectWorkspace(_ viewID: String?) { coordinator.selectWorkspace(viewID) }
 
     /// Open a row in the third column.
     func open(_ ref: SavedViewRowRef, in viewID: String) {

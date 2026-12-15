@@ -20,6 +20,42 @@ import Foundation
 // carries `number` because a title can be renamed; a title-only view therefore reports unknown
 // counters rather than being guessed at by a second query with its own failure modes.
 
+/// The milestone titles a snapshot has actually read, offered as quick input for the milestone
+/// editor.
+///
+/// These are suggestions, not a list of the repository's milestones: a title appears only if a
+/// collected pull request carried it. Two consequences worth keeping in mind when reading the
+/// result — the pool holds only what this round collected (the merged section is the last 24
+/// hours), and a milestone no collected pull request carries cannot be offered.
+///
+/// Only rows whose collection *answered* the question are candidates (`milestoneKnown == true`).
+/// An unanswered row may still carry a title kept purely for display, and offering that would put
+/// a title in front of someone that may no longer exist in the repository.
+enum MilestoneSuggestions {
+    /// Titles seen in one repository's collected pull requests, de-duplicated case-insensitively
+    /// (the way filtering compares them) and sorted case-insensitively so the order is stable.
+    static func titles(in snapshot: LocalSnapshot, repository: String) -> [String] {
+        let wanted = repository.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !wanted.isEmpty else { return [] }
+        let rows = snapshot.pullRequests.authored
+            + snapshot.pullRequests.reviewRequests
+            + snapshot.pullRequests.mentioned
+            + snapshot.pullRequests.directMentions
+            + snapshot.pullRequests.mergedLast24h
+        var seen = Set<String>()
+        var titles: [String] = []
+        for row in rows {
+            guard row.repository.compare(wanted, options: .caseInsensitive) == .orderedSame,
+                  row.milestoneKnown == true,
+                  let title = row.milestoneTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !title.isEmpty else { continue }
+            guard seen.insert(title.lowercased()).inserted else { continue }
+            titles.append(title)
+        }
+        return titles.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+}
+
 /// Maps one collected summary onto the wire shape a milestone view reports.
 ///
 /// `closedUnmergedCount` is carried but stays outside the denominator: a milestone does not become

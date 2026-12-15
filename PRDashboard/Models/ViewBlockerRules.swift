@@ -31,9 +31,15 @@ struct ViewBlockerRules: Equatable, Codable, Sendable {
     }
 
     /// The single place where a view's rules become engine input. `nil` falls back to
-    /// the documented default; an explicit value, even one that equals the default, wins.
-    func resolved() -> BlockerRules {
-        let defaults = BlockerRules()
+    /// `defaults`; an explicit value, even one that equals the product default, wins.
+    ///
+    /// `defaults` is the **profile's** `defaultBlockerRules`, not `BlockerRules()`. A profile's
+    /// defaults are the rules its member is working under, and Team Ops already evaluates with
+    /// them; resolving a view against the product defaults instead would let the Views tab call a
+    /// PR blocked while Team Ops calls the same PR ready — one profile, two verdicts. The product
+    /// defaults are `BlockerRules()`'s own values, so a profile that never changed them behaves
+    /// exactly as before.
+    func resolved(defaults: BlockerRules = BlockerRules()) -> BlockerRules {
         return BlockerRules(
             staleHours: staleHours ?? defaults.staleHours,
             unassignedReviewHours: unassignedReviewHours ?? defaults.unassignedReviewHours,
