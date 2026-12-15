@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 // MARK: - Account identity
@@ -37,11 +38,24 @@ struct MonitorAccountKey: Hashable, Codable {
         endpoint == other.endpoint && viewerNodeID == other.viewerNodeID
     }
 
-    /// Filesystem-safe, deterministic slug for the versioned store directory. It carries the full
-    /// normalized endpoint, not just the host: two GraphQL paths on the same host can report the same
-    /// viewer node ID and must not share one history file.
+    /// Fixed-length, case-canonical digest of the stable identity. Every account-scoped store — the
+    /// activity history files, the notification ledger, the mute records — keys off this one value, so
+    /// they can never disagree about which account a piece of state belongs to.
+    ///
+    /// It is a SHA-256 over an unambiguous encoding (endpoint, NUL, node ID), rendered as lowercase hex.
+    /// A reversible encoding such as Base64 is not safe: distinct paths can encode to strings that
+    /// differ only by letter case (`.../x/aaa` → `YWFh`, `.../x/aaG` → `YWFH`), which collide on a
+    /// case-insensitive filesystem and after any lowercase normalization downstream. Hashing also keeps
+    /// the name a fixed length so a long endpoint can never exceed the filename limit.
+    var identityDigest: String {
+        Self.sha256Hex("\(endpoint)\u{0}\(viewerNodeID)")
+    }
+
+    /// Filesystem-safe slug for the versioned store directory. It covers the full normalized endpoint,
+    /// not just the host: two GraphQL paths on the same host can report the same viewer node ID and must
+    /// not share one history file.
     var storageSlug: String {
-        "account-\(Self.pathSafeBase64(endpoint))-\(Self.pathSafeBase64(viewerNodeID))"
+        "account-\(identityDigest)"
     }
 
     /// The slug v1 used — host plus node ID only. Kept so an existing history can be adopted when its
@@ -57,12 +71,12 @@ struct MonitorAccountKey: Hashable, Codable {
         return "\(String(safeHost))-\(String(safeID))"
     }
 
-    private static func pathSafeBase64(_ value: String) -> String {
-        Data(value.utf8)
-            .base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
+    /// Lowercase hex of the SHA-256 digest. Fixed length, case-canonical, and collision-safe for any
+    /// pair of distinct inputs.
+    static func sha256Hex(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
     }
 }
 

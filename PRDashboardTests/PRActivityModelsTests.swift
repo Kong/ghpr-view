@@ -176,6 +176,47 @@ final class PRActivityModelsTests: XCTestCase {
         XCTAssertEqual(try store.load(account: proxy)?.events.map(\.id), ["event-proxy"])
     }
 
+    /// Two endpoints that differ only by the case of their final path segment must not share a file.
+    /// A reversible Base64 slug would encode `.../x/aaa` → `YWFh` and `.../x/aaG` → `YWFH`, which
+    /// collide after any case-folding (case-insensitive APFS, or a lowercased key downstream). The
+    /// SHA-256 slug keeps them distinct.
+    func testEndpointPathsDifferingOnlyByCaseKeepSeparateHistories() throws {
+        let store = makeStore()
+        // These exact paths are the adversarial pair: their Base64 encodings end in `YWFh` vs `YWFH`, so a
+        // slug built from Base64 would collide once lowercased (case-insensitive APFS, or a lowercased key).
+        let lower = account(nodeID: "U_SAME", login: "alice", endpoint: "https://host/x/aaa")
+        let upper = account(nodeID: "U_SAME", login: "alice", endpoint: "https://host/x/aaG")
+
+        XCTAssertEqual(
+            Data(lower.endpoint.utf8).base64EncodedString().lowercased(),
+            Data(upper.endpoint.utf8).base64EncodedString().lowercased(),
+            "Precondition: a lowercased Base64 slug would treat these two endpoints as one"
+        )
+
+        XCTAssertNotEqual(lower.storageSlug, upper.storageSlug)
+        XCTAssertNotEqual(
+            lower.storageSlug.lowercased(),
+            upper.storageSlug.lowercased(),
+            "The slug must stay distinct after case-folding"
+        )
+        XCTAssertNotEqual(store.fileURL(for: lower), store.fileURL(for: upper))
+        XCTAssertNotEqual(
+            NotificationEventStore.key(for: lower),
+            NotificationEventStore.key(for: upper),
+            "The notification ledger must key off the same distinct identity"
+        )
+
+        var lowerState = PRActivityAccountState(account: lower, updatedAt: Date())
+        lowerState.events = [makeEvent(prNodeID: "PR_1", id: "event-lower")]
+        try store.persist(lowerState)
+        var upperState = PRActivityAccountState(account: upper, updatedAt: Date())
+        upperState.events = [makeEvent(prNodeID: "PR_2", id: "event-upper")]
+        try store.persist(upperState)
+
+        XCTAssertEqual(try store.load(account: lower)?.events.map(\.id), ["event-lower"])
+        XCTAssertEqual(try store.load(account: upper)?.events.map(\.id), ["event-upper"])
+    }
+
     /// v1 files are named by host + node ID only. A same-host sibling endpoint shares that name, so a
     /// v1 file is adopted only when its decoded account identity actually matches the account asked for.
     func testLegacyV1HistoryIsAdoptedOnlyWhenTheDecodedIdentityMatches() throws {

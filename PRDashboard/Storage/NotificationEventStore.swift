@@ -3,8 +3,8 @@ import Foundation
 /// The recorded ring, one ledger per account.
 ///
 /// Per account because the same pull request is a different conversation to two people: a mute or a
-/// read state decided under one login must not follow the next one. The key carries the login, so a
-/// switch loads the other ledger instead of rewriting this one.
+/// read state decided under one login must not follow the next one. The key carries the stable account
+/// identity, so a switch loads the other ledger instead of rewriting this one.
 final class NotificationEventStore {
     private let defaults: UserDefaults
 
@@ -14,8 +14,10 @@ final class NotificationEventStore {
 
     /// The ledger key is the account's stable identity — endpoint + viewer node ID — never the login,
     /// which can be renamed or reused. Two people who share a login string are still two accounts.
+    /// Uses the same fixed-length, case-canonical encoding as the activity store and the mute records,
+    /// so two endpoints differing only by case can't fold into one ledger.
     static func key(for account: MonitorAccountKey) -> String {
-        "notification_event_ledger.\(account.endpoint)|\(account.viewerNodeID)"
+        "notification_event_ledger.\(account.identityDigest)"
     }
 
     func load(account: MonitorAccountKey) -> NotificationEventLedger {
