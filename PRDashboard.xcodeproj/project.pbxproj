@@ -21,6 +21,9 @@
 		AA1100E6 /* TeamOpsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2200E6; };
 		AA1100E7 /* TeamMembersPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2200E7; };
 		AA1100E8 /* ProfileSettingsPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2200E8; };
+		K1110001 /* RecommendedViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = K1100001 /* RecommendedViews.swift */; };
+		K1110002 /* SavedViewTeamScopeMatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = K1100002 /* SavedViewTeamScopeMatcher.swift */; };
+		K1110003 /* RecommendedViewsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = K1100003 /* RecommendedViewsTests.swift */; };
 		A10000E1 /* PRPanelSavedViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000E1 /* PRPanelSavedViews.swift */; };
 		AA110003 /* PanelInteractionCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA220003; };
 		AA110008 /* PanelStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA220008; };
@@ -276,6 +279,9 @@
 		AA2200E6 /* TeamOpsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamOpsViews.swift; sourceTree = "<group>"; };
 		AA2200E7 /* TeamMembersPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamMembersPanel.swift; sourceTree = "<group>"; };
 		AA2200E8 /* ProfileSettingsPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileSettingsPage.swift; sourceTree = "<group>"; };
+		K1100001 /* RecommendedViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecommendedViews.swift; sourceTree = "<group>"; };
+		K1100002 /* SavedViewTeamScopeMatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewTeamScopeMatcher.swift; sourceTree = "<group>"; };
+		K1100003 /* RecommendedViewsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/RecommendedViewsTests.swift; sourceTree = SOURCE_ROOT; };
 		A20000E1 /* PRPanelSavedViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRPanelSavedViews.swift; sourceTree = "<group>"; };
 		AA220003 /* PanelInteractionCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelInteractionCoordinator.swift; sourceTree = "<group>"; };
 		AA220008 /* PanelStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelStyle.swift; sourceTree = "<group>"; };
@@ -606,6 +612,7 @@
 				M2000003 /* MilestoneSections.swift */,
 				A2000140 /* SavedViewDetailJoin.swift */,
 				A2000160 /* SavedViewsRailTransition.swift */,
+				K1100002 /* SavedViewTeamScopeMatcher.swift */,
 			);
 			path = Logic;
 			sourceTree = "<group>";
@@ -629,6 +636,7 @@
 				F1100004 /* SavedViewPinOrder.swift */,
 				A20000D4 /* ViewBlockerRules.swift */,
 				A20000D5 /* SavedViews.swift */,
+				K1100001 /* RecommendedViews.swift */,
 				A20000E8 /* Profiles.swift */,
 				A20000ED /* ProfileOptions.swift */,
 				A20000D6 /* SavedViewsDecoder.swift */,
@@ -786,6 +794,7 @@
 				B2000F0B /* TeamRosterResponseTests.swift */,
 				B2000F0A /* TeamMemberSyncTests.swift */,
 				B2000F0C /* SettingsWindowSaveTests.swift */,
+				K1100003 /* RecommendedViewsTests.swift */,
 				AB2000F3 /* ProfileSwitchMenuTests.swift */,
 				B2000F07 /* ProfileSocketEndToEndTests.swift */,
 				B2000106 /* SavedViewMCPTests.swift */,
@@ -1117,6 +1126,8 @@
 				A1000160 /* SavedViewsRailTransition.swift in Sources */,
 				A1000120 /* SavedViewMilestones.swift in Sources */,
 				M1000003 /* MilestoneSections.swift in Sources */,
+				K1110001 /* RecommendedViews.swift in Sources */,
+				K1110002 /* SavedViewTeamScopeMatcher.swift in Sources */,
 				A1000140 /* SavedViewDetailJoin.swift in Sources */,
 				A1000097 /* PRActivityMonitor.swift in Sources */,
 				A1000098 /* SlackNotificationClient.swift in Sources */,
@@ -1218,6 +1229,7 @@
 				F12000A1 /* ProfileStoreTests.swift in Sources */,
 				F12000B7 /* ProfileSettingsPageTests.swift in Sources */,
 				F12000E5 /* ProfileViewsStoreTests.swift in Sources */,
+				K1110003 /* RecommendedViewsTests.swift in Sources */,
 				F12000E6 /* TeamMembersDisplayTests.swift in Sources */,
 				F12000A2 /* TeamOpsAggregatorTests.swift in Sources */,
 				F12000A3 /* ProfileRefreshGateTests.swift in Sources */,

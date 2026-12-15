@@ -386,13 +386,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 )
                 let views: [SavedViewDefinition]
                 let readRules: BlockerRules
+                let readTeamContext: TeamContext?
                 switch scoped {
-                case .views(let value, let rules):
+                case .views(let value, let rules, let teamContext):
                     views = value
                     // The named profile's rules, not the active one's: a request may read a profile
                     // that is not active, and judging it by the active profile's defaults would
                     // report a different person's verdict.
                     readRules = rules
+                    readTeamContext = teamContext
                 case .refused(let refusal): return refusal
                 }
                 // One evaluation per request: the list and its digest must describe the same
@@ -422,6 +424,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                             snapshot: local,
                             viewer: local.auth.username.map { ViewerContext(login: $0) },
                             profileRules: readRules,
+                            teamContext: readTeamContext,
                             openSetComplete: self.hasCompleteSavedViewsOpenSet(snapshot: local),
                             lastCollectionAt: self.prManager?.lastPublishedOpenPRRoundAt
                         )
@@ -853,7 +856,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 navigation: settingsNavigation,
                 presentationCoordinator: presentationCoordinator,
                 onSavedViewsChanged: { [weak self] in self?.pushSavedViewsRound() },
-                savedViewsPreview: { [weak self] definition, pinnedDefaults in
+                savedViewsPreview: { [weak self] definition, pinnedDefaults, pinnedTeamContext in
                     guard let self else { return nil }
                     // Reuse the same runtime the panel uses: a preview reads, it never fetches.
                     // One read, used twice: two reads could disagree and the preview must not.
@@ -876,6 +879,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                         // deleted never reaches here: the editor reports that as unavailable rather
                         // than previewing a Save that would be refused.
                         profileRules: pinnedDefaults ?? self.activeProfileDefaults(),
+                        teamContext: pinnedTeamContext,
                         openSetComplete: self.hasCompleteSavedViewsOpenSet(snapshot: local),
                         lastCollectionAt: self.prManager?.lastPublishedOpenPRRoundAt
                     )
@@ -1187,6 +1191,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             snapshot: local,
             viewer: local.auth.username.map { ViewerContext(login: $0) },
             profileRules: activeProfileDefaults(in: document),
+            teamContext: activeProfileTeamContext(in: document),
             openSetComplete: viewsOpenSetComplete,
             lastCollectionAt: prManager?.lastPublishedOpenPRRoundAt
         )
@@ -1245,6 +1250,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// a fresh or single-profile install behaves like.
     private func activeProfileDefaults(in document: ProfilesDocument) -> BlockerRules {
         document.profile(id: document.activeProfileID)?.defaultBlockerRules ?? BlockerRules()
+    }
+
+    private func activeProfileTeamContext(in document: ProfilesDocument) -> TeamContext? {
+        document.profile(id: document.activeProfileID)?.teamContext
     }
 
     /// Convenience for callers that hold no document yet (the Settings preview).

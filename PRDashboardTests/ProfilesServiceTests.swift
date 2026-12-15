@@ -278,7 +278,7 @@ final class ProfilesServiceTests: XCTestCase {
         _ = try seed(document, store: store)
 
         // No profile named: the active one answers.
-        guard case .views(let active, _) = ProfilesService.scopedViews(
+        guard case .views(let active, _, _) = ProfilesService.scopedViews(
             LocalAPIRequest(command: .viewsList), store: store
         ) else {
             return XCTFail("the active profile should answer an unnamed read")
@@ -286,7 +286,7 @@ final class ProfilesServiceTests: XCTestCase {
         XCTAssertEqual(active.map(\.id), ["personal-view"])
 
         // Named: that profile answers, and the active profile does not move.
-        guard case .views(let named, _) = ProfilesService.scopedViews(
+        guard case .views(let named, _, _) = ProfilesService.scopedViews(
             LocalAPIRequest(command: .viewsList, profileID: "team-kong"), store: store
         ) else {
             return XCTFail("a named profile should answer")
@@ -316,7 +316,7 @@ final class ProfilesServiceTests: XCTestCase {
         _ = try seed(document, store: store)
 
         // Unnamed: the active profile's rules.
-        guard case .views(_, let activeRules) = ProfilesService.scopedViews(
+        guard case .views(_, let activeRules, _) = ProfilesService.scopedViews(
             LocalAPIRequest(command: .viewsList), store: store
         ) else {
             return XCTFail("the active profile should answer an unnamed read")
@@ -324,7 +324,7 @@ final class ProfilesServiceTests: XCTestCase {
         XCTAssertFalse(activeRules.allowReadyWithoutReview, "the active profile is the strict one")
 
         // Named B: B's rules, even though A is active and the two disagree.
-        guard case .views(_, let namedRules) = ProfilesService.scopedViews(
+        guard case .views(_, let namedRules, _) = ProfilesService.scopedViews(
             LocalAPIRequest(command: .viewsList, profileID: "team-kong"), store: store
         ) else {
             return XCTFail("a named profile should answer")
@@ -333,7 +333,7 @@ final class ProfilesServiceTests: XCTestCase {
                       "a named read must use the named profile's defaults, not the active profile's")
 
         // Naming B is a read: the active profile's rules have not moved.
-        guard case .views(_, let stillActiveRules) = ProfilesService.scopedViews(
+        guard case .views(_, let stillActiveRules, _) = ProfilesService.scopedViews(
             LocalAPIRequest(command: .viewsList), store: store
         ) else {
             return XCTFail("the active profile should still answer an unnamed read")

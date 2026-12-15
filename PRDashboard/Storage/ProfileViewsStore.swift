@@ -61,6 +61,11 @@ protocol ViewsCatalogStore {
     /// available reading, while a pinned profile that has been deleted has no future Save to
     /// describe.
     var editingProfileDefaults: EditorProfileDefaults { get }
+
+    /// The pinned profile a recommended-views preset is being applied for: its kind decides which
+    /// preset, and its defaults and team context are what a team preset needs. Nil when the store
+    /// edits no named profile (the legacy single-file store).
+    var editingProfileContext: RecommendedViews.Context? { get }
 }
 
 extension ViewsCatalogStore {
@@ -72,6 +77,9 @@ extension ViewsCatalogStore {
     var documentURL: URL? { nil }
     /// Default: this store pins no profile, so there are no pinned defaults either.
     var editingProfileDefaults: EditorProfileDefaults { .noPin }
+
+    /// Default: no profile to take a kind, SLA or team from.
+    var editingProfileContext: RecommendedViews.Context? { nil }
 }
 
 /// What a whole catalog draft means once it is written over what the file holds.
@@ -185,6 +193,28 @@ final class ProfileViewsStore: ViewsCatalogStore {
             return .available(pinned.defaultBlockerRules)
         }
         return resolvedProfile(in: document).map { .available($0.defaultBlockerRules) } ?? .noPin
+    }
+
+    /// The profile the write path would reach, reduced to what a recommended-views preset reads.
+    /// A pinned profile that no longer exists answers nil: its Save would be refused, so there is
+    /// no preset to compute for it.
+    var editingProfileContext: RecommendedViews.Context? {
+        let document = store.snapshot().document
+        if let namedID = profileID() {
+            guard let pinned = document.profile(id: namedID) else { return nil }
+            return RecommendedViews.Context(
+                kind: pinned.kind,
+                defaultBlockerRules: pinned.defaultBlockerRules,
+                team: pinned.teamContext
+            )
+        }
+        return resolvedProfile(in: document).map {
+            RecommendedViews.Context(
+                kind: $0.kind,
+                defaultBlockerRules: $0.defaultBlockerRules,
+                team: $0.teamContext
+            )
+        }
     }
 
     /// The profile this store currently points at, or the active one, or the first one — a build

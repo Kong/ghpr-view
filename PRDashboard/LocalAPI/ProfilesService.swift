@@ -396,7 +396,7 @@ enum ProfilesService {
         /// The catalog **and** the defaults it must be evaluated under. Both come from the one
         /// profile this read is about — the named one, else the active one — so a request that
         /// names a profile cannot be judged by the active profile's rules.
-        case views([SavedViewDefinition], rules: BlockerRules)
+        case views([SavedViewDefinition], rules: BlockerRules, teamContext: TeamContext?)
         case refused(LocalAPIResponse)
     }
 
@@ -410,7 +410,7 @@ enum ProfilesService {
                 )
             )
         }
-        return .views(profile.views, rules: profile.defaultBlockerRules)
+        return .views(profile.views, rules: profile.defaultBlockerRules, teamContext: profile.teamContext)
     }
 
     private static func resolveProfile(

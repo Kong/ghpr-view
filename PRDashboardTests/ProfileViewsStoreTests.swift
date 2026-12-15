@@ -351,7 +351,7 @@ final class ProfileViewsStoreTests: XCTestCase {
         var seen: BlockerRules?
         let model = SettingsViewsModel(
             store: ProfileViewsStore(store: store, profileID: { "profile-a" }),
-            previewProvider: { _, rules in
+            previewProvider: { _, rules, _ in
                 seen = rules
                 return nil
             }
@@ -374,7 +374,7 @@ final class ProfileViewsStoreTests: XCTestCase {
         var sawLegacyProvider = false
         let legacy = SettingsViewsModel(
             store: SavedViewsStore(directory: directory),
-            previewProvider: { _, rules in
+            previewProvider: { _, rules, _ in
                 sawLegacyProvider = true
                 legacySeen = rules
                 return nil
@@ -406,7 +406,7 @@ final class ProfileViewsStoreTests: XCTestCase {
         var seen: BlockerRules?
         let model = SettingsViewsModel(
             store: ProfileViewsStore(store: store, profileID: { "profile-a" }),
-            previewProvider: { _, rules in
+            previewProvider: { _, rules, _ in
                 providerCalls += 1
                 seen = rules
                 return nil
@@ -438,7 +438,7 @@ final class ProfileViewsStoreTests: XCTestCase {
         let store = profileStore()
         let model = SettingsViewsModel(
             store: ProfileViewsStore(store: store, profileID: { "profile-a" }),
-            previewProvider: { _, _ in nil }
+            previewProvider: { _, _, _ in nil }
         )
         model.beginEdit("view-a")
         var deleted = store.snapshot().document

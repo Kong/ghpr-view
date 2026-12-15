@@ -284,6 +284,9 @@ struct ProfileDraft: Equatable, Sendable {
     /// Hand-written roster for a team profile. A `.manual` roster must name somebody (see
     /// `ProfileStore`'s `manualRosterIsEmpty`), so creating a team profile needs at least one.
     var members: [String]
+    /// The views a new profile is created with when the form has applied a preset. Nil means the
+    /// form left views alone, so creation starts from the same built-in set as before.
+    var views: [SavedViewDefinition]?
 
     init(
         id: String,
@@ -292,7 +295,8 @@ struct ProfileDraft: Equatable, Sendable {
         icon: String? = nil,
         accent: String? = nil,
         notificationMode: NotificationMode = .normal,
-        members: [String] = []
+        members: [String] = [],
+        views: [SavedViewDefinition]? = nil
     ) {
         self.id = id
         self.name = name
@@ -301,6 +305,7 @@ struct ProfileDraft: Equatable, Sendable {
         self.accent = accent
         self.notificationMode = notificationMode
         self.members = members
+        self.views = views
     }
 
     var isValidIdentifier: Bool {
@@ -362,7 +367,7 @@ struct ProfileDraft: Equatable, Sendable {
             kind: kind,
             icon: icon,
             accent: accent,
-            views: BuiltinViews.normalized([]),
+            views: BuiltinViews.normalized(views ?? []),
             notificationMode: notificationMode,
             teamContext: kind == .team
                 ? TeamContext(memberSource: .manual, members: members.map(TeamMemberEntry.init))

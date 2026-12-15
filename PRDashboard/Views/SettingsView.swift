@@ -1612,7 +1612,7 @@ final class SettingsViewsModel: ObservableObject {
     /// `nil` means the store pins no profile at all (the legacy single file), and the provider
     /// supplies its own fallback. A pinned profile that has been deleted never reaches the provider:
     /// the page reports the preview as unavailable instead, because a Save would be refused.
-    typealias PreviewProvider = (SavedViewDefinition, BlockerRules?) -> SavedViewEvaluation?
+    typealias PreviewProvider = (SavedViewDefinition, BlockerRules?, TeamContext?) -> SavedViewEvaluation?
 
     private let previewProvider: PreviewProvider?
 
@@ -1686,7 +1686,7 @@ final class SettingsViewsModel: ObservableObject {
     private static func fixturePreviewProvider() -> PreviewProvider? {
         #if DEBUG
         if let mode = ProcessInfo.processInfo.environment["GHPR_VIEWS_PREVIEW_FIXTURE"], !mode.isEmpty {
-            return { definition, _ in SettingsPreviewFixture.preview(mode: mode, for: definition) }
+            return { definition, _, _ in SettingsPreviewFixture.preview(mode: mode, for: definition) }
         }
         #endif
         return nil
@@ -1863,6 +1863,29 @@ final class SettingsViewsModel: ObservableObject {
         errorMessage = nil
     }
 
+    /// What the store can say about the profile this draft writes to, for choosing a preset.
+    var recommendedViewsContext: RecommendedViews.Context? { store.editingProfileContext }
+
+    /// Pins the recommended views for the editing profile's kind, changing only the draft. The
+    /// 400pt preview reads the same draft, Cancel restores the saved catalog, and nothing reaches
+    /// the store until Save — the same path every other edit on this page takes.
+    @discardableResult
+    func applyRecommendedViews() -> Bool {
+        guard !isReadOnly else { return false }
+        let context = store.editingProfileContext
+        let preset = context?.preset ?? .personal
+        let next = RecommendedViews.applying(
+            to: draft,
+            preset: preset,
+            catalog: BuiltinViews.definitions,
+            defaults: context?.defaultBlockerRules ?? BlockerRules(),
+            teamScope: context?.teamScope
+        )
+        guard next != draft else { return false }
+        draft = next
+        return true
+    }
+
     /// Throws away everything the page is holding, not just the list: an open editor, the slot a
     /// template was waiting for, and the intent behind it. Discarding while leaving those behind
     /// means the next visit to the page shows an edit the user already said no to.
@@ -2019,7 +2042,8 @@ final class SettingsViewsModel: ObservableObject {
         }
         previewUnavailable = false
         previewTargetMissing = false
-        guard let previewProvider, let evaluation = previewProvider(definition, pinned.rules) else {
+        guard let previewProvider,
+              let evaluation = previewProvider(definition, pinned.rules, store.editingProfileContext?.team) else {
             preview = nil
             previewNote = nil
             previewUnavailable = true
@@ -2514,6 +2538,12 @@ struct SettingsViewsSection: View {
             if let problem = model.loadProblem, !model.isReadOnly {
                 Text("Started with the built-in views: \(problem)")
                     .foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("Apply Recommended Views") { model.applyRecommendedViews() }
+                    .disabled(model.isReadOnly)
+                    .help("Pin the recommended views for this profile in the menu bar")
+                    .accessibilityIdentifier("settings-views-apply-recommended")
             }
             pinnedPreview
             // Templates are not views: dropping one on a slot opens the editor, and the slot

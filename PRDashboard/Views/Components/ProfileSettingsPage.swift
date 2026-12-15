@@ -15,6 +15,10 @@ struct ProfileFormDraft: Equatable {
     var notificationMode: NotificationMode = .normal
     /// Comma- or space-separated logins, as typed. Only a new team profile uses it.
     var members: String = ""
+    /// The view catalog this new profile would be created with once a recommended preset has been
+    /// applied. Nil until an explicit Apply: a profile nobody asked to preset keeps the built-in
+    /// default catalog it has always been created with.
+    var views: [SavedViewDefinition]?
 
     init() {}
 
@@ -46,7 +50,8 @@ struct ProfileFormDraft: Equatable {
             icon: trimmedIcon.isEmpty ? nil : trimmedIcon,
             accent: trimmedAccent.isEmpty ? nil : trimmedAccent,
             notificationMode: notificationMode,
-            members: Self.parseMembers(members)
+            members: Self.parseMembers(members),
+            views: views
         )
     }
 }
@@ -200,8 +205,38 @@ final class ProfileSettingsModel: ObservableObject {
 
     func updateForm(_ change: (inout ProfileFormDraft) -> Void) {
         guard var form else { return }
+        let previousKind = form.kind
         change(&form)
+        if editingID == nil, form.kind != previousKind, form.views != nil {
+            let preset: RecommendedViews.Preset = form.kind == .team ? .team : .personal
+            form.views = RecommendedViews.applying(
+                to: form.views ?? BuiltinViews.normalized([]),
+                preset: preset
+            )
+        }
         self.form = form
+    }
+
+    /// Pins the recommended views into the open new-profile form only. The preview reads the same
+    /// draft; Cancel drops it and nothing reaches `profiles.json` until Create succeeds.
+    @discardableResult
+    func applyRecommendedViews() -> Bool {
+        guard var form, editingID == nil else { return false }
+        let preset: RecommendedViews.Preset = form.kind == .team ? .team : .personal
+        let next = RecommendedViews.applying(
+            to: form.views ?? BuiltinViews.normalized([]),
+            preset: preset
+        )
+        guard next != form.views else { return false }
+        form.views = next
+        self.form = form
+        return true
+    }
+
+    /// What the new-profile preview rail draws: the draft's own views once applied, otherwise the
+    /// built-in set creation would start from.
+    var formPreviewViews: [SavedViewDefinition] {
+        form?.views ?? BuiltinViews.normalized([])
     }
 
     /// What the form itself can see before touching the store. The store re-checks everything under
@@ -445,6 +480,14 @@ struct ProfilesSettingsPage: View {
             if !isEditing, model.form?.kind == .team {
                 TextField("Members (comma-separated GitHub logins)", text: binding(\.members))
             }
+            if !isEditing {
+                Button("Apply Recommended Views") { model.applyRecommendedViews() }
+                    .help("Pin the recommended views for this profile kind in the menu bar")
+                    .accessibilityIdentifier("settings-profiles-apply-recommended")
+                if model.form != nil {
+                    profilePreview
+                }
+            }
 
             if !model.violations.isEmpty {
                 ForEach(Array(model.violations.enumerated()), id: \.offset) { _, violation in
@@ -469,5 +512,38 @@ struct ProfilesSettingsPage: View {
             get: { model.form?[keyPath: path] ?? ProfileFormDraft()[keyPath: path] },
             set: { newValue in model.updateForm { $0[keyPath: path] = newValue } }
         )
+    }
+
+    private var profilePreview: some View {
+        let views = model.formPreviewViews
+        let slots = PinnedSlotsAdapter.slots(from: views)
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Menu bar").font(.caption).foregroundStyle(.secondary)
+            SavedViewsFilterRail(
+                items: SavedViewsRail.items(
+                    slots: slots,
+                    isPreview: true,
+                    title: { id in
+                        if id == PinnedSlots.allID { return String(localized: "All") }
+                        guard let view = views.first(where: { $0.id == id }) else { return id }
+                        if view.isBuiltin, let key = view.titleKey {
+                            return NSLocalizedString(key, comment: "Saved view name")
+                        }
+                        return view.name
+                    },
+                    reading: { _ in nil },
+                    isSubFilterOn: { _ in false }
+                ),
+                selection: nil,
+                isPreview: true,
+                isEnabled: true,
+                onSelect: { _ in },
+                onToggleNumber: { _ in },
+                keyHint: { id in slots.slot(of: id).map { $0 + 1 } },
+                drag: nil
+            )
+            .frame(width: 400)
+            .accessibilityIdentifier("settings-profiles-preview")
+        }
     }
 }

@@ -147,6 +147,10 @@ final class SavedViewsRuntime {
         // The profile's own defaults, so a view that leaves a field unset resolves to the profile's
         // rule rather than the product's — the same rules Team Ops evaluates the same PR under.
         profileRules: BlockerRules = BlockerRules(),
+        // The profile whose team scope a preset-bound built-in evaluates against. Nil for a
+        // personal profile or an old catalog: a scoped view then reports unknown rather than
+        // falling back to every tracked open PR.
+        teamContext: TeamContext? = nil,
         now: Date = Date(),
         calendar: Calendar = .current,
         // Whether this round actually read the whole open set. Defaults to false so a caller that has not
@@ -167,8 +171,25 @@ final class SavedViewsRuntime {
             var poolEvaluations: [String: SavedViewEvaluationInput] = [:]
             var poolIdentifiers: [String] = []
             var derivedViewAnswered = false
-            if rows == nil, let viewer,
-               let pool = SavedViewsBridge.candidates(of: definition, in: snapshot) {
+            var scopeEvidenceComplete = true
+            var candidatePool = rows == nil ? SavedViewsBridge.candidates(of: definition, in: snapshot) : nil
+            if let scope = definition.teamScope, SavedViewTeamScopeMatcher.applies(to: definition),
+               let pool = candidatePool {
+                switch SavedViewTeamScopeMatcher.evaluate(
+                    scope: scope,
+                    teamContext: teamContext,
+                    candidates: pool,
+                    snapshots: mapping.snapshots,
+                    now: now
+                ) {
+                case .unknown:
+                    candidatePool = nil
+                case .scoped(let allowed, let complete):
+                    candidatePool = pool.filter { allowed.contains("\($0.repository)#\($0.number)") }
+                    scopeEvidenceComplete = complete
+                }
+            }
+            if rows == nil, let viewer, let pool = candidatePool {
                 let poolIDs = pool.map { "\($0.repository)#\($0.number)" }
                 poolIdentifiers = poolIDs
                 poolEvaluations = perViewEvaluations(
@@ -177,7 +198,7 @@ final class SavedViewsRuntime {
                     now: now, calendar: calendar, includeDraftStaleness: definition.id == BuiltinViews.draftsID
                 )
                 // A complete list is not a complete judgement if any candidate could not be mapped.
-                derivedViewAnswered = poolIDs.allSatisfy { poolEvaluations[$0] != nil }
+                derivedViewAnswered = scopeEvidenceComplete && poolIDs.allSatisfy { poolEvaluations[$0] != nil }
             }
             let identifiers: [String]
             if let rows {

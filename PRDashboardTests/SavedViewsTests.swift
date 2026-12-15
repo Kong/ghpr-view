@@ -628,7 +628,7 @@ final class SavedViewsTests: XCTestCase {
         let file = directory.appendingPathComponent(SavedViewsStore.fileName)
         let before = try Data(contentsOf: file)
 
-        let model = SettingsViewsModel(store: store) { definition, _ in
+        let model = SettingsViewsModel(store: store) { definition, _, _ in
             SavedViewEvaluation(
                 id: definition.id,
                 name: definition.name,
@@ -2085,7 +2085,7 @@ final class MilestoneIdentifierTests: XCTestCase {
     func testAnIncompletePreviewAlwaysCarriesItsExplanation() {
         let model = SettingsViewsModel(
             store: store(),
-            previewProvider: { [self] _, _ in evaluation(membershipKnown: false) }
+            previewProvider: { [self] _, _, _ in evaluation(membershipKnown: false) }
         )
         model.beginNewView(kind: .search)
         model.editor?.name = "Preview"
@@ -2104,7 +2104,7 @@ final class MilestoneIdentifierTests: XCTestCase {
     func testACompleteTitleOnlyMilestoneStillExplainsItsMissingProgress() {
         let model = SettingsViewsModel(
             store: store(),
-            previewProvider: { [self] _, _ in evaluation(kind: "milestone") }
+            previewProvider: { [self] _, _, _ in evaluation(kind: "milestone") }
         )
         model.beginNewView(kind: .milestone)
         model.editor?.name = "Release"
@@ -2172,7 +2172,7 @@ final class MilestoneIdentifierTests: XCTestCase {
     /// title-only milestone never gets counters — they are keyed by number — so the page says that
     /// instead of implying a refresh will supply them.
     func testATitleOnlyMilestonePreviewSaysProgressIsNotCounted() {
-        let model = SettingsViewsModel(store: store()) { definition, _ in
+        let model = SettingsViewsModel(store: store()) { definition, _, _ in
             SavedViewEvaluation(
                 id: definition.id,
                 name: definition.name,
