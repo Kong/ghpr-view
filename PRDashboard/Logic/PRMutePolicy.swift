@@ -78,10 +78,10 @@ struct PRMuteRecord: Codable, Equatable, Sendable {
 /// future store can move without touching the rule.
 protocol PRMuteStoring {
     /// The new record for this account and pull request, if this account wrote one.
-    func record(login: String, identity: String) -> PRMuteRecord?
-    func set(_ record: PRMuteRecord, login: String, identity: String)
+    func record(account: MonitorAccountKey, identity: String) -> PRMuteRecord?
+    func set(_ record: PRMuteRecord, account: MonitorAccountKey, identity: String)
     /// The account's own record only. The legacy store is deliberately not touched here.
-    func clear(login: String, identity: String)
+    func clear(account: MonitorAccountKey, identity: String)
     /// The pre-account identifiers. Never attributed to a login.
     func legacyIdentities() -> Set<String>
     func clearLegacy(identity: String)
@@ -93,16 +93,20 @@ final class UserDefaultsPRMuteStore: PRMuteStoring {
     /// The key the app has always used for a bare identifier list. Read and written as-is so a
     /// record made before this change keeps exactly the meaning it had.
     static let legacyKey = "muted_pr_identifiers"
-    private static func key(for login: String) -> String {
-        "pr_mute_records.\(login.lowercased())"
+    /// Records are keyed by the account's stable identity, never its login: a login can be renamed or
+    /// reused, and lowercasing it would fold two endpoints that differ only by case into one store. The
+    /// digest is the same fixed-length, case-canonical value the activity history and the notification
+    /// ledger use, so all three agree on which account a record belongs to.
+    static func key(for account: MonitorAccountKey) -> String {
+        "pr_mute_records.\(account.identityDigest)"
     }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
     }
 
-    func record(login: String, identity: String) -> PRMuteRecord? {
-        let all = defaults.dictionary(forKey: Self.key(for: login)) ?? [:]
+    func record(account: MonitorAccountKey, identity: String) -> PRMuteRecord? {
+        let all = defaults.dictionary(forKey: Self.key(for: account)) ?? [:]
         guard let raw = all[identity] as? [String: Any],
               let horizon = raw["horizon"] as? String,
               let parsed = PRMuteRecord.Horizon(rawValue: horizon) else { return nil }
@@ -110,18 +114,18 @@ final class UserDefaultsPRMuteStore: PRMuteStoring {
         return PRMuteRecord(horizon: parsed, until: until)
     }
 
-    func set(_ record: PRMuteRecord, login: String, identity: String) {
-        var all = defaults.dictionary(forKey: Self.key(for: login)) ?? [:]
+    func set(_ record: PRMuteRecord, account: MonitorAccountKey, identity: String) {
+        var all = defaults.dictionary(forKey: Self.key(for: account)) ?? [:]
         var stored: [String: Any] = ["horizon": record.horizon.rawValue]
         if let until = record.until { stored["until"] = until.timeIntervalSince1970 }
         all[identity] = stored
-        defaults.set(all, forKey: Self.key(for: login))
+        defaults.set(all, forKey: Self.key(for: account))
     }
 
-    func clear(login: String, identity: String) {
-        var all = defaults.dictionary(forKey: Self.key(for: login)) ?? [:]
+    func clear(account: MonitorAccountKey, identity: String) {
+        var all = defaults.dictionary(forKey: Self.key(for: account)) ?? [:]
         guard all.removeValue(forKey: identity) != nil else { return }
-        defaults.set(all, forKey: Self.key(for: login))
+        defaults.set(all, forKey: Self.key(for: account))
     }
 
     func legacyIdentities() -> Set<String> {
@@ -140,11 +144,11 @@ final class UserDefaultsPRMuteStore: PRMuteStoring {
 /// The read a card performs: the effective state, and the one action that ends it.
 struct PRMuteResolver {
     let store: PRMuteStoring
-    let login: String
+    let account: MonitorAccountKey
 
     func state(for identity: String) -> PRMuteState {
         PRMutePolicy.effective(
-            new: store.record(login: login, identity: identity)?.state(),
+            new: store.record(account: account, identity: identity)?.state(),
             legacy: store.legacyIdentities().contains(identity)
         )
     }
@@ -153,7 +157,7 @@ struct PRMuteResolver {
     /// goes too — that is the record the card was showing — but no other account and no other pull
     /// request is touched.
     func unmute(_ identity: String) {
-        store.clear(login: login, identity: identity)
+        store.clear(account: account, identity: identity)
         store.clearLegacy(identity: identity)
     }
 }

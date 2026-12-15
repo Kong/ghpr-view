@@ -11,6 +11,15 @@ final class PRMutePolicyTests: XCTestCase {
         return (UserDefaultsPRMuteStore(defaults: defaults), defaults)
     }
 
+    private func account(login: String = "viewer",
+                         nodeID: String = "U_VIEWER",
+                         endpoint: String = "https://api.github.com/graphql") -> MonitorAccountKey {
+        MonitorAccountKey(endpoint: endpoint, viewerNodeID: nodeID, login: login)
+    }
+
+    private let viewer = MonitorAccountKey(endpoint: "https://api.github.com/graphql", viewerNodeID: "U_VIEWER", login: "viewer")
+    private let other = MonitorAccountKey(endpoint: "https://api.github.com/graphql", viewerNodeID: "U_OTHER", login: "other")
+
     // MARK: - The four states
 
     func testNoRecordMeansNotMuted() {
@@ -51,7 +60,7 @@ final class PRMutePolicyTests: XCTestCase {
     func testALegacyEntryShowsAndOnlyUnmuteEndsIt() {
         let (backing, defaults) = store()
         defaults.set(["kong/kong#42"], forKey: UserDefaultsPRMuteStore.legacyKey)
-        let resolver = PRMuteResolver(store: backing, login: "viewer")
+        let resolver = PRMuteResolver(store: backing, account: viewer)
 
         XCTAssertEqual(resolver.state(for: "kong/kong#42"), .legacyIndefinite)
         XCTAssertTrue(PRMutePolicy.isMuted(resolver.state(for: "kong/kong#42"),
@@ -63,16 +72,16 @@ final class PRMutePolicyTests: XCTestCase {
     func testUnmuteClearsOnlyThisPullRequestOnThisAccount() {
         let (backing, defaults) = store()
         defaults.set(["kong/kong#42"], forKey: UserDefaultsPRMuteStore.legacyKey)
-        backing.set(PRMuteRecord.hours(2, from: t0), login: "viewer", identity: "kong/kong#42")
-        backing.set(PRMuteRecord.hours(2, from: t0), login: "viewer", identity: "kong/kong#7")
-        backing.set(PRMuteRecord.hours(2, from: t0), login: "other", identity: "kong/kong#42")
+        backing.set(PRMuteRecord.hours(2, from: t0), account: viewer, identity: "kong/kong#42")
+        backing.set(PRMuteRecord.hours(2, from: t0), account: viewer, identity: "kong/kong#7")
+        backing.set(PRMuteRecord.hours(2, from: t0), account: other, identity: "kong/kong#42")
 
-        PRMuteResolver(store: backing, login: "viewer").unmute("kong/kong#42")
+        PRMuteResolver(store: backing, account: viewer).unmute("kong/kong#42")
 
-        XCTAssertEqual(PRMuteResolver(store: backing, login: "viewer").state(for: "kong/kong#42"), .none)
-        XCTAssertEqual(PRMuteResolver(store: backing, login: "viewer").state(for: "kong/kong#7"),
+        XCTAssertEqual(PRMuteResolver(store: backing, account: viewer).state(for: "kong/kong#42"), .none)
+        XCTAssertEqual(PRMuteResolver(store: backing, account: viewer).state(for: "kong/kong#7"),
                        .until(at(7200)))
-        XCTAssertEqual(PRMuteResolver(store: backing, login: "other").state(for: "kong/kong#42"),
+        XCTAssertEqual(PRMuteResolver(store: backing, account: other).state(for: "kong/kong#42"),
                        .until(at(7200)),
                        "another account's record is a different conversation")
         XCTAssertFalse(backing.legacyIdentities().contains("kong/kong#42"))
@@ -80,18 +89,55 @@ final class PRMutePolicyTests: XCTestCase {
 
     func testRecordsSurviveANewStoreOverTheSameDefaults() {
         let (backing, defaults) = store()
-        backing.set(PRMuteRecord.hours(24, from: t0), login: "viewer", identity: "kong/kong#9")
-        let reloaded = PRMuteResolver(store: UserDefaultsPRMuteStore(defaults: defaults), login: "viewer")
+        backing.set(PRMuteRecord.hours(24, from: t0), account: viewer, identity: "kong/kong#9")
+        let reloaded = PRMuteResolver(store: UserDefaultsPRMuteStore(defaults: defaults), account: viewer)
         XCTAssertEqual(reloaded.state(for: "kong/kong#9"), .until(at(86_400)))
     }
 
     func testALegacyRecordKeepsWinningAfterANewRecordExpires() {
         let (backing, defaults) = store()
         defaults.set(["kong/kong#5"], forKey: UserDefaultsPRMuteStore.legacyKey)
-        backing.set(PRMuteRecord.hours(1, from: t0), login: "viewer", identity: "kong/kong#5")
-        let resolver = PRMuteResolver(store: backing, login: "viewer")
+        backing.set(PRMuteRecord.hours(1, from: t0), account: viewer, identity: "kong/kong#5")
+        let resolver = PRMuteResolver(store: backing, account: viewer)
         XCTAssertEqual(resolver.state(for: "kong/kong#5"), .legacyIndefinite)
         XCTAssertTrue(PRMutePolicy.isMuted(resolver.state(for: "kong/kong#5"),
                                            at: at(86_400), prMerged: false))
+    }
+
+    /// Same host, same node ID, same login, endpoints differing only by the case of the last character:
+    /// a login-keyed (and lowercased) store would fold them into one dictionary, so the second write
+    /// would silently replace the first. Keying on the identity digest keeps both records apart.
+    func testMuteRecordsOfSameHostCaseDifferentPathsStaySeparate() {
+        let (backing, _) = store()
+        let lower = account(nodeID: "U_SAME", endpoint: "https://host/x/aaa")
+        let upper = account(nodeID: "U_SAME", endpoint: "https://host/x/aaG")
+
+        XCTAssertEqual(
+            Data(lower.endpoint.utf8).base64EncodedString().lowercased(),
+            Data(upper.endpoint.utf8).base64EncodedString().lowercased(),
+            "Precondition: a lowercased Base64 or login-derived key would treat these as one account"
+        )
+        XCTAssertNotEqual(UserDefaultsPRMuteStore.key(for: lower), UserDefaultsPRMuteStore.key(for: upper))
+        XCTAssertNotEqual(
+            UserDefaultsPRMuteStore.key(for: lower).lowercased(),
+            UserDefaultsPRMuteStore.key(for: upper).lowercased(),
+            "The defaults key must stay distinct after case-folding"
+        )
+
+        backing.set(PRMuteRecord.hours(2, from: t0), account: lower, identity: "kong/kong#42")
+        backing.set(PRMuteRecord(horizon: .untilMerged), account: upper, identity: "kong/kong#42")
+
+        XCTAssertEqual(PRMuteResolver(store: backing, account: lower).state(for: "kong/kong#42"),
+                       .until(at(7200)),
+                       "The lower-case-path account keeps its own horizon")
+        XCTAssertEqual(PRMuteResolver(store: backing, account: upper).state(for: "kong/kong#42"),
+                       .untilMerged)
+
+        PRMuteResolver(store: backing, account: lower).unmute("kong/kong#42")
+
+        XCTAssertEqual(PRMuteResolver(store: backing, account: lower).state(for: "kong/kong#42"), .none)
+        XCTAssertEqual(PRMuteResolver(store: backing, account: upper).state(for: "kong/kong#42"),
+                       .untilMerged,
+                       "Clearing one endpoint's record must not touch the other's")
     }
 }
