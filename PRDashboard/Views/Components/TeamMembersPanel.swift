@@ -925,7 +925,9 @@ struct TeamMembersSettingsPage: View {
                     HStack {
                         Text(login)
                         Spacer()
-                        TextField("—", value: slaBinding(login, in: draft), format: .number)
+                        // A dash says "empty" but not what belongs there; the field takes an
+                        // optional integer, so the example carries the unit the label spells out.
+                        TextField("e.g. 24", value: slaBinding(login, in: draft), format: .number)
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 64)
                             .accessibilityIdentifier("settings-team-sla-\(login)")

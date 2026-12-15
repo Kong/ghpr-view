@@ -3091,7 +3091,7 @@ struct SettingsViewsSection: View {
                 TextField("Name", text: Binding(
                     get: { model.draft.first { $0.id == view.id }?.name ?? view.name },
                     set: { model.rename(view.id, to: $0) }
-                ), prompt: Text("View name"))
+                ), prompt: Text("e.g. Release blockers"))
                 .textFieldStyle(.plain)
             }
             Spacer()
