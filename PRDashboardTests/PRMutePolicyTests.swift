@@ -140,4 +140,28 @@ final class PRMutePolicyTests: XCTestCase {
                        .untilMerged,
                        "Clearing one endpoint's record must not touch the other's")
     }
+
+    /// Before the viewer identity resolves there is no account to attribute a new record to. The legacy
+    /// entry still reads as muted and can still be cleared, but no account's record is read or written —
+    /// otherwise the app would have to guess whose record it is looking at.
+    func testAnUnresolvedAccountReadsAndClearsOnlyTheLegacyRecord() {
+        let (backing, defaults) = store()
+        defaults.set(["kong/kong#42"], forKey: UserDefaultsPRMuteStore.legacyKey)
+        backing.set(PRMuteRecord.hours(2, from: t0), account: viewer, identity: "kong/kong#9")
+
+        let unresolved = PRMuteResolver(store: backing, account: nil)
+
+        XCTAssertEqual(unresolved.state(for: "kong/kong#42"), .legacyIndefinite)
+        XCTAssertEqual(unresolved.state(for: "kong/kong#7"), .none)
+        XCTAssertEqual(unresolved.state(for: "kong/kong#9"), .none,
+                       "An unresolved account must not claim another account's record")
+
+        unresolved.unmute("kong/kong#42")
+
+        XCTAssertEqual(unresolved.state(for: "kong/kong#42"), .none)
+        XCTAssertFalse(backing.legacyIdentities().contains("kong/kong#42"))
+        XCTAssertEqual(PRMuteResolver(store: backing, account: viewer).state(for: "kong/kong#9"),
+                       .until(at(7200)),
+                       "Clearing the legacy entry with no identity must not touch an account's record")
+    }
 }

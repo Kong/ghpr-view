@@ -144,11 +144,14 @@ final class UserDefaultsPRMuteStore: PRMuteStoring {
 /// The read a card performs: the effective state, and the one action that ends it.
 struct PRMuteResolver {
     let store: PRMuteStoring
-    let account: MonitorAccountKey
+    /// Nil until the viewer identity is resolved. A legacy record still reads as muted and can still be
+    /// cleared — it is a statement about the pull request, not about an account — but no new record is
+    /// read or written, because there is no account to attribute it to.
+    let account: MonitorAccountKey?
 
     func state(for identity: String) -> PRMuteState {
         PRMutePolicy.effective(
-            new: store.record(account: account, identity: identity)?.state(),
+            new: account.flatMap { store.record(account: $0, identity: identity) }?.state(),
             legacy: store.legacyIdentities().contains(identity)
         )
     }
@@ -157,7 +160,7 @@ struct PRMuteResolver {
     /// goes too — that is the record the card was showing — but no other account and no other pull
     /// request is touched.
     func unmute(_ identity: String) {
-        store.clear(account: account, identity: identity)
+        if let account { store.clear(account: account, identity: identity) }
         store.clearLegacy(identity: identity)
     }
 }
