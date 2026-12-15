@@ -148,15 +148,14 @@ struct PRPanelSavedViewsBar: View {
             reading: context.readings,
             isSubFilterOn: { $0 == activePriorityViewID }
         )
-        return SavedViewsFilterRail(
-            items: items,
-            selection: selectedViewID ?? PinnedSlots.allID,
-            isPreview: false,
-            isEnabled: true,
+        return SavedViewsRailTrack(
+            arrangement: SavedViewsRailTrack.Arrangement(
+                profileID: controller.profileID,
+                items: items,
+                selection: selectedViewID ?? PinnedSlots.allID
+            ),
             onSelect: { id in onSelect(id == PinnedSlots.allID ? nil : id) },
-            onToggleNumber: onToggleNumber,
-            // By slot position, so the key and the cell cannot disagree.
-            keyHint: { id in items.firstIndex { $0.id == id }.map { $0 + 1 } }
+            onToggleNumber: onToggleNumber
         )
     }
 
@@ -199,6 +198,149 @@ struct PRPanelSavedViewsBar: View {
         var filter = controller.filter(for: viewID)
         filter.text = filterText
         controller.setFilter(filter, for: viewID)
+    }
+}
+
+/// Draws the filter rail for one Profile and cross-fades it when the committed Profile changes.
+///
+/// The rail's identity is the Profile id, not the selection, and that is the whole point
+/// (`SavedViewsRailTransitionPlanner`): switching filters inside a Profile keeps the same view so the
+/// glass slides, while switching Profile replaces the view so the two arrangements — four cells and
+/// one, say — are each drawn at their own size and never interpolate their widths. The fade is the
+/// only thing the transition adds; the layout is not animated between the two shapes.
+private struct SavedViewsRailTrack: View {
+    /// One drawn arrangement: the cells, which one is selected, and the Profile that produced them.
+    /// Kept together so the rail can hold the *old* arrangement (items and selection) while the new
+    /// one is already being drawn — the old layer fades using its own layout, not the new one's.
+    struct Arrangement: Equatable {
+        let profileID: String
+        let items: [SavedViewsRailItem]
+        let selection: String?
+    }
+
+    /// The arrangement the caller wants drawn now.
+    let arrangement: Arrangement
+    let onSelect: (String) -> Void
+    let onToggleNumber: (String) -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// What the interactive rail draws. Mirrors `arrangement`; it lags it only for the one update that
+    /// swaps a Profile, which is what lets the frame change and the snap happen in the same update.
+    @State private var shown: Arrangement
+    /// The arrangement fading out, kept whole so it draws with its own cells and selection.
+    @State private var outgoing: Arrangement?
+    @State private var shownOpacity: Double = 1
+    @State private var outgoingOpacity: Double = 0
+    /// Snap the glass to its destination for the update that swaps a Profile, then release it.
+    @State private var snapFrames = false
+    /// Bumped when a cross-dissolve begins (and when an instant swap cancels one). It both cancels any
+    /// in-flight `task` and, being an id the task restarts on, lets the initial 0/1 opacities be laid
+    /// out *before* the animation runs — otherwise SwiftUI coalesces the two writes and the fade never
+    /// draws its start frame.
+    @State private var fadeToken = 0
+
+    init(
+        arrangement: Arrangement,
+        onSelect: @escaping (String) -> Void,
+        onToggleNumber: @escaping (String) -> Void
+    ) {
+        self.arrangement = arrangement
+        self.onSelect = onSelect
+        self.onToggleNumber = onToggleNumber
+        _shown = State(initialValue: arrangement)
+    }
+
+    var body: some View {
+        // `leading`, not the default centre: the outgoing arrangement may be wider than the incoming
+        // one, and both share the same left edge so the row does not jump when the wider one finishes
+        // fading.
+        ZStack(alignment: .leading) {
+            if let outgoing {
+                // The old arrangement, purely decorative for the length of the fade: it cannot take a
+                // click or reach assistive readers, so once a switch starts only the new rail is
+                // operable.
+                rail(outgoing)
+                    .opacity(outgoingOpacity)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            rail(shown)
+                .opacity(shownOpacity)
+        }
+        .onChange(of: arrangement) { newValue in
+            switch SavedViewsRailTransitionPlanner.plan(
+                fromProfileID: shown.profileID,
+                toProfileID: newValue.profileID,
+                reduceMotion: reduceMotion
+            ) {
+            case .crossDissolve:
+                beginCrossDissolve(to: newValue)
+            case .instant:
+                // Reduce Motion: swap straight away and cancel any fade still in flight.
+                fadeToken &+= 1
+                endCrossDissolve()
+                shown = newValue
+            case .none:
+                // Same Profile: only the new layer's content changes. The old layer and the fade
+                // progress are left alone — a background count or selection update must not cut a
+                // cross-dissolve that is still running.
+                shown = newValue
+            }
+        }
+    }
+
+    /// Stage a cross-dissolve: the new arrangement is drawn but starts fully transparent, the old one
+    /// starts opaque. The animation is started one runloop later, so the frame with those initial
+    /// opacities is laid out first — starting it in the same update lets SwiftUI coalesce the two
+    /// writes and the fade never draws its start frame.
+    private func beginCrossDissolve(to newValue: Arrangement) {
+        outgoing = shown
+        shown = newValue
+        snapFrames = true
+        shownOpacity = 0
+        outgoingOpacity = 1
+        fadeToken &+= 1
+        let token = fadeToken
+        Task { @MainActor in
+            await Task.yield()
+            guard fadeToken == token else { return }
+            withAnimation(.easeInOut(duration: SavedViewsRailTransitionPlanner.fadeDuration)) {
+                shownOpacity = 1
+                outgoingOpacity = 0
+            }
+            try? await Task.sleep(
+                nanoseconds: UInt64((SavedViewsRailTransitionPlanner.fadeDuration + 0.02) * 1_000_000_000)
+            )
+            guard fadeToken == token else { return }
+            endCrossDissolve()
+        }
+    }
+
+    /// Put the rail back to a single steady layer.
+    private func endCrossDissolve() {
+        outgoing = nil
+        outgoingOpacity = 0
+        shownOpacity = 1
+        snapFrames = false
+    }
+
+    private func rail(_ arrangement: Arrangement) -> some View {
+        SavedViewsFilterRail(
+            items: arrangement.items,
+            selection: arrangement.selection,
+            isPreview: false,
+            isEnabled: true,
+            onSelect: onSelect,
+            onToggleNumber: onToggleNumber,
+            // By slot position, so the key and the cell cannot disagree — computed from this
+            // arrangement's own cells, so the fading layer's shortcuts match its cells too.
+            keyHint: { id in arrangement.items.firstIndex { $0.id == id }.map { $0 + 1 } },
+            snapFrames: snapFrames
+        )
+        // Key each layer by its Profile so a switch inserts a *fresh* rail that measures its own
+        // geometry from scratch — the new pill is placed where the new cells actually are, not
+        // carried over from the old arrangement's frames.
+        .id(arrangement.profileID)
     }
 }
 

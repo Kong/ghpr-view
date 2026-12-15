@@ -29,6 +29,9 @@ struct PanelSlotGlassMaterial: NSViewRepresentable {
     let pressed: String?
     let reduceMotion: Bool
     let increasedContrast: Bool
+    /// Draw the pill at its destination without interpolating across arrangements (a Profile switch
+    /// cross-dissolves instead of stretching the glass between two widths).
+    let snapFrames: Bool
 
     func makeNSView(context: Context) -> PanelSlotGlassView { PanelSlotGlassView() }
 
@@ -39,7 +42,8 @@ struct PanelSlotGlassMaterial: NSViewRepresentable {
             hovered: hovered,
             pressed: pressed,
             reduceMotion: reduceMotion,
-            increasedContrast: increasedContrast
+            increasedContrast: increasedContrast,
+            snapFrames: snapFrames
         )
     }
 }
@@ -59,6 +63,14 @@ final class PanelSlotGlassView: NSView {
     private var measuredSize: NSSize = .zero
     private var isStretching = false
     private var generation = 0
+    /// Set the first time a selected slot actually resolves to a real frame. A glass that mounts
+    /// before its slots have frames places nothing that round; the first round that *does* place the
+    /// pill draws it at its destination, so it neither grows in nor animates from zero once real
+    /// frames arrive.
+    private var hasPlacedFirstFrame = false
+    /// A cross-dissolve moves the pill to its destination without interpolating across the two
+    /// arrangements' widths. Set for the one update that swaps arrangement, then cleared.
+    private var snapFrames = false
 
     /// PR #28's approved motion: cross the two slots in the first 42% of the duration, settle in
     /// the rest.
@@ -99,25 +111,29 @@ final class PanelSlotGlassView: NSView {
     }
 
     func configure(frames: [String: CGRect], selected: String?, hovered: String?, pressed: String?,
-                   reduceMotion: Bool, increasedContrast: Bool) {
+                   reduceMotion: Bool, increasedContrast: Bool, snapFrames: Bool) {
         let previous = self.selected
         let selectionChanged = previous != selected
         let pressChanged = self.pressed != pressed
         let changed = selectionChanged || self.hovered != hovered || pressChanged
             || self.reduceMotion != reduceMotion || self.frames != frames
+            || self.snapFrames != snapFrames
         self.frames = frames
         self.selected = selected
         self.hovered = hovered
         self.pressed = pressed
         self.reduceMotion = reduceMotion
+        self.snapFrames = snapFrames
         if self.increasedContrast != increasedContrast {
             self.increasedContrast = increasedContrast
             updateContrast()
         }
         guard changed else { return }
-        // A snapshot update must not snap an in-flight animation to its destination.
+        // A snapshot update must not snap an in-flight animation to its destination. `snapFrames`
+        // forces the same for a cross-dissolve. Whether the very first *placed* frame animates is
+        // decided in `position`, once a selected slot actually resolves.
         position(
-            animated: !reduceMotion && window != nil,
+            animated: !reduceMotion && !snapFrames && window != nil,
             duration: pressChanged && !selectionChanged ? 0.10 : Self.switchDuration,
             from: selectionChanged ? previous : nil
         )
@@ -150,6 +166,11 @@ final class PanelSlotGlassView: NSView {
             }
             return
         }
+        // The first frame that actually resolves a selected slot is the destination, not a move:
+        // draw it without animating. Until this line the flag is still false, so a mount that had no
+        // frames yet cannot make the next real frame animate from zero.
+        let drawsAnimated = hasPlacedFirstFrame && animated
+        hasPlacedFirstFrame = true
         let hoverRect = (hovered ?? pressed).flatMap { rect(for: $0) }
         // The pill covers the whole slot; only its inset changes while pressed, so the row reads as
         // pressed without the glass appearing to jump to the number.
@@ -158,7 +179,7 @@ final class PanelSlotGlassView: NSView {
         let switching = previous.flatMap { $0 != selectedID } ?? false
         // A hover/press update landing mid-stretch must not cut it short.
         if isStretching && !switching { return }
-        if switching && animated, let previous, let fromRect = rect(for: previous) {
+        if switching && drawsAnimated, let previous, let fromRect = rect(for: previous) {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0
                 hover.animator().frame = .zero
@@ -169,7 +190,7 @@ final class PanelSlotGlassView: NSView {
             return
         }
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = animated ? duration : 0
+            context.duration = drawsAnimated ? duration : 0
             selection.animator().frame = target
             selection.animator().alphaValue = 1
             if let hoverRect, hovered != selectedID {

@@ -10,6 +10,7 @@ enum SettingsWindowMetrics {
 /// Settings pages. Add a preference to an existing page unless it is its own product surface.
 enum SettingsTab: String, CaseIterable, Identifiable {
     case general
+    case profiles
     case pullRequests
     case views
     case team
@@ -22,6 +23,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var title: LocalizedStringKey {
         switch self {
         case .general: return "General"
+        case .profiles: return "Profiles"
         case .pullRequests: return "Pull Requests"
         case .views: return "Views"
         case .team: return "Team"
@@ -34,6 +36,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .general: return "gearshape"
+        case .profiles: return "person.crop.rectangle.stack"
         case .pullRequests: return "list.bullet.rectangle"
         case .views: return "bookmark"
         case .team: return "person.3"
@@ -195,6 +198,8 @@ struct SettingsView: View {
     var milestoneSuggestions: SettingsViewsModel.MilestoneSuggestionProvider? = nil
     /// Injected by the app so the Team page can ask for a roster without reaching GitHub itself.
     var teamRosterRefresher: TeamRosterRefresher? = nil
+    /// Handed the document the Profiles page just committed.
+    var adoptCommittedProfiles: ((ProfilesDocument) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var launchAtLogin: Bool = SMAppService.mainApp.status == .enabled
@@ -213,7 +218,8 @@ struct SettingsView: View {
                         savedViewsPreview: savedViewsPreview,
                         milestoneResolver: milestoneResolver,
                         milestoneSuggestions: milestoneSuggestions,
-                        teamRosterRefresher: teamRosterRefresher)
+                        teamRosterRefresher: teamRosterRefresher,
+                        adoptCommittedProfiles: adoptCommittedProfiles)
             .onAppear(perform: loadCurrentSettings)
             .onDisappear {
                 jiraConnectionTestTask?.cancel()
@@ -583,6 +589,9 @@ struct SettingsContent: View {
     var milestoneSuggestions: SettingsViewsModel.MilestoneSuggestionProvider? = nil
     /// Injected by the app so the Team page can ask for a roster without reaching GitHub itself.
     var teamRosterRefresher: TeamRosterRefresher? = nil
+    /// Handed the document a profile write just committed, so the panel's accent bar and the status
+    /// menu show the bytes the store wrote rather than a second read.
+    var adoptCommittedProfiles: ((ProfilesDocument) -> Void)? = nil
     @State private var showPATSwitchSheet = false
     @StateObject private var viewsLeave = SettingsViewsLeaveGuard()
     @State private var showLeaveConfirmation = false
@@ -590,6 +599,9 @@ struct SettingsContent: View {
     /// The active profile's roster. Read on open and again whenever its page is selected, since the
     /// roster can change underneath the window.
     @StateObject private var teamMembers = SettingsTeamMembersModel()
+    /// The Profiles page. Its list is re-read whenever the page is selected, so a profile created by
+    /// the CLI or another window shows up without reopening Settings.
+    @StateObject private var profileSettings = ProfileSettingsModel()
     @State private var showClearCacheConfirmation = false
     @State private var showAllEventCategories = false
 
@@ -669,7 +681,9 @@ struct SettingsContent: View {
                     }
                         .keyboardShortcut(.defaultAction)
                         .buttonStyle(.borderedProminent)
-                        .disabled(showPATSwitchSheet)
+                        // An open profile form owns Return: the window Save waits until the form is
+                        // finished, so it can never close the window over unsaved profile input.
+                        .disabled(showPATSwitchSheet || profileSettings.form != nil)
                         .accessibilityIdentifier("settings-window-save")
                 }
                 .padding()
@@ -677,6 +691,16 @@ struct SettingsContent: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: SettingsWindowMetrics.width, minHeight: SettingsWindowMetrics.height)
+        .onChange(of: navigation.tab) { tab in
+            // The sidebar, the leave-confirmation and `Manage Profiles…` all arrive here by setting
+            // `navigation.tab`, so one place handles entering and leaving for every entry point:
+            // entering loads the list (or keeps the form already being filled), leaving drops it.
+            if tab == .profiles {
+                profileSettings.show()
+            } else {
+                profileSettings.leavePage()
+            }
+        }
         .onAppear {
             let model = navigation.viewsModel(
                 previewProvider: savedViewsPreview,
@@ -689,11 +713,15 @@ struct SettingsContent: View {
             // The Team page reads and writes the same profiles file, so its fetch entry point is
             // handed over here rather than found by the page itself.
             teamMembers.refresher = teamRosterRefresher
+            // The Profiles page writes the same file; the app is told so its accent bar and status
+            // menu follow a create, edit or import without waiting for a restart.
+            profileSettings.adoptCommittedProfiles = adoptCommittedProfiles
+            if navigation.tab == .profiles { profileSettings.show() }
             // The two pages write one file. Each hands the other the pair it wrote, so a save made
             // here never makes the other page's draft look stale — and a revision neither page saw
             // still does. The wiring is one shared function (also driven by the tests) that only
             // connects them when both resolve to the same `profiles.json`.
-            SettingsWindowSave.installReceipts(views: model, team: teamMembers)
+            SettingsWindowSave.installReceipts(views: model, team: teamMembers, profiles: profileSettings)
         }
         .sheet(isPresented: $showPATSwitchSheet) { patSwitchSheet }
         .confirmationDialog(
@@ -752,6 +780,8 @@ struct SettingsContent: View {
                 }
             case .team:
                 TeamMembersSettingsPage(model: teamMembers)
+            case .profiles:
+                ProfilesSettingsPage(model: profileSettings)
             case .alerts:
                 alertSettings
             case .integrations:
@@ -2305,16 +2335,50 @@ struct SettingsWindowSave {
     /// the files hold identical bytes and so an identical revision. Both the window's `onAppear`
     /// and the regression tests call this one function, so a test exercises the production wiring
     /// rather than a copy of it.
-    static func installReceipts(views: SettingsViewsModel?, team: SettingsTeamMembersModel) {
-        guard let views,
-              SettingsViewsModel.sameProfilesFile(views.profilesFileURL, team.profilesFileURL) else {
-            return
+    static func installReceipts(
+        views: SettingsViewsModel?,
+        team: SettingsTeamMembersModel,
+        profiles: ProfileSettingsModel? = nil
+    ) {
+        let viewsURL = views?.profilesFileURL
+        let teamURL = team.profilesFileURL
+        let profilesURL = profiles?.profilesFileURL
+
+        // Installed from `onAppear`, which can run more than once; clearing first stops a second
+        // pass from stacking adopters onto the closures.
+        views?.onOwnWrite = nil
+        team.onOwnWrite = nil
+        profiles?.onOwnWrite = nil
+
+        // Every pair is connected only when both pages resolve to the same `profiles.json`. A
+        // matching revision is not proof of a shared file, so the file check comes first.
+        if let views {
+            views.onOwnWrite = { [weak team, weak profiles] before, written in
+                if SettingsViewsModel.sameProfilesFile(viewsURL, teamURL) {
+                    team?.adoptOwnWrite(from: before, to: written)
+                }
+                if SettingsViewsModel.sameProfilesFile(viewsURL, profilesURL) {
+                    profiles?.adoptOwnWrite(from: before, to: written)
+                }
+            }
         }
-        team.onOwnWrite = { [weak views] before, written in
-            views?.adoptOwnWrite(from: before, to: written)
+        team.onOwnWrite = { [weak views, weak profiles] before, written in
+            if SettingsViewsModel.sameProfilesFile(teamURL, viewsURL) {
+                views?.adoptOwnWrite(from: before, to: written)
+            }
+            if SettingsViewsModel.sameProfilesFile(teamURL, profilesURL) {
+                profiles?.adoptOwnWrite(from: before, to: written)
+            }
         }
-        views.onOwnWrite = { [weak team] before, written in
-            team?.adoptOwnWrite(from: before, to: written)
+        if let profiles {
+            profiles.onOwnWrite = { [weak views, weak team] before, written in
+                if SettingsViewsModel.sameProfilesFile(profilesURL, viewsURL) {
+                    views?.adoptOwnWrite(from: before, to: written)
+                }
+                if SettingsViewsModel.sameProfilesFile(profilesURL, teamURL) {
+                    team?.adoptOwnWrite(from: before, to: written)
+                }
+            }
         }
     }
 

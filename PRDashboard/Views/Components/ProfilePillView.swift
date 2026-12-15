@@ -1,13 +1,20 @@
+import AppKit
 import SwiftUI
 
-/// The profile switcher shown at the top of the menu-bar panel (§3.2 S1/S2).
+/// One entry of the profile switch menu, in the order the file lists the profiles.
+struct ProfileSwitchItem: Equatable {
+    let id: String
+    let name: String
+    let isActive: Bool
+}
+
+/// The state behind the panel's profile switcher.
 ///
-/// S1: a build with one profile shows nothing — the panel looks exactly as it did before the
-/// feature existed. S2: two or more profiles show a row of pills with the active one highlighted.
-///
-/// The view owns no state of its own: it renders the profiles the app loaded and calls back with
-/// the id the person tapped. The switch itself — the compare-and-swap write, then the activation
-/// entry — happens in `AppDelegate`, so this view never touches the store.
+/// The switcher is no longer a row of pills: the panel shows a thin accent bar at its top and the
+/// profile list lives in a menu reached from the status item, the panel's top bar, or ⌘P. This model
+/// still owns no switching behaviour — it renders the profiles the app loaded and calls back with
+/// the id that was chosen. The switch itself (the compare-and-swap write, then the activation
+/// entry) happens in `AppDelegate`, so the model never touches the store.
 @MainActor
 final class ProfilePillModel: ObservableObject {
     @Published private(set) var profiles: [Profile] = []
@@ -18,6 +25,43 @@ final class ProfilePillModel: ObservableObject {
 
     /// S1: one profile keeps the old panel; the row only appears for a real choice.
     var showsSwitcher: Bool { profiles.count >= 2 }
+
+    /// The menu's contents: every profile, in file order, with the active one marked.
+    var switchItems: [ProfileSwitchItem] {
+        profiles.map {
+            ProfileSwitchItem(id: $0.id, name: $0.name, isActive: $0.id == activeProfileID)
+        }
+    }
+
+    /// The active profile, or `nil` when the document names one the file does not list.
+    var activeProfile: Profile? {
+        profiles.first { $0.id == activeProfileID }
+    }
+
+    /// The active profile silences notifications (`focus_mute`); the bar's caption says so with a
+    /// slashed bell, because a muted profile that looks exactly like a loud one is a trap.
+    var activeProfileIsMuted: Bool {
+        activeProfile?.notificationMode == .focusMute
+    }
+
+    /// One `false`/`true` per profile in the same order as `switchItems`: whether that profile
+    /// silences notifications. The strip's caption follows the slice under the pointer, so it needs
+    /// every profile's flag, not just the active one's.
+    var switchMutedFlags: [Bool] {
+        profiles.map { $0.notificationMode == .focusMute }
+    }
+
+    /// One colour per profile in `switchItems` order. The strip paints the active slice in its own
+    /// accent and shows the others faintly while it is expanded.
+    var switchColors: [NSColor] {
+        profiles.map { ProfileAccent.color(for: $0.accent) ?? .controlAccentColor }
+    }
+
+    /// What the top bar paints. An accent the file does not define (or does not set at all) falls
+    /// back to the system accent colour rather than inventing one.
+    var accentBarColor: NSColor {
+        ProfileAccent.color(for: activeProfile?.accent) ?? .controlAccentColor
+    }
 
     /// Re-read the committed profiles from the store. Called at startup and after a switch.
     func refresh(from store: ProfileStore) {
@@ -33,48 +77,53 @@ final class ProfilePillModel: ObservableObject {
     }
 }
 
-struct ProfilePillView: View {
-    @ObservedObject var model: ProfilePillModel
+/// Turns the file's `accent` string into a colour.
+///
+/// The profile file has always carried `accent` as an optional string but never defined its
+/// vocabulary. The bar accepts the names macOS uses for its standard colours plus `#RRGGBB` /
+/// `#RRGGBBAA` hex, so an existing file that stored either keeps working. Anything else — including
+/// a profile that never set an accent — resolves to `nil` and the caller draws the system accent.
+enum ProfileAccent {
+    private static let named: [String: NSColor] = [
+        "blue": .systemBlue,
+        "teal": .systemTeal,
+        "cyan": .systemCyan,
+        "green": .systemGreen,
+        "mint": .systemMint,
+        "yellow": .systemYellow,
+        "orange": .systemOrange,
+        "red": .systemRed,
+        "pink": .systemPink,
+        "purple": .systemPurple,
+        "indigo": .systemIndigo,
+        "brown": .systemBrown,
+        "gray": .systemGray,
+        "grey": .systemGray,
+        "graphite": .systemGray
+    ]
 
-    var body: some View {
-        if model.showsSwitcher {
-            HStack(spacing: 6) {
-                ForEach(model.profiles, id: \.id) { profile in
-                    let isActive = profile.id == model.activeProfileID
-                    Button {
-                        model.onSelect?(profile.id)
-                    } label: {
-                        Text(profile.name)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .font(.caption.weight(isActive ? .semibold : .regular))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 3)
-                            .background(
-                                Capsule().fill(
-                                    isActive
-                                        ? Color.accentColor.opacity(0.22)
-                                        : Color.primary.opacity(0.06)
-                                )
-                            )
-                            .overlay(
-                                Capsule().stroke(
-                                    isActive ? Color.accentColor.opacity(0.55) : Color.clear,
-                                    lineWidth: 1
-                                )
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .help(profile.name)
-                    .accessibilityIdentifier("profile-pill-\(profile.id)")
-                    .accessibilityAddTraits(isActive ? [.isSelected] : [])
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .accessibilityIdentifier("profile-pill-row")
-        }
+    static func color(for value: String?) -> NSColor? {
+        guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else { return nil }
+        let key = raw.lowercased()
+        if let system = named[key] { return system }
+        return hexColor(key)
+    }
+
+    private static func hexColor(_ value: String) -> NSColor? {
+        var digits = value
+        if digits.hasPrefix("#") { digits.removeFirst() }
+        guard digits.count == 6 || digits.count == 8,
+              digits.allSatisfy(\.isHexDigit),
+              let packed = UInt32(digits, radix: 16)
+        else { return nil }
+        let hasAlpha = digits.count == 8
+        let red = CGFloat((packed >> (hasAlpha ? 24 : 16)) & 0xFF) / 255
+        let green = CGFloat((packed >> (hasAlpha ? 16 : 8)) & 0xFF) / 255
+        let blue = CGFloat((packed >> (hasAlpha ? 8 : 0)) & 0xFF) / 255
+        let alpha = hasAlpha ? CGFloat(packed & 0xFF) / 255 : 1
+        return NSColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
     }
 }
 

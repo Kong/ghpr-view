@@ -148,6 +148,235 @@ final class ProfileCLITests: XCTestCase {
         XCTAssertNil(ProfileCLI.retryRevision(for: bare))
     }
 
+    // MARK: - Create, edit, import, export (#52)
+
+    func testParsesCreateWithATeamRoster() throws {
+        XCTAssertEqual(
+            try ProfileCLI.parse(
+                family: "profile",
+                arguments: [
+                    "create", "--id", "team-b", "--name", "Team B", "--kind", "team",
+                    "--member", "octocat", "--member", "hubot",
+                    "--accent", "#0f0", "--notification-mode", "focus_mute", "--revision", "4",
+                ]
+            ),
+            .create(
+                id: "team-b",
+                name: "Team B",
+                kind: .team,
+                icon: nil,
+                accent: "#0f0",
+                notificationMode: .focusMute,
+                members: ["octocat", "hubot"],
+                expectedRevision: 4,
+                json: false
+            )
+        )
+    }
+
+    func testCreateRequiresAnIdentifierAndAName() {
+        assertUsage(["create", "--name", "X"], family: "profile")
+        assertUsage(["create", "--id", "x"], family: "profile")
+        assertUsage(["create", "--id", "x", "--name", "X", "--kind", "group"], family: "profile")
+        assertUsage(["create", "--id", "x", "--name", "X", "--member", " "], family: "profile")
+    }
+
+    /// An edit names exactly what it changes: the flags it leaves out keep the profile's current
+    /// values, which is why every field here is optional.
+    func testParsesEditWithOnlyTheFieldsItChanges() throws {
+        XCTAssertEqual(
+            try ProfileCLI.parse(family: "profile", arguments: ["edit", "team-b"]),
+            .edit(
+                profileID: "team-b",
+                name: nil,
+                icon: nil,
+                accent: nil,
+                notificationMode: nil,
+                expectedRevision: nil,
+                json: false
+            )
+        )
+        XCTAssertEqual(
+            try ProfileCLI.parse(
+                family: "profile",
+                arguments: ["edit", "team-b", "--name", "Team C", "--revision", "9", "--json"]
+            ),
+            .edit(
+                profileID: "team-b",
+                name: "Team C",
+                icon: nil,
+                accent: nil,
+                notificationMode: nil,
+                expectedRevision: 9,
+                json: true
+            )
+        )
+    }
+
+    func testParsesImportAndExport() throws {
+        XCTAssertEqual(
+            try ProfileCLI.parse(family: "profile", arguments: ["import", "team.json"]),
+            .importPackage(path: "team.json", json: false)
+        )
+        XCTAssertEqual(
+            try ProfileCLI.parse(family: "profile", arguments: ["import", "-", "--json"]),
+            .importPackage(path: "-", json: true)
+        )
+        XCTAssertEqual(
+            try ProfileCLI.parse(
+                family: "profile",
+                arguments: ["export", "team-b", "--output", "/tmp/team.ghpr-profile.json"]
+            ),
+            .export(profileID: "team-b", output: "/tmp/team.ghpr-profile.json", json: false)
+        )
+        assertUsage(["export"], family: "profile")
+        assertUsage(["import"], family: "profile")
+    }
+
+    func testEachWriteCommandMapsToItsWireRequest() {
+        XCTAssertEqual(
+            ProfileCLI.request(
+                for: .create(
+                    id: "team-b", name: "Team B", kind: .team, icon: nil, accent: nil,
+                    notificationMode: .normal, members: ["octocat"], expectedRevision: 3,
+                    json: false
+                )
+            ),
+            LocalAPIRequest(
+                command: .profileCreate,
+                profileID: "team-b",
+                expectedRevision: 3,
+                profileName: "Team B",
+                profileKind: "team",
+                profileNotificationMode: "normal",
+                profileMembers: ["octocat"]
+            )
+        )
+        XCTAssertEqual(
+            ProfileCLI.request(
+                for: .edit(
+                    profileID: "team-b", name: "Team C", icon: nil, accent: nil,
+                    notificationMode: nil, expectedRevision: 9, json: false
+                )
+            ),
+            LocalAPIRequest(
+                command: .profileUpdate,
+                profileID: "team-b",
+                expectedRevision: 9,
+                profileName: "Team C"
+            )
+        )
+        XCTAssertEqual(
+            ProfileCLI.request(
+                for: .importPackage(path: "x.json", json: false),
+                packageText: #"{"schemaVersion":2}"#
+            ),
+            LocalAPIRequest(command: .profileImport, package: #"{"schemaVersion":2}"#)
+        )
+        XCTAssertEqual(
+            ProfileCLI.request(for: .export(profileID: "team-b", output: nil, json: false)),
+            LocalAPIRequest(command: .profileExport, profileID: "team-b")
+        )
+    }
+
+    func testRendersWhatEachWriteDid() throws {
+        XCTAssertEqual(
+            try ProfileCLI.render(
+                .success(profiles: payload(revision: 12)),
+                for: .create(
+                    id: "team-b", name: "Team B", kind: .team, icon: nil, accent: nil,
+                    notificationMode: .normal, members: [], expectedRevision: nil, json: false
+                )
+            ),
+            "Created team-b (revision 12)."
+        )
+        XCTAssertEqual(
+            try ProfileCLI.render(
+                .success(profiles: payload(revision: 12)),
+                for: .edit(
+                    profileID: "team-b", name: "Team C", icon: nil, accent: nil,
+                    notificationMode: nil, expectedRevision: nil, json: false
+                )
+            ),
+            "Updated team-b (revision 12)."
+        )
+        XCTAssertEqual(
+            try ProfileCLI.render(
+                .success(profiles: payload(revision: 12), importedProfileID: "team-b-imported"),
+                for: .importPackage(path: "-", json: false)
+            ),
+            "Imported as team-b-imported (revision 12)."
+        )
+        let json = try ProfileCLI.render(
+            .success(profiles: payload(revision: 12), importedProfileID: "team-b-imported"),
+            for: .importPackage(path: "-", json: true)
+        )
+        let decoded = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+        )
+        XCTAssertEqual(decoded["importedProfileID"] as? String, "team-b-imported")
+        XCTAssertEqual((decoded["revision"] as? NSNumber)?.uint64Value, 12)
+    }
+
+    /// Export is the package, byte for byte: the caller writes what it was handed instead of
+    /// re-encoding the profile somewhere else.
+    func testExportRendersThePackageItself() throws {
+        let package = #"{"schemaVersion":2,"profile":{"id":"team-b"}}"#
+        XCTAssertEqual(
+            try ProfileCLI.render(
+                .success(package: package),
+                for: .export(profileID: "team-b", output: nil, json: false)
+            ),
+            package
+        )
+        let json = try ProfileCLI.render(
+            .success(package: package),
+            for: .export(profileID: "team-b", output: nil, json: true)
+        )
+        let decoded = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+        )
+        XCTAssertEqual(decoded["package"] as? String, package)
+    }
+
+    /// A create or edit without `--revision` asks the executor to read one first; a command that
+    /// carries one is left alone. The executor never sends the unguarded write first, so nothing
+    /// here can be turned into a refused request by mistake.
+    func testAWriteWithoutARevisionIsPinnedFromOneRead() throws {
+        let unpinnedCreate = try ProfileCLI.parse(
+            family: "profile",
+            arguments: ["create", "--id", "x", "--name", "X"]
+        )
+        XCTAssertTrue(unpinnedCreate.needsRevisionRead)
+        XCTAssertEqual(
+            unpinnedCreate.pinning(41),
+            .create(
+                id: "x", name: "X", kind: .personal, icon: nil, accent: nil,
+                notificationMode: .normal, members: [], expectedRevision: 41, json: false
+            )
+        )
+
+        let unpinnedEdit = try ProfileCLI.parse(family: "profile", arguments: ["edit", "x"])
+        XCTAssertTrue(unpinnedEdit.needsRevisionRead)
+        XCTAssertEqual(
+            unpinnedEdit.pinning(41),
+            .edit(
+                profileID: "x", name: nil, icon: nil, accent: nil, notificationMode: nil,
+                expectedRevision: 41, json: false
+            )
+        )
+
+        let pinned = try ProfileCLI.parse(
+            family: "profile",
+            arguments: ["edit", "x", "--revision", "9"]
+        )
+        XCTAssertFalse(pinned.needsRevisionRead)
+        XCTAssertEqual(pinned.pinning(41), pinned, "an explicit pin is the caller's answer")
+
+        XCTAssertFalse(ProfileCLICommand.list(json: false).needsRevisionRead)
+        XCTAssertFalse(ProfileCLICommand.importPackage(path: "-", json: false).needsRevisionRead)
+    }
+
     // MARK: - Rendering
 
     func testListTextMarksTheActiveProfileAndPrintsADashForAMissingTimestamp() throws {

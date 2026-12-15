@@ -21,14 +21,23 @@ final class ProfileProtocolTests: XCTestCase {
         XCTAssertEqual(LocalAPICommand.teamBottlenecks.rawValue, "team_bottlenecks")
     }
 
-    /// Two command families, each with its own predicate, so "which surface owns this command"
-    /// cannot drift into a second list — the failure `#40` recorded.
+    /// One predicate per command family, so "which surface owns this command" cannot drift into a
+    /// second list — the failure `#40` recorded. The profile family gained its four writes after
+    /// this test was written, which is exactly the drift it exists to catch: `profiles_list` and
+    /// `profile_use` alone would leave `profile_create`, `profile_update`, `profile_import` and
+    /// `profile_export` owned by nobody.
     func testAccessorsPartitionTheCommandSet() {
         let profile = LocalAPICommand.allCases.filter(\.isProfileCommand)
         let team = LocalAPICommand.allCases.filter(\.isTeamOpsCommand)
         let savedViews = LocalAPICommand.allCases.filter(\.isSavedViewsCommand)
 
-        XCTAssertEqual(Set(profile), [.profilesList, .profileUse])
+        XCTAssertEqual(
+            Set(profile),
+            [
+                .profilesList, .profileUse,
+                .profileCreate, .profileUpdate, .profileImport, .profileExport,
+            ]
+        )
         XCTAssertEqual(Set(team), [.teamLoad, .teamBottlenecks])
         XCTAssertTrue(Set(profile).isDisjoint(with: Set(team)))
         XCTAssertTrue(Set(profile).isDisjoint(with: Set(savedViews)))
@@ -129,7 +138,7 @@ final class ProfileProtocolTests: XCTestCase {
     /// looks successful and empty.
     func testProfileCommandsReportDataUnavailableWithoutAProvider() {
         let snapshot = makeSnapshot()
-        for command in [LocalAPICommand.profilesList, .profileUse, .teamLoad, .teamBottlenecks] {
+        for command in Self.profileAndTeamCommands {
             let response = LocalAPIHandler.response(
                 for: LocalAPIRequest(command: command, profileID: "personal-default"),
                 snapshotProvider: { snapshot }
@@ -139,7 +148,7 @@ final class ProfileProtocolTests: XCTestCase {
         }
     }
 
-    /// The provider sees the command it was asked for, so one closure can serve four commands
+    /// The provider sees the command it was asked for, so one closure can serve the whole family
     /// without guessing from the request body.
     func testProviderReceivesTheCommandItMustAnswer() {
         let snapshot = makeSnapshot()
@@ -148,14 +157,14 @@ final class ProfileProtocolTests: XCTestCase {
             seen.append(command)
             return .success()
         }
-        for command in [LocalAPICommand.profilesList, .profileUse, .teamLoad, .teamBottlenecks] {
+        for command in Self.profileAndTeamCommands {
             _ = LocalAPIHandler.response(
                 for: LocalAPIRequest(command: command),
                 snapshotProvider: { snapshot },
                 profilesProvider: provider
             )
         }
-        XCTAssertEqual(seen, [.profilesList, .profileUse, .teamLoad, .teamBottlenecks])
+        XCTAssertEqual(seen, Self.profileAndTeamCommands)
     }
 
     func testUnknownCommandIsStillUnsupported() {
@@ -203,6 +212,15 @@ final class ProfileProtocolTests: XCTestCase {
         XCTAssertNil(decoded.profiles.first?.updatedAt)
         XCTAssertEqual(decoded.revision, 7)
     }
+    /// Every command `LocalAPIHandler` hands to `profilesProvider`, listed once so the dispatch
+    /// tests cannot drift apart: a command added to the family has to reach all of them, not just
+    /// the partition check.
+    private static let profileAndTeamCommands: [LocalAPICommand] = [
+        .profilesList, .profileUse,
+        .profileCreate, .profileUpdate, .profileImport, .profileExport,
+        .teamLoad, .teamBottlenecks,
+    ]
+
     /// The profile commands answer before the snapshot is ever built, so this only has to be a
     /// well-formed value; a provider closure that fails the test would also work, but returning
     /// a real snapshot keeps the assertion about *dispatch* rather than about the fixture.

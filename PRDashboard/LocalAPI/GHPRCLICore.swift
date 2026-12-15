@@ -1,5 +1,12 @@
 import Foundation
 
+/// A package the CLI was told to read but could not: a path typo or a closed stdin is the caller's
+/// mistake, so it exits as usage rather than as a protocol failure.
+struct GHPRCLIPackageReadError: LocalizedError, Equatable {
+    let message: String
+    var errorDescription: String? { message }
+}
+
 enum GHPRCLICommand: String, CaseIterable {
     case ping
     case status
@@ -93,7 +100,7 @@ enum GHPRCLI {
       snapshot    Print the current app snapshot
       contract    Inspect or export Extension Platform contracts
       skill       Scaffold, validate, test, preview, install, or pack a Skill
-      profile     List profiles or switch the active one
+      profile     List, switch, create, edit, import or export profiles
       team        Team Ops: review load and bottlenecks
     Options:
       --json                      Print JSON
@@ -449,6 +456,25 @@ enum GHPRCLI {
     /// person typing `ghpr profile use work` cannot be expected to read a revision off a conflict
     /// and type it back, so the one retry §5.4 allows happens here, and only once — a second
     /// refusal is a real race and is reported as such.
+    /// `-` reads the package from stdin, so `ghpr profile import -` pipes the way the rest of the
+    /// tool suite does.
+    private static func readPackage(path: String) throws -> String {
+        if path == "-" {
+            let data = FileHandle.standardInput.readDataToEndOfFile()
+            guard let text = String(data: data, encoding: .utf8) else {
+                throw GHPRCLIPackageReadError(message: "stdin is not valid UTF-8.")
+            }
+            return text
+        }
+        do {
+            return try String(contentsOfFile: path, encoding: .utf8)
+        } catch {
+            throw GHPRCLIPackageReadError(
+                message: "Could not read \(path): \(error.localizedDescription)"
+            )
+        }
+    }
+
     private static func runProfiles(
         family: String,
         arguments: [String],
@@ -473,7 +499,32 @@ enum GHPRCLI {
         let client = LocalSocketClient(socketPath: socketPath)
         var response: LocalAPIResponse
         do {
-            response = try client.send(ProfileCLI.request(for: command))
+            // `profile import` reads the package before it speaks: the socket carries text, and a
+            // half-read file must fail here rather than as a request with no package.
+            var packageText: String?
+            if case .importPackage(let path, _) = command {
+                packageText = try readPackage(path: path)
+            }
+            // A create or edit without `--revision` asked to apply to what is current, so one read
+            // supplies the revision and exactly one guarded write follows. Sending the unguarded
+            // write first would be a request the service can only refuse — and a second request
+            // for every plain `ghpr profile create`.
+            var effective = command
+            if command.needsRevisionRead {
+                let listed = try client.send(LocalAPIRequest(command: .profilesList))
+                guard listed.ok, let revision = listed.profiles?.revision else {
+                    let refusal = listed.error
+                    stderr(refusal?.message ?? "Could not read the profiles file.")
+                    return GHPRCLIExitCode.protocolError.rawValue
+                }
+                effective = command.pinning(revision)
+            }
+            // Unlike `use`, a conflict is *not* retried: the caller's draft was written against the
+            // file they saw, and replaying it over a newer one would apply a stale name or accent
+            // to somebody else's change.
+            response = try client.send(
+                ProfileCLI.request(for: effective, packageText: packageText)
+            )
             // A switch is read-then-write, and both halves are the caller's (§5.4). The server
             // refuses a write with no revision, so an unpinned `use` asks the file what it holds
             // and sends that; one retry with the revision a conflict reported covers the window
@@ -505,6 +556,9 @@ enum GHPRCLI {
                     )
                 }
             }
+        } catch let error as GHPRCLIPackageReadError {
+            stderr(error.message)
+            return GHPRCLIExitCode.usage.rawValue
         } catch let error as LocalSocketClientError {
             stderr("\(error.localizedDescription)\n\(SavedViewCLI.connectionHint(socketPath: socketPath))")
             switch error {
@@ -527,6 +581,22 @@ enum GHPRCLI {
         }
 
         do {
+            // `--output` writes the package where the person asked for it and says so on the
+            // terminal; without it the package text *is* the output, so a pipeline can redirect it.
+            if case .export(_, let output, _) = command, let output, output != "-" {
+                guard let package = response.package else {
+                    stderr("The app returned no profile package.")
+                    return GHPRCLIExitCode.protocolError.rawValue
+                }
+                do {
+                    try package.write(toFile: output, atomically: true, encoding: .utf8)
+                } catch {
+                    stderr("Could not write \(output): \(error.localizedDescription)")
+                    return GHPRCLIExitCode.usage.rawValue
+                }
+                stdout("Exported to \(output) (\(package.utf8.count) bytes).")
+                return GHPRCLIExitCode.success.rawValue
+            }
             stdout(try ProfileCLI.render(response, for: command))
             return GHPRCLIExitCode.success.rawValue
         } catch let error as SavedViewCLI.SavedViewCLIRenderError {

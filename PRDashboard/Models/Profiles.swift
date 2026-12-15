@@ -10,16 +10,6 @@ import Foundation
 // store owns `createdAt` / `updatedAt` (see `ProfilesCodec`), and nothing in this file reads a
 // clock, an environment or a file.
 
-enum ProfileKind: String, Codable, Sendable, CaseIterable {
-    case personal
-    case team
-}
-
-enum NotificationMode: String, Codable, Sendable, CaseIterable {
-    case normal
-    case focusMute = "focus_mute"
-}
-
 // MARK: Inactive behaviour
 
 /// What a non-active profile is allowed to do. Every default is the quiet option: a profile
@@ -273,6 +263,111 @@ struct ProfilesDocument: Equatable, Codable, Sendable {
     /// longer exists. Never `nil` for a non-empty document: a stale id must not blank the app.
     var resolvedActiveProfile: Profile? {
         profile(id: activeProfileID) ?? profiles.first
+    }
+}
+
+// MARK: - Draft
+
+/// The fields a person or a CLI caller supplies when creating or editing a profile.
+///
+/// This is the shared input of `ProfileStore.createProfile` / `updateProfile`: the Settings form
+/// and `ghpr profile create|edit` fill the same value, so the rules about what a profile may be
+/// called live in one place instead of being re-typed per surface. It is a plain value — no
+/// clock, no file, no store — so the violations below are decidable in a unit test.
+struct ProfileDraft: Equatable, Sendable {
+    var id: String
+    var name: String
+    var kind: ProfileKind
+    var icon: String?
+    var accent: String?
+    var notificationMode: NotificationMode
+    /// Hand-written roster for a team profile. A `.manual` roster must name somebody (see
+    /// `ProfileStore`'s `manualRosterIsEmpty`), so creating a team profile needs at least one.
+    var members: [String]
+
+    init(
+        id: String,
+        name: String,
+        kind: ProfileKind,
+        icon: String? = nil,
+        accent: String? = nil,
+        notificationMode: NotificationMode = .normal,
+        members: [String] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.icon = icon
+        self.accent = accent
+        self.notificationMode = notificationMode
+        self.members = members
+    }
+
+    var isValidIdentifier: Bool {
+        id.range(of: Profile.idPattern, options: .regularExpression) != nil
+    }
+
+    var isValidName: Bool {
+        name.count >= Profile.nameLengthRange.lowerBound
+            && name.count <= Profile.nameLengthRange.upperBound
+            && name.trimmingCharacters(in: .whitespacesAndNewlines) == name
+    }
+
+    /// What stops this draft being added to `profiles`: the identifier is part of the answer here
+    /// because the profile does not exist yet.
+    func creationViolations(against profiles: [Profile]) -> [ProfileViolation] {
+        var violations: [ProfileViolation] = []
+        if !isValidIdentifier { violations.append(.invalidIdentifier(id)) }
+        if !isValidName { violations.append(.invalidName(id)) }
+        if profiles.contains(where: { $0.id == id }) {
+            violations.append(.duplicateIdentifier(id))
+        }
+        if profiles.contains(where: { $0.name == name }) {
+            violations.append(.duplicateName(name))
+        }
+        return violations
+    }
+
+    /// What stops this draft editing an existing profile. The id is not checked: an edit keeps
+    /// the id it already has, and only the fields a draft owns are compared.
+    ///
+    /// Two exemptions, both about files that were valid before this edit:
+    /// - the profile being edited is never its own collision, so a form can hand in the whole list
+    ///   it is showing. That profile is `current.id`, not `draft.id`: the store finds the row by
+    ///   the id it was asked to edit, and a draft carrying somebody else's id must not exempt that
+    ///   other row — renaming `one` to `two`'s name has to be a collision;
+    /// - a name that did not change is not checked at all. Profiles written before names were
+    ///   kept apart may legitimately share one, and changing an accent must not be refused because
+    ///   of a name the person is not touching.
+    func editViolations(against profiles: [Profile], current: Profile? = nil) -> [ProfileViolation] {
+        var violations: [ProfileViolation] = []
+        // The profile the violation is about is the one being edited, so its id names the message.
+        let targetID = current?.id ?? id
+        if !isValidName { violations.append(.invalidName(targetID)) }
+        let nameChanged = current.map { $0.name != name } ?? true
+        if nameChanged, profiles.contains(where: { $0.id != targetID && $0.name == name }) {
+            violations.append(.duplicateName(name))
+        }
+        return violations
+    }
+
+    /// The profile this draft describes. A new profile starts from the same built-in view set the
+    /// first run's personal profile gets — `profile.views` is what the reading paths consult, so an
+    /// empty list would leave Mentions and the other built-in entries unreachable. A team profile
+    /// gets a hand-written roster holding `members`, which is the only roster a creation can supply.
+    func makeProfile() -> Profile {
+        Profile(
+            id: id,
+            name: name,
+            kind: kind,
+            icon: icon,
+            accent: accent,
+            views: BuiltinViews.normalized([]),
+            notificationMode: notificationMode,
+            teamContext: kind == .team
+                ? TeamContext(memberSource: .manual, members: members.map(TeamMemberEntry.init))
+                : nil
+        )
     }
 }
 
