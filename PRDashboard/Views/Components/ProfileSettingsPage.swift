@@ -368,8 +368,10 @@ struct ProfilesSettingsPage: View {
                 Button("New Profile…") { model.beginCreate() }
                     // One form at a time: the open draft is never replaced from under the person.
                     .disabled(model.form != nil)
+                    .accessibilityIdentifier("settings-profiles-new")
                 Spacer()
                 Button("Import Profile…") { model.importFromFile() }
+                    .accessibilityIdentifier("settings-profiles-import")
             }
         }
 

@@ -1426,7 +1426,11 @@ final class MacOSUIUXTests: XCTestCase {
         // accessibility element covering the root reads 12pt short on macOS 26 and
         // intercepts hit testing, so it cannot serve as the measurement here.
         let pages: [(String, String)] = [
-            ("general", "settings-launch-at-login"), ("pullRequests", "settings-show-drafts"),
+            ("general", "settings-launch-at-login"),
+            // Profiles comes straight after General in `SettingsTab.allCases`. It has its own
+            // landmark so the arrow walk below does not skip it and land on Pull Requests' page.
+            ("profiles", "settings-profiles-new"),
+            ("pullRequests", "settings-show-drafts"),
             // The Team tab sits between Views and Alerts in `SettingsTab.allCases`, so it must be
             // in the walk: the arrow-key section below presses ↓ once per entry and would land on
             // Team when it expects Alerts without this row.
