@@ -73,9 +73,19 @@ final class InputDirectory {
     /// Whether this build can read anything at all.
     var isAvailable: Bool { readers != nil }
 
-    /// What is already known for the account the fields belong to now.
+    /// The account the fields belong to, read live rather than from the last request. A page that
+    /// is already open can switch accounts without asking anything, so this is the only value a
+    /// cached answer may be shown against.
+    var liveScope: String { scope() }
+
+    /// What is already known for the account the fields belong to **now**.
+    ///
+    /// Deliberately keyed by `scope()` and not by `currentScope`: the latter only moves when a
+    /// request begins, so a page that switched accounts and has not read anything yet would keep
+    /// showing the previous account's directories. After a switch this answers empty until the new
+    /// account's own read arrives, which is also what makes the page ask for that read.
     var current: Snapshot {
-        snapshots[currentScope] ?? Snapshot()
+        snapshots[scope()] ?? Snapshot()
     }
 
     func organizations() async -> Result<[String], InputDirectoryFailure> {

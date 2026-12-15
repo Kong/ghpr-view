@@ -215,26 +215,24 @@ final class SettingsTeamMembersModel: ObservableObject {
     /// The account's own directories, when this build can read them. Nil leaves the fields on the
     /// local lists. Asked for by the buttons beside the fields, never on a keystroke.
     var directory: InputDirectory?
-    @Published private(set) var directoryOrganizations: [String] = []
-    /// Team slugs read for one organization, and which organization answered them.
-    @Published private(set) var directoryTeams: [String] = []
-    private var directoryTeamsOrganization: String?
     @Published private(set) var directoryNotice: String?
     @Published private(set) var directoryBusy = false
     var canRefreshDirectories: Bool { directory?.isAvailable == true }
 
-    /// Organizations the field offers: what the app has seen, then what the account belongs to.
+    /// Organizations the field offers: what the app has seen, then what the account belongs to
+    /// **now**. Read live rather than copied, so a page left open across an account switch cannot
+    /// keep offering the previous account's organizations.
     var organizationCandidates: [String] {
-        CandidateMatching.deduplicated(candidateSource.organizations + directoryOrganizations)
+        CandidateMatching.deduplicated(candidateSource.organizations
+                                       + (directory?.current.organizations ?? []))
     }
 
-    /// Team slugs the field offers for the organization typed above it.
+    /// Team slugs the field offers for the organization typed above it, from the same live answer.
     func teamSlugCandidates(in organization: String) -> [String] {
-        var values = candidateSource.teamSlugs(in: organization)
-        if let known = directoryTeamsOrganization,
-           known.compare(organization.trimmingCharacters(in: .whitespacesAndNewlines),
-                         options: .caseInsensitive) == .orderedSame {
-            values.append(contentsOf: directoryTeams)
+        let owner = organization.trimmingCharacters(in: .whitespacesAndNewlines)
+        var values = candidateSource.teamSlugs(in: owner)
+        if !owner.isEmpty {
+            values.append(contentsOf: directory?.current.teams[owner.lowercased()] ?? [])
         }
         return CandidateMatching.deduplicated(values)
     }
@@ -250,7 +248,6 @@ final class SettingsTeamMembersModel: ObservableObject {
             self.directoryBusy = false
             switch result {
             case .success(let names):
-                self.directoryOrganizations = names
                 self.directoryNotice = names.isEmpty
                     ? "This account belongs to no organization."
                     : String(localized: "Read \(names.count) organization(s).")
@@ -276,8 +273,6 @@ final class SettingsTeamMembersModel: ObservableObject {
             self.directoryBusy = false
             switch result {
             case .success(let slugs):
-                self.directoryTeams = slugs
-                self.directoryTeamsOrganization = org
                 self.directoryNotice = slugs.isEmpty
                     ? String(localized: "This account can see no team in \(org).")
                     : String(localized: "Read \(slugs.count) team(s) in \(org).")
@@ -287,19 +282,13 @@ final class SettingsTeamMembersModel: ObservableObject {
         }
     }
 
-    /// What this session already knows for this account, shown without a request. Revisiting the
-    /// page never re-reads a list the person read a minute ago.
+    /// Revisiting the page shows what this session already read for this account — the fields read
+    /// the cache live — and asks once for the organization list if this account has none yet.
     func restoreDirectoryCache() {
-        guard let directory else { return }
-        directoryOrganizations = directory.current.organizations
-        let org = draft?.org.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !org.isEmpty, let cached = directory.current.teams[org.lowercased()] else {
-            directoryTeams = []
-            directoryTeamsOrganization = nil
-            return
+        guard let directory, directory.isAvailable else { return }
+        if !directory.current.organizationsLoaded {
+            refreshDirectoryOrganizations()
         }
-        directoryTeams = cached
-        directoryTeamsOrganization = org
     }
 
     init(

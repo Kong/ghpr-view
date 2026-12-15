@@ -2393,4 +2393,97 @@ final class MilestoneIdentifierTests: XCTestCase {
         XCTAssertEqual(model.milestoneSuggestions, ["acme-release"],
                        "fixing capitalisation does not make the repository a different one")
     }
+
+    private func directory(
+        organizations: @escaping () async throws -> [String] = { [] },
+        teams: @escaping (String) async throws -> [String] = { _ in [] },
+        milestones: @escaping (String) async throws -> [OpenMilestone] = { _ in [] },
+        scope: @escaping () -> String = { "account-a" }
+    ) -> InputDirectory {
+        InputDirectory(
+            readers: InputDirectory.Readers(
+                organizations: organizations,
+                teams: teams,
+                milestones: milestones
+            ),
+            scope: scope
+        )
+    }
+
+    /// Switching accounts must not show the previous account's directory — not before the new
+    /// account has read anything, and not when that read fails either.
+    func testSwitchingAccountsNeverShowsThePreviousAccountsDirectory() async throws {
+        var scope = "account-a"
+        var failSecondAccount = false
+        let directory = directory(
+            organizations: {
+                if failSecondAccount { throw InputDirectoryFailure("offline") }
+                return scope == "account-a" ? ["Kong"] : ["acme"]
+            },
+            scope: { scope }
+        )
+        let model = SettingsViewsModel(
+            store: store(),
+            milestoneOrganizations: { [] },
+            directory: directory
+        )
+        model.beginNewView(kind: .milestone)
+
+        for _ in 0..<200 where !directory.current.organizationsLoaded {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        XCTAssertEqual(model.milestoneOrganizationSuggestions, ["Kong"])
+
+        scope = "account-b"
+        XCTAssertEqual(model.milestoneOrganizationSuggestions, [],
+                       "before B has read anything, A's organizations are not offered")
+
+        failSecondAccount = true
+        model.refreshDirectoryOrganizations()
+        for _ in 0..<200 where model.directoryBusy {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        XCTAssertEqual(model.milestoneOrganizationSuggestions, [],
+                       "a failed read for B leaves the field with nothing from A")
+        XCTAssertEqual(model.directoryNotice?.contains("offline"), true)
+
+        failSecondAccount = false
+        model.refreshDirectoryOrganizations()
+        for _ in 0..<200 where model.directoryBusy {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        XCTAssertEqual(model.milestoneOrganizationSuggestions, ["acme"])
+    }
+
+    /// A repository whose milestones were already read gets them back after the person switched to
+    /// another repository and back: the candidates read the cache for the repository named now.
+    func testSwitchingBackToAReadRepositoryOffersItsMilestonesAgain() async {
+        let directory = directory(milestones: { repo in
+            repo.lowercased() == "kong/kong"
+                ? [OpenMilestone(title: "aigw-2.4.1", number: 42)]
+                : [OpenMilestone(title: "insomnia-1", number: 7)]
+        })
+        _ = await directory.openMilestones(in: "Kong/kong")
+        _ = await directory.openMilestones(in: "Kong/insomnia")
+
+        let model = SettingsViewsModel(
+            store: store(),
+            milestoneSuggestions: { _ in [] },
+            directory: directory
+        )
+        model.beginNewView(kind: .milestone)
+        model.setMilestoneOrganization("Kong")
+        model.setMilestoneRepositoryName("kong")
+        model.confirmMilestoneRepository()
+        XCTAssertEqual(model.milestoneSuggestions, ["aigw-2.4.1"])
+
+        model.setMilestoneRepositoryName("insomnia")
+        model.confirmMilestoneRepository()
+        XCTAssertEqual(model.milestoneSuggestions, ["insomnia-1"])
+
+        model.setMilestoneRepositoryName("kong")
+        model.confirmMilestoneRepository()
+        XCTAssertEqual(model.milestoneSuggestions, ["aigw-2.4.1"],
+                       "a repository read a minute ago comes back with its own milestones")
+    }
 }

@@ -1692,11 +1692,16 @@ final class SettingsViewsModel: ObservableObject {
         return CandidateMatching.deduplicated(provider(repo) + directoryMilestoneTitles(for: repo))
     }
 
-    /// The open milestones read for this repository, and only while the last read was for it.
+    /// This repository's open milestones as the session already knows them, read live: the account
+    /// the fields belong to right now, and the repository they name right now. A copy taken when the
+    /// editor opened would keep showing the previous account's answer, and would not come back after
+    /// the repository was switched away from and back to.
+    private func directoryMilestones(for repo: String) -> [OpenMilestone] {
+        directory?.current.milestones[repo.lowercased()] ?? []
+    }
+
     private func directoryMilestoneTitles(for repo: String) -> [String] {
-        guard let known = directoryMilestonesRepository,
-              known.compare(repo, options: .caseInsensitive) == .orderedSame else { return [] }
-        return directoryMilestones.map(\.title)
+        directoryMilestones(for: repo).map(\.title)
     }
 
     /// Organizations the milestone editor offers. The two fields below are a presentation of the
@@ -1714,7 +1719,7 @@ final class SettingsViewsModel: ObservableObject {
         guard let editor, editor.kind == .milestone else { return [] }
         // What the app has already seen first, then what the account's own directory answered: the
         // local names are the ones this person was working in a moment ago.
-        return CandidateMatching.deduplicated((organizationSuggestionProvider?() ?? []) + directoryOrganizations)
+        return CandidateMatching.deduplicated((organizationSuggestionProvider?() ?? []) + (directory?.current.organizations ?? []))
     }
 
     /// The first half of the draft's `owner/name`.
@@ -1832,7 +1837,6 @@ final class SettingsViewsModel: ObservableObject {
             self.directoryBusy = false
             switch result {
             case .success(let names):
-                self.directoryOrganizations = names
                 self.directoryNotice = names.isEmpty
                     ? "This account belongs to no organization."
                     : String(localized: "Read \(names.count) organization(s).")
@@ -1861,8 +1865,6 @@ final class SettingsViewsModel: ObservableObject {
             self.directoryBusy = false
             switch result {
             case .success(let milestones):
-                self.directoryMilestones = milestones
-                self.directoryMilestonesRepository = repo
                 self.directoryNotice = milestones.isEmpty
                     ? String(localized: "\(repo) has no open milestone.")
                     : String(localized: "Read \(milestones.count) open milestone(s) in \(repo).")
@@ -1876,19 +1878,11 @@ final class SettingsViewsModel: ObservableObject {
     /// reopening the editor on a repository read a minute ago never reads it again.
     private func restoreDirectoryCache(for draft: SavedViewDraft) {
         guard let directory else { return }
-        let known = directory.current
-        directoryOrganizations = known.organizations
-        let repo = draft.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines)
-        if repo.isEmpty {
-            directoryMilestones = []
-            directoryMilestonesRepository = nil
-        } else {
-            directoryMilestones = known.milestones[repo.lowercased()] ?? []
-            directoryMilestonesRepository = directoryMilestones.isEmpty ? nil : repo
-        }
         // The organization list is read once per account per session, not once per keystroke and
-        // not once per editor: a person who never touches the button still gets a useful list.
-        if draft.kind == .milestone, !known.organizationsLoaded {
+        // not once per editor: a person who never touches the button still gets a useful list. The
+        // answer for a different account does not count as "loaded", so switching accounts asks
+        // again the next time an editor opens.
+        if draft.kind == .milestone, !directory.current.organizationsLoaded {
             refreshDirectoryOrganizations()
         }
     }
@@ -1911,10 +1905,6 @@ final class SettingsViewsModel: ObservableObject {
         }
         // The repository text changed, so whatever was confirmed no longer describes this draft.
         confirmedMilestoneRepository = nil
-        // A milestone list read for the repository the person is leaving must not be offered under
-        // the one they are naming now, even before the next read answer arrives.
-        directoryMilestones = []
-        directoryMilestonesRepository = nil
         draft.milestoneRepo = next
         if !previous.isEmpty {
             draft.milestoneIdentifier = ""
@@ -1947,12 +1937,6 @@ final class SettingsViewsModel: ObservableObject {
     @Published private(set) var directoryNotice: String?
     @Published private(set) var directoryBusy = false
     /// Organizations the account belongs to, as of the last successful read.
-    @Published private(set) var directoryOrganizations: [String] = []
-    /// Open milestones of the repository the last read was for.
-    @Published private(set) var directoryMilestones: [OpenMilestone] = []
-    /// The repository `directoryMilestones` describes. Kept beside the list so a list read in one
-    /// repository is never offered under another.
-    private var directoryMilestonesRepository: String?
 
     /// Whether this build can read directories at all, so the page can leave the button out
     /// instead of showing one that does nothing.
@@ -2493,7 +2477,8 @@ final class SettingsViewsModel: ObservableObject {
         current.milestoneTitle = trimmed
         // A suggestion read from GitHub brings its number with it, so picking one records both
         // facts at once. A title that came from the collected pull requests has no number to add.
-        current.milestoneNumber = directoryMilestones
+        let repo = current.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+        current.milestoneNumber = directoryMilestones(for: repo)
             .first { $0.title.compare(trimmed, options: .caseInsensitive) == .orderedSame }?
             .number
         current.milestoneResolvedFor = SavedViewDraft.milestoneResolutionKey(

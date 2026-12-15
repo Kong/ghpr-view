@@ -98,6 +98,30 @@ final class InputDirectoryTests: XCTestCase {
         XCTAssertEqual(directory.current.organizations, ["acme"])
     }
 
+    /// What a page already open may show is decided by the account the fields belong to *now*, not
+    /// by the account the last request belonged to. Before the new account has read anything the
+    /// answer is empty, which is also what makes the page ask for that read.
+    func testWhatIsShownFollowsTheLiveAccount() async {
+        var scope = "account-a"
+        let directory = directory(
+            organizations: { ["Kong"] },
+            teams: { _ in ["gateway-core"] },
+            scope: { scope }
+        )
+        _ = await directory.organizations()
+        _ = await directory.teams(in: "Kong")
+        XCTAssertEqual(directory.current.organizations, ["Kong"])
+        XCTAssertEqual(directory.current.teams["kong"], ["gateway-core"])
+
+        scope = "account-b"
+
+        XCTAssertEqual(directory.liveScope, "account-b")
+        XCTAssertTrue(directory.current.organizations.isEmpty,
+                      "account A's organizations are not account B's to show")
+        XCTAssertFalse(directory.current.organizationsLoaded)
+        XCTAssertTrue(directory.current.teams.isEmpty)
+    }
+
     func testTeamsAreReadPerOrganization() async {
         var asked: [String] = []
         let directory = directory(teams: { org in
