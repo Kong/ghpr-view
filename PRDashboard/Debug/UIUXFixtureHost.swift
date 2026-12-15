@@ -823,6 +823,31 @@ private final class UIUXFixtureModel: ObservableObject {
             evidenceURLs: prior.url.map { [$0] } ?? []))
         activitySnapshot = updated
         snapshot.activityReminderCount = activityGroups.reduce(0) { $0 + $1.items.count }
+        // The cards are drawn from the ledger, so a new activity event has to be recorded the way
+        // the monitor records one: delivered, unread, and keyed by its own upstream id. It carries
+        // the same pull request and reason as the event it follows, so it joins that card's group
+        // instead of drawing a second one.
+        if let pr = updated.pr(prior.prNodeID) {
+            notificationRecorder.record([NotificationEvent(
+                id: "ledger-\(id)",
+                sourceEventID: id,
+                pr: NotificationEventPR(
+                    identity: "\(pr.reference.repoFullName)#\(pr.reference.number)".lowercased(),
+                    url: pr.url ?? URL(string: "https://github.com/\(pr.reference.repoFullName)")!,
+                    title: pr.title,
+                    author: prior.actor ?? "unknown"
+                ),
+                triggeredAt: UIUXFixtures.now,
+                reason: UIUXFixtures.reason(for: prior.kind),
+                isSelf: false,
+                isBot: false,
+                deliveries: [NotificationDeliveryRecord(
+                    channel: .macOS, outcome: .sent(receipt: "fixture-followup-receipt")
+                )],
+                resolution: .active,
+                readAt: nil
+            )], at: UIUXFixtures.now)
+        }
         rebuildProjection(reason: .userIntent)
         auxiliaryIntent("new activity event \(id) in memory; prior covered events retained")
     }
@@ -830,6 +855,14 @@ private final class UIUXFixtureModel: ObservableObject {
     var savedSettingsDraft = SettingsDraft()
     @Published var activitySnapshot = UIUXFixtures.activitySnapshot
     @Published var mutedIdentifiers: Set<String> = []
+    /// The recorded notifications the cards are drawn from. It has its own defaults suite so the
+    /// host never reads or writes the real account's ledger, and it is cleared at launch so two runs
+    /// of the same fixture cannot stack.
+    let notificationRecorder: NotificationEventRecorder
+    /// The four-state mute records, with the same rules and no file behind them.
+    let fixtureMutes = UIUXFixtureMuteStore()
+    /// Bumped whenever a mute record changes, so the card redraws from the record it now has.
+    @Published var muteRevision = 0
     @Published var digestSelection = "fixture-digest-0"
     @Published var auxiliaryFeedback = "Isolated fixture · no external actions"
     @Published var launchAtLogin = false
@@ -925,12 +958,22 @@ private final class UIUXFixtureModel: ObservableObject {
             self.activitySnapshot.lastPassAt = UIUXFixtures.now
             self.auxiliaryIntent("observe activity in memory")
         }, openURL: { self.auxiliaryIntent("activity openURL(\($0.absoluteString))") },
+            markRead: { ids in
+                self.notificationRecorder.markRead(ids, at: UIUXFixtures.now)
+                self.auxiliaryIntent("mark \(ids.count) event(s) read in memory")
+            },
             markHandled: { self.updateActivityItems($0, state: .handled); self.auxiliaryIntent("dismiss reminder in memory") },
             snooze: { self.updateActivityItems($0, state: .snoozed, duration: $1); self.auxiliaryIntent("snooze \($1) seconds in memory") },
             setMuted: { pr, muted in
                 if muted { self.mutedIdentifiers.insert(pr.reference.identifier) }
                 else { self.mutedIdentifiers.remove(pr.reference.identifier) }
                 self.auxiliaryIntent("mute(\(pr.reference.identifier),\(muted)) in memory")
+            },
+            muteState: { identity in self.fixtureMutes.state(for: identity) },
+            setMuteState: { pr, state in
+                self.fixtureMutes.write(state, for: pr.reference.identifier)
+                self.muteRevision += 1
+                self.auxiliaryIntent("mute state(\(pr.reference.identifier)) in memory")
             }, setTracked: { pr, tracked in
                 if let index = self.activitySnapshot.monitoredPRs.firstIndex(where: { $0.prNodeID == pr.prNodeID }) {
                     self.activitySnapshot.monitoredPRs[index].isExplicitlyTracked = tracked
@@ -941,6 +984,15 @@ private final class UIUXFixtureModel: ObservableObject {
     private var nextSavedViewID = 1
 
     init() {
+        let fixtureDefaults = UserDefaults(suiteName: "ghpr.uiux.fixture") ?? .standard
+        let fixtureAccount = MonitorAccountKey(endpoint: "", viewerNodeID: "fixture-viewer", login: "fixture")
+        fixtureDefaults.removeObject(forKey: NotificationEventStore.key(for: fixtureAccount))
+        notificationRecorder = NotificationEventRecorder(
+            store: NotificationEventStore(defaults: fixtureDefaults)
+        )
+        notificationRecorder.bind(account: fixtureAccount)
+        notificationRecorder.record(UIUXFixtures.notificationEvents, at: UIUXFixtures.now)
+
         let list = UIUXFixtures.prList(count: 20)
         let pinned = Set(list.authoredPRs.prefix(1).map(\.pinIdentifier))
         let projection = PRPanelProjection.make(prList: list, searchText: "", selections: [:],
@@ -1281,6 +1333,44 @@ private final class UIUXFixtureModel: ObservableObject {
     }
 }
 
+/// Mute records for the fixture host: the same four states and the same precedence, with memory
+/// instead of `UserDefaults`, so the host never touches the account the app is signed in as.
+final class UIUXFixtureMuteStore: PRMuteStoring {
+    private var records: [String: PRMuteRecord] = [:]
+    private var legacy: Set<String> = []
+    private let account = MonitorAccountKey(endpoint: "", viewerNodeID: "fixture-viewer", login: "fixture")
+
+    private var resolver: PRMuteResolver { PRMuteResolver(store: self, account: account) }
+
+    func state(for identity: String) -> PRMuteState { resolver.state(for: identity) }
+
+    func write(_ state: PRMuteState, for identity: String) {
+        switch state {
+        case .none:
+            resolver.unmute(identity)
+        case .until(let deadline):
+            set(PRMuteRecord(horizon: .until, until: deadline), account: account, identity: identity)
+        case .untilMerged:
+            set(PRMuteRecord(horizon: .untilMerged), account: account, identity: identity)
+        case .legacyIndefinite:
+            // Only the pre-account store produces this one.
+            break
+        }
+    }
+
+    func record(account: MonitorAccountKey, identity: String) -> PRMuteRecord? { records[identity] }
+
+    func set(_ record: PRMuteRecord, account: MonitorAccountKey, identity: String) {
+        records[identity] = record
+    }
+
+    func clear(account: MonitorAccountKey, identity: String) { records.removeValue(forKey: identity) }
+
+    func legacyIdentities() -> Set<String> { legacy }
+
+    func clearLegacy(identity: String) { legacy.remove(identity) }
+}
+
 @MainActor
 private struct UIUXFixtureSettings: View {
     @ObservedObject var model: UIUXFixtureModel
@@ -1300,7 +1390,11 @@ private struct UIUXFixtureActivity: View {
     @ObservedObject var navigation: ActivityNavigation
 
     var body: some View {
+        // Reading the revision is what makes a mute write redraw the row that asked; it is not an
+        // identity, so the scroll position survives it.
+        let _ = model.muteRevision
         PRActivityContent(snapshot: model.activitySnapshot, groups: model.activityGroups,
+            recorder: model.notificationRecorder,
             mutedIdentifiers: model.mutedIdentifiers, actions: model.activityActions, navigation: navigation)
         .modifier(PRSubscriptionControls(subscribe: model.subscribeToPullRequest))
         .frame(width: 560, height: 560, alignment: .topLeading)

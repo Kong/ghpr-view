@@ -220,6 +220,12 @@ final class PRManager: PRManagerType, ObservableObject {
     /// Local PR activity monitor. Owned here so it starts with the app, not with the
     /// popover, and so the UI can observe one object for PR and activity state.
     let activityMonitor: PRActivityMonitor
+    /// What each notification actually did, per account. The Activity Center draws this and nothing
+    /// else: a digest batch says work was announced, not which pull requests reached the person.
+    let notificationRecorder = NotificationEventRecorder()
+    /// The four-state mute records. Read through `activityMuteState(for:)` so the horizon a card
+    /// shows is the horizon delivery honours.
+    private let muteStore: PRMuteStoring = UserDefaultsPRMuteStore()
     // Jira health is represented by jiraConnectionState.
 
     enum RefreshState {
@@ -274,6 +280,7 @@ final class PRManager: PRManagerType, ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var isLowPowerMode: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled
     private var isOnExpensiveNetwork: Bool = false
+    private var lastObservedAuthState: AuthState?
     private let networkMonitor = NWPathMonitor()
     private static let directMentionDiscoveryInterval: TimeInterval = 60 * 60
     private static let mentionedRefreshThrottle: TimeInterval = 30 * 60
@@ -356,8 +363,20 @@ final class PRManager: PRManagerType, ObservableObject {
             tokenPresent: loadKeychainSecrets && !Keychain.loadJiraAPIToken().isEmpty
         )
 
-        monitor.setMutedProvider { [weak notificationManager] reference in
-            notificationManager?.isPRMuted(reference.identifier) ?? false
+        // Mute is a delivery decision, so it is read from the same records the card draws: the
+        // account's own horizon and the legacy entry, in that order of precedence. Reading only the
+        // legacy list would keep a "mute for two hours" quiet forever.
+        monitor.setMutedProvider { [weak self] reference in
+            guard let self else { return false }
+            let state = self.activityMuteState(for: reference.identifier)
+            return PRMutePolicy.isMuted(state, at: Date(), prMerged: false)
+        }
+        // Every place delivery is decided hands its decision here, and nowhere else writes the
+        // ledger. A batch that was queued or a channel that was installed is not delivery. The
+        // account is the one that was signed in when the decision was made, not the one signed in
+        // when a slow channel returns: a switch in between must not file A's receipt under B.
+        monitor.onNotificationDecisions = { [weak self] events, now, account in
+            self?.notificationRecorder.record(events, at: now, account: account)
         }
 
         setupBindings()
@@ -374,6 +393,41 @@ final class PRManager: PRManagerType, ObservableObject {
     func isPRMuted(reference: PullRequestReference) -> Bool {
         notificationManager.isPRMuted(reference.identifier)
     }
+
+    /// The state the card draws and the pipeline obeys.
+    func activityMuteState(for identity: String) -> PRMuteState {
+        PRMuteResolver(store: muteStore, account: muteAccount).state(for: identity)
+    }
+
+    /// Writes one of the four states. `none` is the unmute: it clears this account's record and this
+    /// pull request's legacy entry, and touches nothing else — no other account, no other pull
+    /// request.
+    func setActivityMuteState(_ state: PRMuteState, reference: PullRequestReference) {
+        let resolver = PRMuteResolver(store: muteStore, account: muteAccount)
+        switch state {
+        case .none:
+            // Unmute needs no identity: clearing a legacy entry is a statement about this pull
+            // request, and it is the only record that could be keeping it quiet.
+            resolver.unmute(reference.identifier)
+        case .until(let deadline):
+            guard let muteAccount else { return }
+            muteStore.set(PRMuteRecord(horizon: .until, until: deadline),
+                          account: muteAccount, identity: reference.identifier)
+        case .untilMerged:
+            guard let muteAccount else { return }
+            muteStore.set(PRMuteRecord(horizon: .untilMerged),
+                          account: muteAccount, identity: reference.identifier)
+        case .legacyIndefinite:
+            // Only the pre-account store produces this; the card never writes it.
+            return
+        }
+        activityMonitor.refreshNow()
+    }
+
+    /// The identity mute records belong to: the endpoint plus the viewer node id the monitor
+    /// observed, so renaming a login does not orphan a record and two servers never share one.
+    /// Nil before the first pass, which is also when there is nothing new to mute.
+    private var muteAccount: MonitorAccountKey? { activityMonitor.snapshot.account }
 
     func setPRMuted(_ muted: Bool, reference: PullRequestReference) {
         if muted {
@@ -407,6 +461,23 @@ final class PRManager: PRManagerType, ObservableObject {
     }
 
     private func setupBindings() {
+        lastObservedAuthState = oauthManager.authState
+        // The ledger follows the account the monitor actually queried, not whatever the credential
+        // store says: the same pull request is a different conversation to two people, and a login
+        // that was typed but never verified is not an identity.
+        activityMonitor.$snapshot
+            .map(\.account)
+            .removeDuplicates()
+            .sink { [weak self] (account: MonitorAccountKey?) in
+                guard let self else { return }
+                if let account {
+                    self.notificationRecorder.bind(account: account)
+                } else {
+                    self.notificationRecorder.unbind()
+                }
+            }
+            .store(in: &cancellables)
+
         // Update API client when auth state changes
         oauthManager.$authState
             .dropFirst()  // Skip initial value
@@ -517,6 +588,22 @@ final class PRManager: PRManagerType, ObservableObject {
     }
 
     private func handleAuthStateChange(_ authState: AuthState) {
+        let previousAuthState = lastObservedAuthState
+        lastObservedAuthState = authState
+        guard previousAuthState != authState else { return }
+
+        let credentialsChanged = previousAuthState.map {
+            $0.accessToken != authState.accessToken || $0.authMethod != authState.authMethod
+        } ?? true
+        if credentialsChanged && authState.isAuthenticated {
+            cancelRefreshWork(reason: "credentials_changed")
+            notificationRecorder.unbind()
+            activityMonitor.handleSignOut()
+        }
+        if !authState.isAuthenticated {
+            notificationRecorder.unbind()
+        }
+
         invalidateBackgroundRefreshWork(reason: "auth_state_change")
         apiClient.updateToken(authState.accessToken ?? "")
 
@@ -2218,6 +2305,14 @@ final class PRManager: PRManagerType, ObservableObject {
         if configurationChanged || jiraTokenChanged {
             invalidateBackgroundRefreshWork(reason: "configuration_change")
         }
+        let previousEndpoint = configuration.graphQLEndpoint
+        let endpointChanged = MonitorAccountKey.normalize(previousEndpoint)
+            != MonitorAccountKey.normalize(config.graphQLEndpoint)
+        if endpointChanged {
+            cancelRefreshWork(reason: "endpoint_change")
+            notificationRecorder.unbind()
+            activityMonitor.handleSignOut()
+        }
         let previousOpenAtCmuxFirst = configuration.openAtCmuxFirst
         let previousJiraServerURL = configuration.jiraServerURL
         let previousJiraEmail = configuration.jiraEmail
@@ -2282,6 +2377,9 @@ final class PRManager: PRManagerType, ObservableObject {
         )
         activityMonitor.applyConfiguration(config)
         updateActivityMonitorPause()
+        if endpointChanged && oauthManager.authState.isAuthenticated {
+            startActivityMonitoring()
+        }
         updateCIWatchTimer()
 
         // Start the round this configuration needs, unless a path above already did (the cmux and

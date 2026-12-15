@@ -783,7 +783,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         promoteDockIcon()
 
         if activityWindow == nil {
-            let hostingController = NSHostingController(rootView: PRActivityView(viewModel: viewModel, navigation: activityNavigation))
+            let hostingController = NSHostingController(rootView: PRActivityView(
+                viewModel: viewModel,
+                navigation: activityNavigation,
+                recorder: viewModel.notificationRecorder
+            ))
             let window = NSWindow(contentViewController: hostingController)
             window.title = String(localized: "Activity")
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable]

@@ -31,21 +31,4 @@ final class ActivityNavigation: ObservableObject {
         let covered = Set(batch.coveredActionItemIDs)
         return .available(batch: batch, items: snapshot.actionItems.filter { covered.contains($0.id) })
     }
-
-    static func scrollTarget(
-        batchID: String?, snapshot: PRActivitySnapshot, reminders: [ActivityReminder]
-    ) -> ActivityNotificationTarget? {
-        switch resolve(batchID: batchID, snapshot: snapshot) {
-        case .none:
-            return nil
-        case .missing:
-            return .context
-        case .available(let batch, _):
-            let covered = Set(batch.coveredActionItemIDs)
-            guard let reminder = reminders.first(where: { !covered.isDisjoint(with: $0.itemIDs) }) else {
-                return .context
-            }
-            return .reminder(id: reminder.id)
-        }
-    }
 }

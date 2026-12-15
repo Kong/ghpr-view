@@ -1614,22 +1614,70 @@ final class MacOSUIUXTests: XCTestCase {
         expectLog(app, "digest=none")
     }
 
-    func testActivityDismissCommitsInMemoryAndNewEventRestoresReminder() {
+    /// Reading a card is not dismissing it. The card stays — it is the recorded notification, not a
+    /// queue entry — the unread dot goes away and the action disables itself. A new event on the same
+    /// pull request and reason then reopens that same card as unread with both events under it, which
+    /// is the fixture's grouping rule: one card per pull request and reason, fifteen minutes wide.
+    func testActivityCardMarkReadKeepsTheCardAndANewEventReopensIt() {
         let app = launch(count: 3)
         defer { app.terminate() }
         let controls = app.windows["UIUX Fixtures"]
         controls.buttons["uiux-open-activity"].click()
-        let dismiss = app.windows["Activity"].buttons["Dismiss reminder"].firstMatch
-        XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
-        dismiss.click()
-        expectLog(app, "dismiss reminder in memory")
-        let removed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: dismiss)
-        XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 5), .completed)
+        let card = element(app, "activity-card-ledger-fixture-event-0")
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        // The card's action is "Mark as read"; the id keeps the test about the behaviour rather than
+        // about the wording.
+        let markRead = card.buttons["activity-card-mark-read"]
+        XCTAssertTrue(markRead.waitForExistence(timeout: 5))
+        XCTAssertTrue(markRead.isEnabled, "the first card is unread")
+
+        markRead.click()
+        // One event behind this card, and the fixture reports the ledger key count, not the card count.
+        expectLog(app, "mark 1 event(s) read in memory")
+        XCTAssertTrue(card.exists, "marking a card read does not remove the record of it")
+        let disabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == false"),
+                                                object: markRead)
+        XCTAssertEqual(XCTWaiter.wait(for: [disabled], timeout: 5), .completed,
+                       "a read card has nothing left to mark")
+
         selectWindow(app, named: "UIUX Fixtures")
         controls.buttons["uiux-new-activity-event"].click()
         selectWindow(app, named: "Activity")
-        XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
-        expectLog(app, "new activity event")
+        expectLog(app, "new activity event fixture-followup-1 in memory")
+        // Same pull request, same reason, inside the fifteen minute window: the same card, now two
+        // events and unread again. Its anchor does not move, which is what keeps a click on it stable.
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.windows["Activity"].staticTexts["2 events"].waitForExistence(timeout: 5),
+                      "the new event joins the card it belongs to instead of drawing a second one")
+        let reenabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"),
+                                                 object: markRead)
+        XCTAssertEqual(XCTWaiter.wait(for: [reenabled], timeout: 5), .completed,
+                       "the added event arrives unread, so there is something to read again")
+    }
+
+    /// One reminder that collected two events twenty minutes apart draws two cards, and the oldest
+    /// digest covered only the older one. The click has to land on the card it delivered — not on
+    /// the newer card, which shares the same reminder and sits at the top where the list already
+    /// was.
+    func testDigestClickLandsOnTheCardItCoveredNotOnTheSharedReminder() {
+        let app = launch(count: 3, extraArguments: ["--uiux-two-window-digest"])
+        defer { app.terminate() }
+        let controls = app.windows["UIUX Fixtures"]
+        controls.buttons["uiux-open-activity"].click()
+        let activity = app.windows["Activity"]
+        XCTAssertTrue(activity.waitForExistence(timeout: 5))
+        let newer = element(app, "activity-card-ledger-fixture-event-0")
+        let older = element(app, "activity-card-ledger-fixture-event-0-earlier")
+        XCTAssertTrue(newer.waitForExistence(timeout: 5))
+        let top = newer.frame.minY
+        controls.buttons["uiux-open-digest"].click()
+        XCTAssertTrue(element(app, "activity-digest-context").waitForExistence(timeout: 5))
+        XCTAssertTrue(older.waitForExistence(timeout: 5), "the covered card must be reachable")
+        let bounds = activity.frame
+        XCTAssertTrue(bounds.contains(CGPoint(x: older.frame.midX, y: older.frame.midY)),
+                      "the click must land on the older card: \(older.frame) in \(bounds)")
+        let movedUp = !newer.exists || newer.frame.minY < top - 20
+        XCTAssertTrue(movedUp, "the list must scroll to the covered card instead of staying at the top")
     }
 
     func testFocusedDetailsEscapeRestoresOriginForKeyboardReturn() {

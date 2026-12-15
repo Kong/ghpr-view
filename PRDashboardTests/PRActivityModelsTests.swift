@@ -494,19 +494,6 @@ final class PRActivityModelsTests: XCTestCase {
         XCTAssertEqual(navigation.requestRevision, revision + 3)
         navigation.digestBatchID = nil
         XCTAssertEqual(navigation.requestRevision, revision + 4)
-        let reminders = PRActivityEngine.reminders(from: items.filter { $0.isActionable(now: date) })
-        let openReminder = try XCTUnwrap(reminders.first)
-        XCTAssertEqual(ActivityNavigation.scrollTarget(batchID: selected.id, snapshot: snapshot, reminders: reminders), .reminder(id: openReminder.id))
-        XCTAssertEqual(ActivityNavigation.scrollTarget(batchID: "expired", snapshot: snapshot, reminders: reminders), .context)
-        XCTAssertNil(ActivityNavigation.scrollTarget(batchID: nil, snapshot: snapshot, reminders: reminders))
-        for state in states where state != .open {
-            var historical = snapshot
-            historical.actionItems = items.filter { $0.state == state }
-            let visible = PRActivityEngine.reminders(from: historical.actionItems.filter { $0.isActionable(now: date) })
-            XCTAssertTrue(visible.isEmpty)
-            XCTAssertEqual(ActivityNavigation.scrollTarget(batchID: selected.id, snapshot: historical, reminders: visible), .context, "A \(state) notification must reveal its historical context")
-        }
-        XCTAssertEqual(ActivityNavigation.scrollTarget(batchID: selected.id, snapshot: snapshot, reminders: []), .context, "A notification outside the currently visible groups still reveals its context")
         XCTAssertEqual(NotificationManager.activityBatchID(from: ["digest_batch_id": selected.id]), selected.id)
         XCTAssertNil(NotificationManager.activityBatchID(from: ["digestBatchID": selected.id]))
         XCTAssertNil(NotificationManager.activityBatchID(from: ["digest_batch_id": 12]))

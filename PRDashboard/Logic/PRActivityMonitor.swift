@@ -1249,6 +1249,19 @@ enum PRActivityDigestFormatter {
         }
     }
 
+    /// The timeline's reasons, in the same voice as the reminders above. One label per bucket: a
+    /// card says why it exists, not which event kind produced it.
+    static func reasonLabel(for reason: NotificationEventReason) -> String {
+        switch reason {
+        case .ciFailed: return String(localized: "CI failed")
+        case .reviewRequested: return String(localized: "review requested")
+        case .mention: return String(localized: "you were mentioned")
+        case .changesRequested: return String(localized: "changes requested")
+        case .readyToMerge: return String(localized: "ready to merge")
+        case .other: return String(localized: "activity")
+        }
+    }
+
     static func actionLabel(_ action: PRActionKind) -> String {
         switch action {
         case .reviewFeedback: return String(localized: "respond to review")

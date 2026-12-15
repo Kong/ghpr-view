@@ -1986,3 +1986,307 @@ final class MonitorReadyCaptureGradingTests: XCTestCase {
         }
     }
 }
+
+@MainActor
+final class MonitorAccountTransitionTests: XCTestCase {
+    private var directory: URL!
+    private var session: URLSession!
+    private var savedConfiguration: Any?
+
+    override func setUp() {
+        super.setUp()
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ghpr-account-transitions-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MonitorAcquisitionFixture.self]
+        session = URLSession(configuration: configuration)
+        savedConfiguration = UserDefaults.standard.object(forKey: "PRDashboard.Configuration")
+        UserDefaults.standard.removeObject(forKey: "PRDashboard.Configuration")
+    }
+
+    override func tearDown() {
+        if let savedConfiguration {
+            UserDefaults.standard.set(savedConfiguration, forKey: "PRDashboard.Configuration")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "PRDashboard.Configuration")
+        }
+        MonitorAcquisitionFixture.reset()
+        try? FileManager.default.removeItem(at: directory)
+        session = nil
+        super.tearDown()
+    }
+
+    private func makeOAuth(_ box: AuthBox) -> GitHubOAuthManager {
+        GitHubOAuthManager(
+            loadSavedAuth: false,
+            loadPersistedAuthState: { box.state },
+            invalidatePersistedAuthCache: {},
+            deletePersistedAuthState: {}
+        )
+    }
+
+    private func makeMonitor(_ configuration: Configuration) -> PRActivityMonitor {
+        PRActivityMonitor(
+            store: PRActivityStore(directoryURL: directory),
+            configuration: configuration
+        )
+    }
+
+    private func makeManager(
+        _ configuration: Configuration,
+        monitor: PRActivityMonitor,
+        oauth: GitHubOAuthManager
+    ) -> PRManager {
+        let manager = PRManager(
+            apiClient: GitHubAPIClient(token: "fixture-token", session: session),
+            notificationManager: NotificationManager(useSystemNotificationCenter: false),
+            oauthManager: oauth,
+            loadKeychainSecrets: false,
+            activityMonitor: monitor
+        )
+        manager.updateConfiguration(configuration)
+        return manager
+    }
+
+    private func waitUntil(
+        _ timeout: TimeInterval = 5,
+        _ condition: @escaping () -> Bool
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return condition()
+    }
+
+    func testChangingTheEndpointDropsTheOldAccountAndBindsTheNextOne() async {
+        let viewer = MonitorViewerIdentity(nodeID: "U_ONE", login: "one", databaseID: 1)
+        let stub = StubMonitorAcquisition(viewer: viewer)
+        var configuration = Configuration.default
+        configuration.monitorEnabled = true
+        let monitor = makeMonitor(configuration)
+        let box = AuthBox(AuthState(accessToken: "token-a", username: "one", authMethod: .pat))
+        let oauth = makeOAuth(box)
+        let manager = makeManager(configuration, monitor: monitor, oauth: oauth)
+        monitor.setAcquisition(stub)
+        oauth.loadSavedAuth()
+
+        let firstAccount = MonitorAccountKey(endpoint: "", viewerNodeID: "U_ONE", login: "one")
+        let boundFirst = await waitUntil {
+            manager.notificationRecorder.account?.isSameAccount(as: firstAccount) == true
+        }
+        XCTAssertTrue(boundFirst, "the first pass binds the account it actually queried")
+
+        var moved = configuration
+        moved.graphQLEndpoint = "https://ghe.example.com/graphql"
+        manager.updateConfiguration(moved)
+
+        XCTAssertNil(manager.notificationRecorder.account, "the old server's ledger goes immediately")
+        XCTAssertNil(manager.activityMonitor.snapshot.account, "and the viewer cached for it")
+        XCTAssertFalse(manager.activityMonitor.snapshot.isRunning, "the monitor was stopped by the switch")
+
+        let secondAccount = MonitorAccountKey(
+            endpoint: "https://ghe.example.com/graphql",
+            viewerNodeID: "U_ONE",
+            login: "one"
+        )
+        let boundSecond = await waitUntil {
+            manager.notificationRecorder.account?.isSameAccount(as: secondAccount) == true
+        }
+        XCTAssertTrue(boundSecond, "the restarted monitor binds what the new endpoint reports")
+        XCTAssertTrue(manager.activityMonitor.snapshot.isRunning, "the monitor was started again, not just unbound")
+    }
+
+    func testSwitchingCredentialsDropsTheOldIdentityBeforeBindingTheNext() async {
+        let reads = ViewerReadLog()
+        MonitorAcquisitionFixture.reset { request in
+            guard MonitorAcquisitionFixture.queryName(request) == "MonitorViewerIdentity" else {
+                return MonitorAcquisitionFixture.http(status: 400, body: Data())
+            }
+            let token = (request.value(forHTTPHeaderField: "Authorization") ?? "")
+                .replacingOccurrences(of: "Bearer ", with: "")
+            reads.note(token)
+            let nodeID = token == "token-b" ? "U_B" : "U_A"
+            let login = token == "token-b" ? "bob" : "alice"
+            return MonitorAcquisitionFixture.json([
+                "data": ["viewer": ["id": nodeID, "login": login, "databaseId": 1]]
+            ])
+        }
+
+        var configuration = Configuration.default
+        configuration.monitorEnabled = true
+        let monitor = makeMonitor(configuration)
+        let box = AuthBox(AuthState(accessToken: "token-a", username: "alice", authMethod: .pat))
+        let oauth = makeOAuth(box)
+        let manager = makeManager(configuration, monitor: monitor, oauth: oauth)
+        oauth.loadSavedAuth()
+
+        let accountA = MonitorAccountKey(endpoint: "", viewerNodeID: "U_A", login: "alice")
+        let boundA = await waitUntil { manager.notificationRecorder.account?.isSameAccount(as: accountA) == true }
+        XCTAssertTrue(boundA, "the ledger follows the identity A's token reports")
+
+        box.state = AuthState(accessToken: "token-b", username: "bob", authMethod: .pat)
+        oauth.loadSavedAuth()
+
+        XCTAssertNil(manager.notificationRecorder.account, "A's ledger is dropped the moment the credential changes")
+        XCTAssertNil(manager.activityMonitor.snapshot.account, "so is the cached viewer that named A")
+
+        let accountB = MonitorAccountKey(endpoint: "", viewerNodeID: "U_B", login: "bob")
+        let boundB = await waitUntil { manager.notificationRecorder.account?.isSameAccount(as: accountB) == true }
+        XCTAssertTrue(boundB, "the next pass binds whatever identity B's token reports")
+        XCTAssertFalse(
+            manager.notificationRecorder.account?.isSameAccount(as: accountA) ?? true,
+            "and it is not A's identity under a new login"
+        )
+        XCTAssertTrue(reads.values.contains("token-b"), "B was really queried; the rebind is not a leftover")
+    }
+
+    func testRepublishingTheSameCredentialKeepsTheBindingAndTheCachedViewer() async {
+        let reads = ViewerReadLog()
+        MonitorAcquisitionFixture.reset { request in
+            guard MonitorAcquisitionFixture.queryName(request) == "MonitorViewerIdentity" else {
+                return MonitorAcquisitionFixture.http(status: 400, body: Data())
+            }
+            reads.note((request.value(forHTTPHeaderField: "Authorization") ?? ""))
+            return MonitorAcquisitionFixture.json([
+                "data": ["viewer": ["id": "U_A", "login": "alice", "databaseId": 1]]
+            ])
+        }
+
+        var configuration = Configuration.default
+        configuration.monitorEnabled = true
+        let monitor = makeMonitor(configuration)
+        let state = AuthState(accessToken: "token-a", username: "alice", authMethod: .pat)
+        let box = AuthBox(state)
+        let oauth = makeOAuth(box)
+        let manager = makeManager(configuration, monitor: monitor, oauth: oauth)
+        oauth.loadSavedAuth()
+
+        let accountA = MonitorAccountKey(endpoint: "", viewerNodeID: "U_A", login: "alice")
+        let boundA = await waitUntil { manager.notificationRecorder.account?.isSameAccount(as: accountA) == true }
+        XCTAssertTrue(boundA)
+        let readsAfterBinding = reads.count
+
+        box.state = state
+        oauth.loadSavedAuth()
+        try? await Task.sleep(nanoseconds: 150_000_000)
+
+        XCTAssertTrue(
+            manager.notificationRecorder.account?.isSameAccount(as: accountA) == true,
+            "the same credential published twice is the same account, not a switch"
+        )
+        XCTAssertTrue(manager.activityMonitor.snapshot.account?.isSameAccount(as: accountA) == true)
+        XCTAssertTrue(manager.activityMonitor.snapshot.isRunning, "nothing was signed out")
+        XCTAssertEqual(reads.count, readsAfterBinding, "the cached viewer survived; a drop would read it again")
+    }
+}
+
+final class PRManagerMuteAccountKeyTests: XCTestCase {
+    private let upper = MonitorAccountKey(endpoint: "https://host/x/aaG", viewerNodeID: "U_1", login: "one")
+    private let lower = MonitorAccountKey(endpoint: "https://host/x/aaa", viewerNodeID: "U_1", login: "one")
+
+    func testTwoSameHostEndpointsThatDifferOnlyInCaseKeepSeparateStoreKeys() {
+        let upperKey = UserDefaultsPRMuteStore.key(for: upper)
+        let lowerKey = UserDefaultsPRMuteStore.key(for: lower)
+
+        XCTAssertNotEqual(upperKey, lowerKey, "a GraphQL path is case-sensitive")
+        XCTAssertNotEqual(
+            upperKey.lowercased(),
+            lowerKey.lowercased(),
+            "two paths that differ only in case must not fold together once the key is lowercased"
+        )
+        XCTAssertEqual(upperKey, UserDefaultsPRMuteStore.key(for: upper), "and deterministic")
+        XCTAssertTrue(
+            upperKey.hasSuffix(upper.identityDigest),
+            "the activity history, the ledger and the mute records have to key the same account the same way"
+        )
+    }
+
+    func testMuteRecordsWrittenUnderOneEndpointAreNotVisibleUnderAnother() {
+        let suite = "ghpr-mute-key-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = UserDefaultsPRMuteStore(defaults: defaults)
+
+        let deadline = Date().addingTimeInterval(3600)
+        store.set(PRMuteRecord(horizon: .untilMerged), account: upper, identity: "owner/repo#1")
+        store.set(PRMuteRecord(horizon: .until, until: deadline), account: lower, identity: "owner/repo#1")
+
+        XCTAssertEqual(
+            PRMuteResolver(store: store, account: upper).state(for: "owner/repo#1"),
+            .untilMerged
+        )
+        // The store hands a date back through a plist, so it is compared at the precision it survives.
+        guard case .until(let readBack) = PRMuteResolver(store: store, account: lower).state(for: "owner/repo#1")
+        else { return XCTFail("the other path's record must still be its own timed mute, not the first one") }
+        XCTAssertEqual(readBack.timeIntervalSince1970, deadline.timeIntervalSince1970, accuracy: 0.001,
+                       "neither write may overwrite the other; each path keeps its own horizon")
+    }
+}
+
+private final class AuthBox {
+    var state: AuthState
+    init(_ state: AuthState) { self.state = state }
+}
+
+private final class ViewerReadLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String] = []
+
+    func note(_ token: String) {
+        lock.lock()
+        entries.append(token)
+        lock.unlock()
+    }
+
+    var values: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries
+    }
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries.count
+    }
+}
+
+private final class StubMonitorAcquisition: MonitorAcquisitionProviding {
+    private let viewer: MonitorViewerIdentity
+
+    init(viewer: MonitorViewerIdentity) {
+        self.viewer = viewer
+    }
+
+    var rateLimitHeadroom: RateLimitInfo { .empty }
+
+    func fetchViewerIdentity() async throws -> MonitorViewerIdentity { viewer }
+
+    func fetchMonitorDiscovery(scope: MonitorDiscoveryScope) async throws -> MonitorDiscoveryOutcome {
+        MonitorDiscoveryOutcome(
+            discovered: [],
+            coverage: MonitorDiscoveryCoverage(
+                queries: MonitorOrigin.allCases.map {
+                    MonitorDiscoveryCoverage.QueryResult(
+                        origin: $0,
+                        isComplete: true,
+                        incompleteReason: nil,
+                        referenceCount: 0
+                    )
+                },
+                attemptedAt: Date()
+            )
+        )
+    }
+
+    func fetchMonitorObservations(
+        for prs: [MonitoredPR],
+        viewer: MonitorViewerIdentity,
+        sources: Set<MonitorSourceKind>
+    ) async -> MonitorSnapshotOutcome {
+        .empty
+    }
+}

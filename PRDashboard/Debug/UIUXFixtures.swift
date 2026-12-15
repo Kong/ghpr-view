@@ -237,8 +237,115 @@ enum UIUXFixtures {
                 changeKinds: [.prMerged], eventCount: 1, actionItemIDs: [], evidenceURLs: []
             )]
         }
+        // One reminder collecting two events twenty minutes apart draws two cards; the oldest digest
+        // covered only the older one. A click on that digest has to land on the older card, which is
+        // the one further down the list.
+        if ProcessInfo.processInfo.arguments.contains("--uiux-two-window-digest") {
+            let olderID = "fixture-event-0-earlier"
+            let reference = PullRequestReference(owner: "example", repo: "project", number: 101)
+            let node = "fixture-pr-0"
+            let url = URL(string: "https://github.com/example/project/pull/101")!
+            snapshot.events.append(PRActivityEvent(id: olderID, identityKey: olderID,
+                kind: .reviewSubmitted, prNodeID: node, reference: reference, actor: "octocat",
+                actorNodeID: nil, isFromViewer: false, subjectIsViewer: true, isBotActor: false,
+                containsDirectMention: false, occurredAt: now.addingTimeInterval(-3600),
+                url: url, revision: .empty, sourceChangeSequence: 1))
+            snapshot.actionItems[0].eventIDs.append(olderID)
+            snapshot.batches[0].coveredEventIDs = [olderID]
+            // Enough delivered cards in between that the older one starts below the fold: without
+            // that, "the click landed on the older card" is indistinguishable from "everything fit".
+            for (offset, minutesAgo) in [11.0, 15.0, 18.0, 21.0].enumerated() {
+                let number = 201 + offset
+                let extra = PullRequestReference(owner: "example", repo: "project", number: number)
+                let extraNode = "fixture-pr-extra-\(offset)"
+                let eventID = "fixture-event-extra-\(offset)"
+                let extraURL = URL(string: "https://github.com/example/project/pull/\(number)")!
+                snapshot.monitoredPRs.append(MonitoredPR(prNodeID: extraNode, reference: extra,
+                    origins: [.authored], title: "Fixture filler \(offset)",
+                    url: extraURL, discoveredAt: now.addingTimeInterval(-7200), lastObservedAt: now))
+                snapshot.events.append(PRActivityEvent(id: eventID, identityKey: eventID,
+                    kind: .reviewRequested, prNodeID: extraNode, reference: extra, actor: "octocat",
+                    actorNodeID: nil, isFromViewer: false, subjectIsViewer: true, isBotActor: false,
+                    containsDirectMention: false,
+                    occurredAt: now.addingTimeInterval(-minutesAgo * 60),
+                    url: extraURL, revision: .empty, sourceChangeSequence: 1))
+                snapshot.actionItems.append(PRActionItem(id: "fixture-item-extra-\(offset)",
+                    prNodeID: extraNode, reference: extra, reasons: [.reviewRequestedDirectly],
+                    actionKinds: [.review], eventIDs: [eventID], revision: .empty, state: .open,
+                    createdAt: now.addingTimeInterval(-3600), stateUpdatedAt: now, snoozedUntil: nil,
+                    coveredEventIDs: [], evidenceURLs: [extraURL]))
+            }
+        }
         snapshot.lastDigestAt = now
         return snapshot
+    }
+
+    /// What the recorder would have written for this snapshot, in the recorder's own vocabulary:
+    /// one event per observed change, carrying the delivery outcome it actually had and the read
+    /// mark the reminder already records. The cards are drawn from this and nothing else, so the
+    /// host exercises the same rules the app does instead of a second copy of them.
+    static var notificationEvents: [NotificationEvent] {
+        let snapshot = activitySnapshot
+        var result: [NotificationEvent] = []
+        for event in snapshot.events {
+            guard let pr = snapshot.pr(event.prNodeID) else { continue }
+            let item = snapshot.actionItems.first { $0.eventIDs.contains(event.id) }
+            let actionable = item.map(Self.isActionable) ?? false
+            let outcome: NotificationDeliveryRecord.Outcome
+            if event.isFromViewer {
+                outcome = .suppressed(.selfAction)
+            } else if actionable {
+                outcome = .sent(receipt: "fixture-receipt")
+            } else {
+                // Everything else on this snapshot is a reminder that was already handled, so the
+                // honest reason is that it had been announced before.
+                outcome = .suppressed(.duplicate)
+            }
+            var resolution = NotificationResolution.active
+            if let item {
+                switch item.state {
+                case .handled, .recovered, .superseded: resolution = .resolved(.closed)
+                case .open, .snoozed, .rerunInProgress: break
+                }
+            }
+            result.append(NotificationEvent(
+                // Two vocabularies, as in the app: the ledger keys a row by its own id, and carries the
+                // upstream event id separately so a digest can map back to the card it delivered.
+                id: "ledger-\(event.id)",
+                sourceEventID: event.id,
+                pr: NotificationEventPR(
+                    identity: "\(pr.reference.repoFullName)#\(pr.reference.number)".lowercased(),
+                    url: pr.url ?? URL(string: "https://github.com/\(pr.reference.repoFullName)")!,
+                    title: pr.title,
+                    author: event.actor ?? "unknown"
+                ),
+                triggeredAt: event.occurredAt,
+                reason: reason(for: event.kind),
+                isSelf: event.isFromViewer,
+                isBot: event.isBotActor,
+                deliveries: [NotificationDeliveryRecord(channel: .macOS, outcome: outcome)],
+                resolution: resolution,
+                readAt: item?.coveredEventIDs.contains(event.id) == true ? now : nil
+            ))
+        }
+        return result
+    }
+
+    private static func isActionable(_ item: PRActionItem) -> Bool {
+        switch item.state {
+        case .open, .snoozed, .rerunInProgress: return true
+        case .handled, .recovered, .superseded: return false
+        }
+    }
+
+    static func reason(for kind: PRActivityEventKind) -> NotificationEventReason {
+        switch kind {
+        case .ciCheckFailed: return .ciFailed
+        case .reviewRequested: return .reviewRequested
+        case .directMention: return .mention
+        case .prMerged: return .readyToMerge
+        default: return .other
+        }
     }
 }
 #endif
