@@ -1004,7 +1004,10 @@ enum PRActivityEngine {
         state: PRActivityAccountState,
         configuration: Configuration,
         now: Date,
-        mutedNodeIDs: Set<String>
+        mutedNodeIDs: Set<String>,
+        /// Events this pass proved are non-required CI failures. They stay in `All Events` as
+        /// intercepted work; a pull request's other deliverable events still ship.
+        excludedEventIDs: Set<String> = []
     ) -> DigestBatch? {
         let actionable = state.actionableItems(now: now)
         guard !actionable.isEmpty else { return nil }
@@ -1041,7 +1044,8 @@ enum PRActivityEngine {
             guard configuration.isRepositoryNotified(item.reference.repoFullName, explicitlyTracked: tracked) else { continue }
             let unannounced = item.pendingEventIDs.filter { !announced.contains($0) }
             let relevant = unannounced.compactMap { eventsByID[$0] }.filter { event in
-                allowedKinds.contains(event.kind)
+                guard !excludedEventIDs.contains(event.id) else { return false }
+                return allowedKinds.contains(event.kind)
             }
             guard !relevant.isEmpty else { continue }
             let latestEventAt = relevant.map(\.occurredAt).max() ?? now
@@ -1390,6 +1394,10 @@ final class PRActivityMonitor: ObservableObject {
     private var acquisition: MonitorAcquisitionProviding?
     private var channels: [PRActivityDigestChannel] = []
     private var state: PRActivityAccountState?
+    /// This pass's CI captures, by PR node id. Transient evidence only: notification delivery reads the
+    /// same rollup Saved Views already evaluated, and a restart simply falls back to "unknown" rather
+    /// than rebuilding requiredness from a later read.
+    private var latestCICaptures: [String: MonitorCICapture] = [:]
     private var viewer: MonitorViewerIdentity?
     private var generation = 0
     private var isRunning = false
@@ -1621,6 +1629,13 @@ final class PRActivityMonitor: ObservableObject {
             )
             guard passGeneration == generation else { return }
             apply(observations: outcome, to: &candidate, viewer: identity, newEvents: &newEvents, now: now)
+            // Keep the same pass's CI evidence for the delivery decision below. Only the PRs this pass
+            // actually captured are replaced; a capture that stopped coming back is dropped rather than
+            // reused, because a stale head would answer about a revision nobody is looking at.
+            latestCICaptures = Dictionary(
+                outcome.captures.map { ($0.prNodeID, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
             // Handed to whoever needs this pass's evidence. Saved Views maps it into the evaluation
             // engine's input here rather than re-reading anything: a second read would be a second
             // answer about the same pass.
@@ -1983,11 +1998,20 @@ final class PRActivityMonitor: ObservableObject {
                 at: now
             )
         }
+        // A non-required failure is recorded as intercepted work and kept out of the batch. The same
+        // pass's captures decide it — no extra request — and a PR whose other events are deliverable
+        // still ships them, because only the proven failures are excluded.
+        recordNonRequiredCIDecisions(in: state, at: now)
+        let nonRequiredCIIDs = Set(state.actionItems
+            .filter { $0.isActionable(now: now) }
+            .flatMap { nonRequiredCIFailureReasons(for: $0.pendingEventIDs, in: state).keys }
+        )
         guard var batch = PRActivityEngine.makeDigest(
             state: state,
             configuration: configuration,
             now: now,
-            mutedNodeIDs: mutedNodeIDs
+            mutedNodeIDs: mutedNodeIDs,
+            excludedEventIDs: nonRequiredCIIDs
         ) else { return }
 
         batch.deliveries = batch.deliveries.compactMap { delivery in
@@ -2111,9 +2135,23 @@ final class PRActivityMonitor: ObservableObject {
             }
 
             let invalidated = undeliverableEventIDs(in: current)
+            // A batch queued before this pass's evidence arrived (or before the failure was captured)
+            // still has to honour it: the proven non-required failures are recorded as intercepted and
+            // scrubbed from this send, while the rest of the batch goes out unchanged. Unknown stays
+            // deliverable, so a missing capture never silences anything.
+            let nonRequiredCI = nonRequiredCIFailureReasons(for: batch.coveredEventIDs, in: current)
+            if !nonRequiredCI.isEmpty {
+                recordSuppressedEvents(
+                    Array(nonRequiredCI.keys),
+                    reasons: nonRequiredCI,
+                    batch: batch,
+                    state: current,
+                    at: clock()
+                )
+            }
             guard let sendable = PRActivityEngine.deliverableBatch(
                 batch,
-                invalidated: invalidated,
+                invalidated: invalidated.union(nonRequiredCI.keys),
                 events: current.events,
                 items: current.actionItems
             ) else {
@@ -2186,6 +2224,95 @@ final class PRActivityMonitor: ObservableObject {
     }
 
     // MARK: Notification ledger
+
+    /// CI failures among these events that this pass proved are non-required, with the reason to record.
+    /// Only a failure with a matching capture entry for the same PR and head counts; anything else is
+    /// unknown and stays deliverable.
+    private func nonRequiredCIFailureReasons(
+        for eventIDs: [String],
+        in state: PRActivityAccountState
+    ) -> [String: NotificationSuppressionReason] {
+        let eventsByID = Dictionary(state.events.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var result: [String: NotificationSuppressionReason] = [:]
+        for id in eventIDs {
+            guard let event = eventsByID[id], event.kind == .ciCheckFailed else { continue }
+            let requiredness = CIFailureClassification.requiredness(
+                checkID: event.revision.checkID,
+                headOID: event.revision.headOID,
+                capture: latestCICaptures[event.prNodeID]
+            )
+            switch requiredness {
+            case .some(.optional): result[id] = .optionalCI
+            case .some(.notRequired): result[id] = .notRequiredCI
+            case .some(.required), .none: continue
+            }
+        }
+        return result
+    }
+
+    /// Records the non-required CI failures among the actionable items as intercepted work, so they are
+    /// visible in `All Events` with the reason they were held and never reach the ledger as delivered.
+    private func recordNonRequiredCIDecisions(
+        in state: PRActivityAccountState,
+        at date: Date
+    ) {
+        guard let record = onNotificationDecisions else { return }
+        let eventsByID = Dictionary(state.events.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var events: [NotificationEvent] = []
+        for item in state.actionItems where item.isActionable(now: date) {
+            guard let monitored = state.monitoredPRs.first(where: { $0.prNodeID == item.prNodeID }) else { continue }
+            let proven = nonRequiredCIFailureReasons(for: item.pendingEventIDs, in: state)
+            for (eventID, suppression) in proven {
+                events.append(contentsOf: notificationEvents(
+                    forEventIDs: [eventID],
+                    prNodeID: item.prNodeID,
+                    monitored: monitored,
+                    reason: notificationReason(for: item.reasons),
+                    ruleHit: item.reasons.map(\.rawValue).sorted().joined(separator: ", "),
+                    delivery: NotificationDeliveryRecord(channel: .macOS, outcome: .suppressed(suppression)),
+                    at: date,
+                    eventsByID: eventsByID
+                ))
+            }
+        }
+        guard !events.isEmpty else { return }
+        record(events, date, state.account)
+    }
+
+    /// Records already-covered events as intercepted, keeping the ledger key they will need if the same
+    /// batch is later retried. Used at delivery time, where the events are known but their items are not
+    /// the ones being iterated.
+    private func recordSuppressedEvents(
+        _ eventIDs: [String],
+        reasons: [String: NotificationSuppressionReason],
+        batch: DigestBatch,
+        state: PRActivityAccountState,
+        at date: Date
+    ) {
+        guard let record = onNotificationDecisions, !eventIDs.isEmpty else { return }
+        let eventsByID = Dictionary(state.events.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let reasonsByEventID = sourceReasonsByEventID(in: state)
+        var events: [NotificationEvent] = []
+        for entry in batch.entries {
+            guard let monitored = state.monitoredPRs.first(where: { $0.prNodeID == entry.prNodeID }) else { continue }
+            for eventID in eventIDs where eventsByID[eventID]?.prNodeID == entry.prNodeID {
+                guard let suppression = reasons[eventID] else { continue }
+                let itemReasons = reasonsByEventID[eventID] ?? entry.reasons
+                events.append(contentsOf: notificationEvents(
+                    forEventIDs: [eventID],
+                    prNodeID: entry.prNodeID,
+                    monitored: monitored,
+                    reason: notificationReason(for: itemReasons),
+                    ruleHit: itemReasons.map(\.rawValue).sorted().joined(separator: ", "),
+                    delivery: NotificationDeliveryRecord(channel: .macOS, outcome: .suppressed(suppression)),
+                    at: date,
+                    eventsByID: eventsByID
+                ))
+            }
+        }
+        guard !events.isEmpty else { return }
+        record(events, date, state.account)
+    }
 
     /// The reason a card shows, chosen from the action item's own reasons. The first match wins in a
     /// fixed order so the same item always files under the same heading.
@@ -2610,6 +2737,11 @@ final class PRActivityMonitor: ObservableObject {
 
     func setViewerForTesting(_ viewer: MonitorViewerIdentity) {
         self.viewer = viewer
+    }
+
+    /// Test seam: the CI captures a pass read, for the delivery decision.
+    func setCICapturesForTesting(_ captures: [MonitorCICapture]) {
+        latestCICaptures = Dictionary(captures.map { ($0.prNodeID, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     func loadStateForTesting(account: MonitorAccountKey) -> Bool {

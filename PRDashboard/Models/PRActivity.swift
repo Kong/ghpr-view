@@ -390,6 +390,67 @@ struct MonitorCISnapshot: Codable, Equatable {
     var rollupState: String?
 }
 
+// MARK: - CI requiredness for notification delivery
+
+/// How firmly one failed check is known not to block the merge. Three values and no more, because
+/// "unknown" is the absence of a value: guessing either way is how a required failure gets silenced or
+/// an optional one starts nagging.
+enum CIFailureRequiredness: Equatable, Sendable {
+    /// GitHub said the check is required. It stays deliverable.
+    case required
+    /// The rollup answered `isRequired: false` for this check.
+    case optional
+    /// Requiredness is unknown, but the rollup is `UNSTABLE` — a state GitHub reports only when every
+    /// required check passed and a non-required one failed.
+    case notRequired
+}
+
+enum CIFailureClassification {
+    /// Classifies one recorded CI failure against the capture the same pass already made for Saved
+    /// Views. This never issues a request: a missing or ambiguous capture is `nil` — unknown — and the
+    /// caller keeps the failure deliverable.
+    ///
+    /// The event names the check the monitor saw. A GraphQL check run or status context keeps its node
+    /// id (`check-…`, `status-…`), which is the rollup entry's own id. An Actions job carries
+    /// `job-<REST id>`, and that REST id is the rollup entry's `databaseID` — the same join
+    /// `SavedViewDetailJoin` uses. A job borrows an entry only when exactly one entry for the same head
+    /// carries that `databaseID`; two candidates is an ambiguity, not a match.
+    static func requiredness(
+        checkID: String?,
+        headOID: String?,
+        capture: MonitorCICapture?
+    ) -> CIFailureRequiredness? {
+        guard let capture,
+              let headOID, !headOID.isEmpty,
+              let captureHead = capture.headOID, !captureHead.isEmpty,
+              captureHead == headOID else { return nil }
+        let entries = capture.evaluationChecks.filter { entry in
+            guard let entryHead = entry.headOID else { return true }
+            return entryHead == headOID
+        }
+        guard let entry = matchedEntry(checkID: checkID, in: entries) else { return nil }
+        switch entry.isRequired {
+        case .some(true):
+            return .required
+        case .some(false):
+            return .optional
+        case .none:
+            return capture.rollupState?.uppercased() == "UNSTABLE" ? .notRequired : nil
+        }
+    }
+
+    private static func matchedEntry(checkID: String?, in entries: [MonitorCheckRun]) -> MonitorCheckRun? {
+        guard let checkID, !checkID.isEmpty else { return nil }
+        if checkID.hasPrefix("job-") {
+            guard let databaseID = Int(checkID.dropFirst("job-".count)) else { return nil }
+            let matches = entries.filter { $0.databaseID == databaseID }
+            return matches.count == 1 ? matches[0] : nil
+        }
+        let matches = entries.filter { $0.id == checkID }
+        return matches.count == 1 ? matches[0] : nil
+    }
+}
+
 /// Result of acquiring one source: either a complete snapshot or an explicit reason
 /// why the source is not complete. Incomplete sources never advance a checkpoint.
 struct MonitorSourceObservation: Codable, Equatable {

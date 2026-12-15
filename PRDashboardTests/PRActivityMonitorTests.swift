@@ -1366,6 +1366,145 @@ final class PRActivityMonitorTests: XCTestCase {
                        "A covered event attaches to its own PR, not the entry that is iterating")
     }
 
+    // MARK: - Non-required CI failures
+
+    /// Requiredness is read from the same rollup Saved Views already evaluated, and stays unknown —
+    /// never guessed — when the capture is missing, the head differs, or the entry is ambiguous.
+    func testCIFailureRequirednessComesFromTheCapturesOwnRollupEntry() {
+        let optional = ciCapture(entries: [rollupEntry(id: "check-900", isRequired: false)])
+        XCTAssertEqual(
+            CIFailureClassification.requiredness(checkID: "check-900", headOID: "sha1", capture: optional),
+            .optional
+        )
+
+        let required = ciCapture(entries: [rollupEntry(id: "check-900", isRequired: true)])
+        XCTAssertEqual(
+            CIFailureClassification.requiredness(checkID: "check-900", headOID: "sha1", capture: required),
+            .required
+        )
+
+        // No `isRequired` in the answer: only an UNSTABLE rollup proves the remaining failures are
+        // non-required, because GitHub reports it only when every required check passed.
+        let unstable = ciCapture(entries: [rollupEntry(id: "check-900", isRequired: nil)], rollupState: "UNSTABLE")
+        XCTAssertEqual(
+            CIFailureClassification.requiredness(checkID: "check-900", headOID: "sha1", capture: unstable),
+            .notRequired
+        )
+        let clean = ciCapture(entries: [rollupEntry(id: "check-900", isRequired: nil)], rollupState: "CLEAN")
+        XCTAssertNil(CIFailureClassification.requiredness(checkID: "check-900", headOID: "sha1", capture: clean))
+
+        XCTAssertNil(CIFailureClassification.requiredness(checkID: "check-900", headOID: "sha1", capture: nil),
+                     "no capture is unknown, not optional")
+        XCTAssertNil(CIFailureClassification.requiredness(checkID: "check-900", headOID: "sha2", capture: optional),
+                     "a capture taken for another head answers about another revision")
+    }
+
+    /// An Actions job's identity is `job-<REST id>`; the rollup entry it belongs to carries the same
+    /// number as `databaseID`. The join needs that number *and* a single candidate for the same head.
+    func testAnActionsJobJoinsItsRollupEntryByDatabaseID() {
+        let capture = ciCapture(entries: [
+            rollupEntry(id: "check-900", databaseID: 4321, isRequired: false),
+            rollupEntry(id: "check-901", name: "lint", databaseID: 9999, isRequired: true)
+        ])
+        XCTAssertEqual(
+            CIFailureClassification.requiredness(checkID: "job-4321", headOID: "sha1", capture: capture),
+            .optional,
+            "the job borrows the requiredness of the one entry that carries its check-run id"
+        )
+        XCTAssertEqual(
+            CIFailureClassification.requiredness(checkID: "job-9999", headOID: "sha1", capture: capture),
+            .required
+        )
+        XCTAssertNil(CIFailureClassification.requiredness(checkID: "job-1234", headOID: "sha1", capture: capture),
+                     "a job with no rollup entry has no requiredness")
+
+        let ambiguous = ciCapture(entries: [
+            rollupEntry(id: "check-900", databaseID: 4321, isRequired: false),
+            rollupEntry(id: "check-902", name: "build (rerun)", databaseID: 4321, isRequired: true)
+        ])
+        XCTAssertNil(
+            CIFailureClassification.requiredness(checkID: "job-4321", headOID: "sha1", capture: ambiguous),
+            "two candidates for one check-run id is an ambiguity, not a match"
+        )
+    }
+
+    /// A proven non-required failure is intercepted — visible in All Events, absent from Notified — and
+    /// it never blocks the same pull request's other deliverable events.
+    func testAProvenNonRequiredCIFailureIsInterceptedWithoutBlockingAnotherEvent() async throws {
+        let ciEvent = ciFailureEvent(id: "evt-ci", checkID: "job-4321")
+        let reviewEvent = storedEvent(id: "evt-review", kind: .reviewRequested)
+        var state = PRActivityAccountState(
+            account: MonitorAccountKey(endpoint: "", viewerNodeID: viewer.nodeID, login: viewer.login),
+            updatedAt: now
+        )
+        state.events = [ciEvent, reviewEvent]
+        state.actionItems = [
+            makeItem(id: "item-ci", reason: .authoredPRCIFailure, action: .fixCI, eventIDs: [ciEvent.id]),
+            makeItem(id: "item-review", reason: .reviewRequestedDirectly, action: .review, eventIDs: [reviewEvent.id])
+        ]
+        state.monitoredPRs = [makeMonitoredPR()]
+
+        let channel = deliveredChannel()
+        let (monitor, _) = makeMonitor(configuration: .default, channels: [channel])
+        var recorded: [NotificationEvent] = []
+        monitor.onNotificationDecisions = { events, _, _ in recorded.append(contentsOf: events) }
+        monitor.setStateForTesting(state, viewer: viewer)
+        monitor.setCICapturesForTesting([
+            ciCapture(entries: [
+                rollupEntry(id: "check-900", databaseID: 4321, isRequired: false),
+                rollupEntry(id: "check-901", name: "lint", databaseID: 9999, isRequired: true)
+            ])
+        ])
+
+        monitor.runDigestForTesting()
+        await waitForDelivery(channel)
+
+        let covered = Set(monitor.currentStateForTesting()?.digest.batches.last?.coveredEventIDs ?? [])
+        XCTAssertEqual(covered, ["evt-review"], "only the review request is delivered")
+        XCTAssertEqual(recorded.filter { $0.sourceEventID == "evt-ci" }.map(\.reason), [.ciFailed])
+        let ciRecord = try XCTUnwrap(recorded.first { $0.sourceEventID == "evt-ci" })
+        XCTAssertEqual(ciRecord.deliveries.map(\.outcome), [.suppressed(.optionalCI)],
+                       "the failure is recorded as intercepted, with why")
+        let reviewRecord = try XCTUnwrap(recorded.first { $0.sourceEventID == "evt-review" })
+        XCTAssertTrue(reviewRecord.deliveries.contains { $0.outcome.isSent }, "the other event still ships")
+
+        let timeline = NotificationTimelineBuilder.build(events: recorded)
+        XCTAssertEqual(Set(timeline.notified.flatMap(\.eventIDs)), ["evt-review"])
+        let seenInAllEvents = NotificationTimelineBuilder.build(
+            events: recorded,
+            options: NotificationTimelineOptions(hideBots: false, hideSelf: false)
+        )
+        XCTAssertEqual(Set(seenInAllEvents.allEvents.flatMap(\.eventIDs)), ["evt-ci", "evt-review"],
+                       "the intercepted failure stays visible in All Events")
+    }
+
+    /// Unknown requiredness is not an interception: a failure whose capture is missing still ships.
+    func testARequirednessTheMonitorCannotProveStillReachesNotified() async throws {
+        let ciEvent = ciFailureEvent(id: "evt-ci", checkID: "job-4321")
+        var state = PRActivityAccountState(
+            account: MonitorAccountKey(endpoint: "", viewerNodeID: viewer.nodeID, login: viewer.login),
+            updatedAt: now
+        )
+        state.events = [ciEvent]
+        state.actionItems = [
+            makeItem(id: "item-ci", reason: .authoredPRCIFailure, action: .fixCI, eventIDs: [ciEvent.id])
+        ]
+        state.monitoredPRs = [makeMonitoredPR()]
+
+        let channel = deliveredChannel()
+        let (monitor, _) = makeMonitor(configuration: .default, channels: [channel])
+        var recorded: [NotificationEvent] = []
+        monitor.onNotificationDecisions = { events, _, _ in recorded.append(contentsOf: events) }
+        monitor.setStateForTesting(state, viewer: viewer)
+        monitor.setCICapturesForTesting([])
+
+        monitor.runDigestForTesting()
+        await waitForDelivery(channel)
+
+        XCTAssertEqual(Set(recorded.compactMap(\.sourceEventID)), ["evt-ci"])
+        XCTAssertTrue(recorded.allSatisfy { event in event.deliveries.contains { $0.outcome.isSent } })
+    }
+
     /// One `DigestEntry` merges every action kind it holds for a PR, so a CI failure and a review
     /// request ship in one batch. Each source event must still be filed under the reason of the item
     /// that names it — otherwise the review-request event would be recorded as `ci_failed` and lose the
@@ -1768,6 +1907,70 @@ final class PRActivityMonitorTests: XCTestCase {
             snoozedUntil: nil,
             coveredEventIDs: [],
             evidenceURLs: []
+        )
+    }
+
+    /// One rollup entry as the monitor captures it: the GraphQL identity, the REST `databaseID` an
+    /// Actions job joins by, and the decision about whether it is required.
+    private func rollupEntry(
+        id: String,
+        name: String = "build",
+        databaseID: Int? = 900,
+        isRequired: Bool?,
+        headOID: String? = "sha1",
+        conclusion: String = "FAILURE"
+    ) -> MonitorCheckRun {
+        MonitorCheckRun(
+            id: id,
+            origin: .checkRun,
+            name: name,
+            workflowName: nil,
+            runID: nil,
+            runAttempt: nil,
+            headOID: headOID,
+            status: "COMPLETED",
+            conclusion: conclusion,
+            url: nil,
+            startedAt: nil,
+            completedAt: nil,
+            isRequired: isRequired,
+            databaseID: databaseID
+        )
+    }
+
+    private func ciCapture(
+        entries: [MonitorCheckRun],
+        rollupState: String? = nil,
+        head: String? = "sha1"
+    ) -> MonitorCICapture {
+        MonitorCICapture(
+            prNodeID: "PR_42",
+            headOID: head,
+            rollupState: rollupState,
+            checks: entries,
+            evaluationChecks: entries
+        )
+    }
+
+    /// A CI failure event naming the check the monitor saw — `check-…` for a GraphQL check run,
+    /// `job-<REST id>` for an Actions job.
+    private func ciFailureEvent(id: String, checkID: String) -> PRActivityEvent {
+        PRActivityEvent(
+            id: id,
+            identityKey: "ci:\(checkID):failed",
+            kind: .ciCheckFailed,
+            prNodeID: "PR_42",
+            reference: reference,
+            actor: nil,
+            actorNodeID: nil,
+            isFromViewer: false,
+            subjectIsViewer: false,
+            isBotActor: false,
+            containsDirectMention: false,
+            occurredAt: now,
+            url: nil,
+            revision: PRActivityRevision(headOID: "sha1", checkID: checkID),
+            sourceChangeSequence: 1
         )
     }
 
