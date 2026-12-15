@@ -144,6 +144,9 @@
 		A1000100 /* SavedViewsRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000100 /* SavedViewsRuntime.swift */; };
 		A1000160 /* SavedViewsRailTransition.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000160 /* SavedViewsRailTransition.swift */; };
 		A1000161 /* SavedViewsRailTransitionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000161 /* SavedViewsRailTransitionTests.swift */; };
+		P1000061 /* InputSuggestions.swift in Sources */ = {isa = PBXBuildFile; fileRef = P2000061 /* InputSuggestions.swift */; };
+		P1000062 /* CandidateField.swift in Sources */ = {isa = PBXBuildFile; fileRef = P2000062 /* CandidateField.swift */; };
+		P1000063 /* InputSuggestionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = P2000063 /* InputSuggestionsTests.swift */; };
 		A1000120 /* SavedViewMilestones.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000120 /* SavedViewMilestones.swift */; };
 		A1000140 /* SavedViewDetailJoin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000140 /* SavedViewDetailJoin.swift */; };
 		A1000150 /* SavedViewDetailJoinTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000150 /* SavedViewDetailJoinTests.swift */; };
@@ -394,6 +397,9 @@
 		A2000100 /* SavedViewsRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsRuntime.swift; sourceTree = "<group>"; };
 		A2000160 /* SavedViewsRailTransition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsRailTransition.swift; sourceTree = "<group>"; };
 		A2000161 /* SavedViewsRailTransitionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsRailTransitionTests.swift; sourceTree = "<group>"; };
+		P2000061 /* InputSuggestions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputSuggestions.swift; sourceTree = "<group>"; };
+		P2000062 /* CandidateField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CandidateField.swift; sourceTree = "<group>"; };
+		P2000063 /* InputSuggestionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputSuggestionsTests.swift; sourceTree = "<group>"; };
 		A2000120 /* SavedViewMilestones.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewMilestones.swift; sourceTree = "<group>"; };
 		A2000140 /* SavedViewDetailJoin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewDetailJoin.swift; sourceTree = "<group>"; };
 		A2000150 /* SavedViewDetailJoinTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewDetailJoinTests.swift; sourceTree = "<group>"; };
@@ -599,6 +605,7 @@
 				S2000003 /* SavedViewSnapshotMapping.swift */,
 				A2000100 /* SavedViewsRuntime.swift */,
 				A2000120 /* SavedViewMilestones.swift */,
+				P2000061 /* InputSuggestions.swift */,
 				A2000140 /* SavedViewDetailJoin.swift */,
 				A2000160 /* SavedViewsRailTransition.swift */,
 			);
@@ -688,6 +695,7 @@
 			isa = PBXGroup;
 			children = (
 				AA220002 /* PRPanelView.swift */,
+				P2000062 /* CandidateField.swift */,
 				AA2200E5 /* ProfilePillView.swift */,
 				AB2000F2 /* ProfileAccentBar.swift */,
 				AA2200E6 /* TeamOpsViews.swift */,
@@ -741,6 +749,7 @@
 		B5000012 /* PRDashboardTests */ = {
 			isa = PBXGroup;
 			children = (
+				P2000063 /* InputSuggestionsTests.swift */,
 				F1100008 /* SavedViewUIStateTests.swift */,
 				F1100009 /* SavedViewQuickFilterTests.swift */,
 				F110000A /* SavedViewPinOrderTests.swift */,
@@ -1059,6 +1068,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				P1000061 /* InputSuggestions.swift in Sources */,
+				P1000062 /* CandidateField.swift in Sources */,
 				F1200016 /* SavedViewRowSnapshotLookup.swift in Sources */,
 				AA110001 /* PRPanelPresentation.swift in Sources */,
 				AB1207F2 /* SavedViewsFilterRailModel.swift in Sources */,
@@ -1206,6 +1217,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				P1000063 /* InputSuggestionsTests.swift in Sources */,
 				F1200017 /* SavedViewRowSnapshotLookupTests.swift in Sources */,
 				F1200099 /* ProfilesMemberResolutionTests.swift in Sources */,
 				F12000A1 /* ProfileStoreTests.swift in Sources */,

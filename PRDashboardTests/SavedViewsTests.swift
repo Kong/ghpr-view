@@ -2198,4 +2198,104 @@ final class MilestoneIdentifierTests: XCTestCase {
         XCTAssertEqual(model.previewNote?.contains("not counted"), true,
                        "a title-only milestone has no counters, and no refresh will change that")
     }
+
+    /// The editor shows the stored `owner/name` as two fields. Changing the organization keeps the
+    /// repository *name* — it is still a name, only whose it is changed — and drops the milestone
+    /// that was chosen for the repository the person left.
+    func testChangingTheOrganizationKeepsTheNameAndDropsTheChosenMilestone() {
+        let model = SettingsViewsModel(store: store(with: [milestoneDefinition()]))
+        model.beginEdit("release")
+        XCTAssertEqual(model.milestoneOrganization, "Kong")
+        XCTAssertEqual(model.milestoneRepositoryName, "kong")
+
+        model.setMilestoneOrganization("acme")
+
+        XCTAssertEqual(model.editor?.milestoneRepo, "acme/kong",
+                       "one stored owner/name, written through both fields")
+        XCTAssertEqual(model.milestoneOrganization, "acme")
+        XCTAssertEqual(model.milestoneRepositoryName, "kong")
+        XCTAssertEqual(model.editor?.milestoneIdentifier, "",
+                       "the milestone chosen in Kong/kong must not survive under acme/kong")
+        XCTAssertNil(model.editor?.milestoneTitle)
+        XCTAssertNil(model.editor?.milestoneNumber)
+    }
+
+    /// A pasted `owner/name` still fills both halves, so the two fields together accept what the
+    /// one field used to.
+    func testARepositoryPastedWithItsOwnerFillsBothFieldsAndDropsTheMilestone() {
+        let model = SettingsViewsModel(store: store(with: [milestoneDefinition()]))
+        model.beginEdit("release")
+
+        model.setMilestoneRepositoryName("acme/insomnia")
+
+        XCTAssertEqual(model.milestoneOrganization, "acme")
+        XCTAssertEqual(model.milestoneRepositoryName, "insomnia")
+        XCTAssertEqual(model.editor?.milestoneIdentifier, "")
+    }
+
+    func testABareRepositoryNameAppendsToTheOrganizationAlreadyChosen() {
+        let model = SettingsViewsModel(store: store(with: [milestoneDefinition()]))
+        model.beginEdit("release")
+
+        model.setMilestoneRepositoryName("insomnia")
+
+        XCTAssertEqual(model.editor?.milestoneRepo, "Kong/insomnia")
+    }
+
+    /// Fixing the capitalisation of an owner is not a different repository, so it must not throw
+    /// away the milestone the person already resolved.
+    func testACaseOnlyChangeLeavesTheChosenMilestoneAlone() {
+        let model = SettingsViewsModel(store: store(with: [milestoneDefinition()]))
+        model.beginEdit("release")
+
+        model.setMilestoneOrganization("kong")
+
+        XCTAssertEqual(model.milestoneOrganization, "kong")
+        XCTAssertEqual(model.editor?.milestoneIdentifier, "aigw-2.4.1")
+        XCTAssertEqual(model.editor?.milestoneNumber, 42)
+    }
+
+    /// The repository list belongs to the organization above it, so it is empty until that field
+    /// has an answer and follows it afterwards.
+    /// With no provider at all — signed out, offline, or a build without the app wiring — the two
+    /// fields are still plain text fields and every value typed into them commits.
+    func testTheFieldsStillTakeTypedValuesWhenNothingCanBeSuggested() {
+        let model = SettingsViewsModel(store: store())
+        model.beginNewView(kind: .milestone)
+        model.editor?.name = "Release"
+
+        XCTAssertEqual(model.milestoneOrganizationSuggestions, [])
+        XCTAssertEqual(model.milestoneRepositorySuggestions, [])
+
+        model.setMilestoneOrganization("acme")
+        model.setMilestoneRepositoryName("insomnia")
+        model.editor?.milestoneIdentifier = "aigw-2.4.1"
+        model.commitEditing()
+
+        XCTAssertNil(model.editor, "typed values are valid without any suggestion behind them")
+        let saved = model.draft.first { $0.id == "release" }
+        XCTAssertEqual(saved?.source.milestone?.repo, "acme/insomnia")
+        XCTAssertEqual(saved?.source.milestone?.title, "aigw-2.4.1")
+    }
+
+    func testRepositorySuggestionsFollowTheOrganizationField() {
+        let model = SettingsViewsModel(
+            store: store(),
+            milestoneOrganizations: { ["Kong", "acme"] },
+            milestoneRepositories: { organization in
+                organization.lowercased() == "kong" ? ["Kong/kong", "Kong/insomnia"] : ["acme/alpha"]
+            }
+        )
+        model.beginNewView(kind: .milestone)
+
+        XCTAssertEqual(model.milestoneOrganizationSuggestions, ["Kong", "acme"])
+        XCTAssertEqual(model.milestoneRepositorySuggestions, [],
+                       "no organization yet, so there is nothing to narrow")
+
+        model.setMilestoneOrganization("Kong")
+        XCTAssertEqual(model.milestoneRepositorySuggestions, ["Kong/kong", "Kong/insomnia"])
+
+        model.setMilestoneOrganization("acme")
+        XCTAssertEqual(model.milestoneRepositorySuggestions, ["acme/alpha"])
+    }
 }

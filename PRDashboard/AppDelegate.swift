@@ -917,6 +917,20 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     )
                     return MilestoneSuggestions.titles(in: local, repository: repo)
                 },
+                // The Organization and Repository fields are two halves of the one stored
+                // `owner/name`, and their lists are the same local state the milestone suggestions
+                // read: repositories the app has collected, plus the team entries the profiles file
+                // already carries. Asking for a suggestion never reaches GitHub, which is what keeps
+                // the form usable offline and signed-out.
+                milestoneOrganizations: { [weak self] in
+                    self?.inputCandidateSource().organizations ?? []
+                },
+                milestoneRepositories: { [weak self] organization in
+                    self?.inputCandidateSource().repositories(in: organization) ?? []
+                },
+                // One projection of local state, asked when the window opens: the Team page's three
+                // fields offer what the app already holds, and a suggestion never spends a request.
+                inputCandidates: { [weak self] in self?.inputCandidateSource() ?? InputCandidateSource() },
                 // The Team page's "Sync now": the fetch is the only new part. Recording goes through
                 // TeamMemberSync so the org/slug check and the empty-answer refusal stay in the one
                 // place they already live, and the request's pinned revision and active profile make
@@ -1415,6 +1429,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private static func appInfoValue(_ key: String) -> String {
         Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "unknown"
+    }
+
+    /// One projection of the state a Settings text field may offer, built when asked rather than
+    /// cached, so a suggestion list cannot outlive the refresh that changed it. Reads only: the
+    /// collected snapshot, the saved team entries, and the repositories the views already name.
+    private func inputCandidateSource() -> InputCandidateSource {
+        let local = AppDelegate.makeLocalSnapshot(oauthManager: oauthManager, prManager: prManager)
+        let document = profileStore.snapshot().document
+        let viewRepositories = document.profiles.flatMap { profile in
+            profile.views.compactMap { $0.source.milestone?.repo }
+        }
+        return InputCandidateSource.make(
+            snapshot: local,
+            profiles: document.profiles,
+            extraRepositories: viewRepositories
+        )
     }
 }
 

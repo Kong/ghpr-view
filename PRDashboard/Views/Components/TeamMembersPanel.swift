@@ -206,6 +206,10 @@ final class SettingsTeamMembersModel: ObservableObject {
     private let now: () -> Date
     /// Injected by the app once the window exists: the page never reaches GitHub itself.
     var refresher: TeamRosterRefresher?
+    /// What the three text fields may offer. The same local projection the milestone editor uses:
+    /// organizations and team slugs already in the profiles document, plus the logins the
+    /// collected pull requests carry. Empty by default, which leaves every field a plain text field.
+    var candidateSource = InputCandidateSource()
 
     init(
         store: ProfileStore? = nil,
@@ -757,21 +761,30 @@ struct TeamMembersSettingsPage: View {
                 .accessibilityIdentifier("settings-team-source")
 
                 if draft.memberSource != .manual {
+                    // Suggestions only: every value can still be typed, which is what keeps a team
+                    // configurable offline or before its first sync. The lists are the same local
+                    // projections the milestone editor uses — no keystroke asks GitHub.
                     LabeledContent("Organization") {
-                        TextField("org", text: Binding(
-                            get: { draft.org },
-                            set: { model.setOrg($0) }
-                        ))
-                        .textFieldStyle(.roundedBorder)
-                        .accessibilityIdentifier("settings-team-org")
+                        CandidateField(
+                            prompt: "org (e.g. Kong)",
+                            text: Binding(
+                                get: { draft.org },
+                                set: { model.setOrg($0) }
+                            ),
+                            candidates: model.candidateSource.organizations,
+                            identifier: "settings-team-org"
+                        )
                     }
                     LabeledContent("Team slug") {
-                        TextField("team-slug", text: Binding(
-                            get: { draft.slug },
-                            set: { model.setSlug($0) }
-                        ))
-                        .textFieldStyle(.roundedBorder)
-                        .accessibilityIdentifier("settings-team-slug")
+                        CandidateField(
+                            prompt: "team slug (e.g. gateway-core)",
+                            text: Binding(
+                                get: { draft.slug },
+                                set: { model.setSlug($0) }
+                            ),
+                            candidates: model.candidateSource.teamSlugs(in: draft.org),
+                            identifier: "settings-team-slug"
+                        )
                     }
                     LabeledContent("Roster") {
                         Text(model.syncSummary)
@@ -812,9 +825,16 @@ struct TeamMembersSettingsPage: View {
                     }
                 }
                 HStack {
-                    TextField("GitHub login", text: $newMember)
-                        .textFieldStyle(.roundedBorder)
-                        .accessibilityIdentifier("settings-team-new-member")
+                    CandidateField(
+                        prompt: "GitHub login (e.g. octocat)",
+                        text: $newMember,
+                        candidates: model.candidateSource.members(
+                            inTeamSlug: draft.slug,
+                            organization: draft.org,
+                            draftMembers: draft.members
+                        ),
+                        identifier: "settings-team-new-member"
+                    )
                     Button("Add") {
                         if model.addMember(newMember) { newMember = "" }
                     }

@@ -58,6 +58,8 @@ final class SettingsNavigation: ObservableObject {
         previewProvider: SettingsViewsModel.PreviewProvider?,
         milestoneResolver: SettingsViewsModel.MilestoneResolver? = nil,
         milestoneSuggestions: SettingsViewsModel.MilestoneSuggestionProvider? = nil,
+        milestoneOrganizations: SettingsViewsModel.OrganizationSuggestionProvider? = nil,
+        milestoneRepositories: SettingsViewsModel.RepositorySuggestionProvider? = nil,
         onSaved: (() -> Void)?
     ) -> SettingsViewsModel {
         if let storedViewsModel { return storedViewsModel }
@@ -65,6 +67,8 @@ final class SettingsNavigation: ObservableObject {
             previewProvider: previewProvider,
             milestoneResolver: milestoneResolver,
             milestoneSuggestions: milestoneSuggestions,
+            milestoneOrganizations: milestoneOrganizations,
+            milestoneRepositories: milestoneRepositories,
             onSaved: onSaved
         )
         storedViewsModel = model
@@ -196,6 +200,13 @@ struct SettingsView: View {
     var milestoneResolver: SettingsViewsModel.MilestoneResolver? = nil
     /// Injected by the app so the milestone field can offer titles it has already collected.
     var milestoneSuggestions: SettingsViewsModel.MilestoneSuggestionProvider? = nil
+    /// Injected by the app so the milestone editor can offer organizations it has already seen.
+    var milestoneOrganizations: SettingsViewsModel.OrganizationSuggestionProvider? = nil
+    /// Injected by the app so the Repository field narrows to one organization's repositories.
+    var milestoneRepositories: SettingsViewsModel.RepositorySuggestionProvider? = nil
+    /// Injected by the app so the Team page's fields can offer organizations, team slugs and logins
+    /// the app has already seen. Asked when the window appears; never per keystroke.
+    var inputCandidates: (() -> InputCandidateSource)? = nil
     /// Injected by the app so the Team page can ask for a roster without reaching GitHub itself.
     var teamRosterRefresher: TeamRosterRefresher? = nil
     /// Handed the document the Profiles page just committed.
@@ -217,7 +228,10 @@ struct SettingsView: View {
                         raftExternalAgentIntegration: RaftExternalAgentIntegration.shared,
                         savedViewsPreview: savedViewsPreview,
                         milestoneResolver: milestoneResolver,
+                        inputCandidates: inputCandidates,
                         milestoneSuggestions: milestoneSuggestions,
+                        milestoneOrganizations: milestoneOrganizations,
+                        milestoneRepositories: milestoneRepositories,
                         teamRosterRefresher: teamRosterRefresher,
                         adoptCommittedProfiles: adoptCommittedProfiles)
             .onAppear(perform: loadCurrentSettings)
@@ -585,8 +599,14 @@ struct SettingsContent: View {
     /// Injected by the app so a typed milestone number resolves to its title without the page
     /// reaching GitHub itself.
     var milestoneResolver: SettingsViewsModel.MilestoneResolver? = nil
+    /// Injected by the app so the Team page's fields offer what the app has already seen.
+    var inputCandidates: (() -> InputCandidateSource)? = nil
     /// Injected by the app so the milestone field can offer titles it has already collected.
     var milestoneSuggestions: SettingsViewsModel.MilestoneSuggestionProvider? = nil
+    /// Injected by the app so the Organization field can offer organizations already seen.
+    var milestoneOrganizations: SettingsViewsModel.OrganizationSuggestionProvider? = nil
+    /// Injected by the app so the Repository field narrows to one organization's repositories.
+    var milestoneRepositories: SettingsViewsModel.RepositorySuggestionProvider? = nil
     /// Injected by the app so the Team page can ask for a roster without reaching GitHub itself.
     var teamRosterRefresher: TeamRosterRefresher? = nil
     /// Handed the document a profile write just committed, so the panel's accent bar and the status
@@ -706,6 +726,8 @@ struct SettingsContent: View {
                 previewProvider: savedViewsPreview,
                 milestoneResolver: milestoneResolver,
                 milestoneSuggestions: milestoneSuggestions,
+                milestoneOrganizations: milestoneOrganizations,
+                milestoneRepositories: milestoneRepositories,
                 onSaved: onSavedViewsChanged
             )
             viewsModel = model
@@ -713,6 +735,9 @@ struct SettingsContent: View {
             // The Team page reads and writes the same profiles file, so its fetch entry point is
             // handed over here rather than found by the page itself.
             teamMembers.refresher = teamRosterRefresher
+            // Same reasoning for its text fields: one read of local state per window, not a
+            // request per keystroke.
+            teamMembers.candidateSource = inputCandidates?() ?? InputCandidateSource()
             // The Profiles page writes the same file; the app is told so its accent bar and status
             // menu follow a create, edit or import without waiting for a restart.
             profileSettings.adoptCommittedProfiles = adoptCommittedProfiles
@@ -915,7 +940,8 @@ struct SettingsContent: View {
                     HelpHint("Filter PRs to specific repos. Format: owner/repo, comma-separated (e.g., owner/repo1, owner/repo2). Leave empty to show PRs from all repos.")
                     Spacer()
                 }
-                TextField("", text: $draft.repositories)
+                TextField("", text: $draft.repositories,
+                          prompt: Text("owner/repo, owner/repo2 (empty = all repositories)"))
                     .labelsHidden()
                     .accessibilityLabel("Repositories (comma-separated, leave empty for all)")
                     .textFieldStyle(.roundedBorder)
@@ -945,7 +971,7 @@ struct SettingsContent: View {
                     HelpHint("Exclude CI status checks whose name contains this keyword (e.g., \"review\" hides checks like \"code-review\"). Leave empty to include all checks.")
                     Spacer()
                 }
-                TextField("", text: $draft.ciStatusExcludeFilter)
+                TextField("", text: $draft.ciStatusExcludeFilter, prompt: Text("keyword (e.g. review)"))
                     .labelsHidden()
                     .accessibilityLabel("CI status exclude filter")
                     .textFieldStyle(.roundedBorder)
@@ -1648,6 +1674,102 @@ final class SettingsViewsModel: ObservableObject {
         return provider(repo)
     }
 
+    /// Organizations the milestone editor offers. The two fields below are a presentation of the
+    /// one stored `owner/name`; nothing about what is saved changes.
+    typealias OrganizationSuggestionProvider = () -> [String]
+    /// Repositories under one organization, as full `owner/name` names.
+    typealias RepositorySuggestionProvider = (_ organization: String) -> [String]
+
+    private let organizationSuggestionProvider: OrganizationSuggestionProvider?
+    private let repositorySuggestionProvider: RepositorySuggestionProvider?
+
+    /// Everything the Organization field offers: owners of collected repositories first, then the
+    /// organizations cached team rosters live in.
+    var milestoneOrganizationSuggestions: [String] {
+        guard let editor, editor.kind == .milestone else { return [] }
+        return organizationSuggestionProvider?() ?? []
+    }
+
+    /// The first half of the draft's `owner/name`.
+    var milestoneOrganization: String {
+        guard let editor, editor.kind == .milestone else { return "" }
+        return RepositoryName.organization(of: editor.milestoneRepo)
+    }
+
+    /// The second half. The field shows this alone, so the parent's name is not repeated in it.
+    var milestoneRepositoryName: String {
+        guard let editor, editor.kind == .milestone else { return "" }
+        return RepositoryName.name(of: editor.milestoneRepo)
+    }
+
+    /// Repositories the Repository field offers once an organization is named.
+    var milestoneRepositorySuggestions: [String] {
+        guard let editor, editor.kind == .milestone, let provider = repositorySuggestionProvider else {
+            return []
+        }
+        let organization = RepositoryName.organization(of: editor.milestoneRepo)
+        guard !organization.isEmpty else { return [] }
+        return provider(organization)
+    }
+
+    /// Writes the Organization field. The repository name stays, because it is still a name — what
+    /// changes is whose it is. A milestone already chosen for the previous repository is dropped:
+    /// a title or number belongs to the repository it was read in.
+    func setMilestoneOrganization(_ value: String) {
+        guard var current = editor, current.kind == .milestone else { return }
+        let name = RepositoryName.name(of: current.milestoneRepo)
+        writeMilestoneRepo(RepositoryName.joined(organization: value, name: name), into: &current)
+    }
+
+    /// Writes the Repository field. A pasted `owner/name` fills both halves instead of landing in
+    /// the name, so the two fields together still accept what the one field used to.
+    func setMilestoneRepositoryName(_ value: String) {
+        guard var current = editor, current.kind == .milestone else { return }
+        let joined: String
+        if value.contains("/") {
+            joined = RepositoryName.joined(
+                organization: RepositoryName.organization(of: value),
+                name: RepositoryName.name(of: value)
+            )
+        } else {
+            joined = RepositoryName.joined(
+                organization: RepositoryName.organization(of: current.milestoneRepo),
+                name: value
+            )
+        }
+        writeMilestoneRepo(joined, into: &current)
+    }
+
+    /// The one write path for both fields. Changing which repository the view names invalidates the
+    /// milestone chosen for the old one, so the editor drops it here rather than letting a stale
+    /// title sit under a repository it was never read in.
+    private func writeMilestoneRepo(_ repo: String, into draft: inout SavedViewDraft) {
+        let previous = draft.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+        let next = repo.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard previous.compare(next, options: .caseInsensitive) != .orderedSame else {
+            // Same repository, different capitalisation. The person typed it, so the text they
+            // typed is what the field keeps — but no milestone is invalidated, because nothing
+            // about which repository this is has changed.
+            if previous != next {
+                draft.milestoneRepo = next
+                editor = draft
+            }
+            return
+        }
+        draft.milestoneRepo = next
+        if !previous.isEmpty {
+            draft.milestoneIdentifier = ""
+            draft.milestoneTitle = nil
+            draft.milestoneNumber = nil
+            draft.milestoneResolvedFor = draft.currentMilestoneResolutionKey
+            milestoneLookupTask?.cancel()
+            milestoneLookupTask = nil
+            milestoneLookup = .idle
+        }
+        editor = draft
+        refreshEditorIssues()
+    }
+
     /// What the milestone-number lookup is doing, shown beside the field it belongs to.
     enum MilestoneLookup: Equatable {
         case idle
@@ -1670,6 +1792,8 @@ final class SettingsViewsModel: ObservableObject {
         previewProvider: PreviewProvider? = nil,
         milestoneResolver: MilestoneResolver? = nil,
         milestoneSuggestions: MilestoneSuggestionProvider? = nil,
+        milestoneOrganizations: OrganizationSuggestionProvider? = nil,
+        milestoneRepositories: RepositorySuggestionProvider? = nil,
         onSaved: (() -> Void)? = nil
     ) {
         self.store = store ?? Self.defaultStore()
@@ -1677,6 +1801,8 @@ final class SettingsViewsModel: ObservableObject {
         self.previewProvider = Self.fixturePreviewProvider() ?? previewProvider
         self.milestoneResolver = milestoneResolver
         self.milestoneSuggestionProvider = Self.fixtureMilestoneSuggestionProvider() ?? milestoneSuggestions
+        self.organizationSuggestionProvider = Self.fixtureOrganizationSuggestionProvider() ?? milestoneOrganizations
+        self.repositorySuggestionProvider = Self.fixtureRepositorySuggestionProvider() ?? milestoneRepositories
         self.onSaved = onSaved
         reload()
     }
@@ -1708,6 +1834,40 @@ final class SettingsViewsModel: ObservableObject {
         }
         return { repo in
             byRepo[repo.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()] ?? []
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    /// A UI test can name the organizations its Repository field should narrow to, and the
+    /// repositories each one holds: `Kong=kong/kong,kong/insomnia;acme=acme/alpha`. Debug only;
+    /// it exists so a smoke test can watch the cascade with no snapshot and no network.
+    private static func fixtureOrganizationSuggestionProvider() -> OrganizationSuggestionProvider? {
+        #if DEBUG
+        guard let raw = ProcessInfo.processInfo.environment["GHPR_VIEWS_MILESTONE_REPOSITIONS"],
+              !raw.isEmpty else { return nil }
+        let organizations = raw.split(separator: ";").compactMap { entry -> String? in
+            entry.split(separator: "=", maxSplits: 1).first.map(String.init)
+        }
+        return { CandidateMatching.deduplicated(organizations) }
+        #else
+        return nil
+        #endif
+    }
+
+    private static func fixtureRepositorySuggestionProvider() -> RepositorySuggestionProvider? {
+        #if DEBUG
+        guard let raw = ProcessInfo.processInfo.environment["GHPR_VIEWS_MILESTONE_REPOSITIONS"],
+              !raw.isEmpty else { return nil }
+        var byOrganization: [String: [String]] = [:]
+        for entry in raw.split(separator: ";") {
+            let halves = entry.split(separator: "=", maxSplits: 1)
+            guard halves.count == 2 else { continue }
+            byOrganization[halves[0].lowercased()] = halves[1].split(separator: ",").map(String.init)
+        }
+        return { organization in
+            byOrganization[organization.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()] ?? []
         }
         #else
         return nil
@@ -2727,7 +2887,7 @@ struct SettingsViewsSection: View {
                 TextField("Name", text: Binding(
                     get: { model.draft.first { $0.id == view.id }?.name ?? view.name },
                     set: { model.rename(view.id, to: $0) }
-                ))
+                ), prompt: Text("View name"))
                 .textFieldStyle(.plain)
             }
             Spacer()
@@ -2829,10 +2989,6 @@ private struct SettingsViewEditor: View {
     /// fields below it does, so the editor hands the field focus when it appears: the field
     /// the user came for is the field they type into.
     @FocusState private var nameHasFocus: Bool
-    /// Leaving the milestone field triggers its number lookup, so the person does not have to
-    /// discover that pressing Commit first is what starts it.
-    @FocusState private var milestoneHasFocus: Bool
-
     var body: some View {
         if let draft = model.editor {
             VStack(alignment: .leading, spacing: 16) {
@@ -2881,25 +3037,54 @@ private struct SettingsViewEditor: View {
                            isOn: conditionsBinding(\.reviewRequestedFromViewer, fallback: false))
                         .accessibilityIdentifier("settings-view-editor-review-requested")
                 case .milestone:
+                    // Two fields, one stored fact: the binding is still `owner/name`. The
+                    // organization comes first because every list below it hangs off it, and the
+                    // repository field stays disabled until it is answered rather than offering
+                    // every repository the app has ever seen.
+                    fieldRow("Organization", required: true,
+                             hint: "Pick the organization first: the repository and milestone lists narrow to it.") {
+                        CandidateField(
+                            prompt: "org (e.g. Kong)",
+                            text: Binding(
+                                get: { model.milestoneOrganization },
+                                set: { model.setMilestoneOrganization($0) }
+                            ),
+                            candidates: model.milestoneOrganizationSuggestions,
+                            identifier: "settings-view-editor-milestone-org"
+                        )
+                    }
                     fieldRow("Repository", required: true) {
-                        TextField("owner/name", text: binding(\.milestoneRepo, fallback: ""))
-                            .textFieldStyle(.roundedBorder)
-                            .accessibilityIdentifier("settings-view-editor-milestone-repo")
+                        CandidateField(
+                            prompt: "repository (e.g. kong)",
+                            text: Binding(
+                                get: { model.milestoneRepositoryName },
+                                set: { model.setMilestoneRepositoryName($0) }
+                            ),
+                            candidates: model.milestoneRepositorySuggestions,
+                            identifier: "settings-view-editor-milestone-repo",
+                            isEnabled: !model.milestoneOrganization
+                                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                            disabledExplanation: "Choose an organization first."
+                        )
                     }
                     // One field, because "which milestone" is one choice: GitHub's number and the
                     // title people know it by name the same thing, and asking for both invited a
                     // number to be typed into a text role (or the reverse).
                     fieldRow("Milestone (title or number)", required: true,
                              hint: "Type the milestone title, e.g. aigw-2.4.1, or GitHub's number, e.g. 42.") {
-                        TextField("aigw-2.4.1 or 42", text: binding(\.milestoneIdentifier, fallback: ""))
-                            .textFieldStyle(.roundedBorder)
-                            .focused($milestoneHasFocus)
-                            .accessibilityIdentifier("settings-view-editor-milestone")
-                            .onSubmit { model.resolveMilestoneIfNeeded() }
-                            .onChange(of: milestoneHasFocus) { focused in
+                        CandidateField(
+                            prompt: "aigw-2.4.1 or 42",
+                            text: binding(\.milestoneIdentifier, fallback: ""),
+                            candidates: model.milestoneSuggestions,
+                            identifier: "settings-view-editor-milestone",
+                            submit: { model.resolveMilestoneIfNeeded() },
+                            focusChanged: { focused in
+                                // Leaving the field starts the number lookup, so nobody has to
+                                // discover that pressing Commit first is what starts it.
                                 guard !focused else { return }
                                 model.resolveMilestoneIfNeeded()
                             }
+                        )
                     }
                     milestoneLookupStatus
                     milestoneSuggestionRow
@@ -3042,24 +3227,15 @@ private struct SettingsViewEditor: View {
         }
     }
 
-    /// Quick input: the titles this app has already seen in the repository the field names. It is
-    /// a shortcut, not a picker — the field still takes anything typed, and a repository with
-    /// nothing collected simply shows no suggestions.
+    /// Where the field's suggestions come from, in one sentence. It used to be a second copy of
+    /// the same titles as link buttons; now the field itself offers them, so only the provenance
+    /// stays — a repository with nothing collected simply shows no sentence.
     @ViewBuilder private var milestoneSuggestionRow: some View {
-        let suggestions = Array(model.milestoneSuggestions.prefix(8))
-        if !suggestions.isEmpty {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Seen in this repository's collected pull requests")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    ForEach(suggestions, id: \.self) { title in
-                        Button(title) { model.chooseMilestoneSuggestion(title) }
-                            .buttonStyle(.link)
-                            .accessibilityIdentifier("settings-view-editor-milestone-suggestion-\(title)")
-                    }
-                }
-            }
+        if !model.milestoneSuggestions.isEmpty {
+            Text("Suggestions come from this repository's collected pull requests.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("settings-view-editor-milestone-suggestion-source")
         }
     }
 
