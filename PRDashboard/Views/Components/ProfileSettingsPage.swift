@@ -209,8 +209,12 @@ final class ProfileSettingsModel: ObservableObject {
         change(&form)
         if editingID == nil, form.kind != previousKind, form.views != nil {
             let preset: RecommendedViews.Preset = form.kind == .team ? .team : .personal
+            var views = form.views ?? BuiltinViews.normalized([])
+            if previousKind == .team, form.kind == .personal {
+                views = RecommendedViews.neutralizingTeamPreset(in: views)
+            }
             form.views = RecommendedViews.applying(
-                to: form.views ?? BuiltinViews.normalized([]),
+                to: views,
                 preset: preset
             )
         }

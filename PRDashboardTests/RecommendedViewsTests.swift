@@ -390,6 +390,18 @@ final class RecommendedViewsTests: XCTestCase {
         model.updateForm { $0.kind = .personal }
         XCTAssertEqual(pinnedIDs(model.formPreviewViews), RecommendedViews.personalOrder(in: BuiltinViews.definitions))
         XCTAssertNil(model.formPreviewViews.first { $0.id == BuiltinViews.unassignedID }?.teamScope)
+        let canonicalUnassigned = BuiltinViews.definitions.first { $0.id == BuiltinViews.unassignedID }
+        let canonicalBlocked = BuiltinViews.definitions.first { $0.id == BuiltinViews.blockedID }
+        XCTAssertEqual(
+            model.formPreviewViews.first { $0.id == BuiltinViews.unassignedID }?.blockerRules,
+            canonicalUnassigned?.blockerRules,
+            "Team → Personal undoes the team SLA on Unassigned"
+        )
+        XCTAssertEqual(
+            model.formPreviewViews.first { $0.id == BuiltinViews.blockedID }?.blockerRules,
+            canonicalBlocked?.blockerRules,
+            "Team → Personal undoes the team SLA on Blocked"
+        )
     }
 
     func testExternalWriteStillRefusesTheNewProfileFormAfterPreset() throws {
@@ -658,8 +670,8 @@ final class RecommendedViewsTests: XCTestCase {
             snapshots: ["kong/kong#8": teamOnly],
             now: now
         )
-        XCTAssertEqual(result, .scoped(allowed: [], evidenceComplete: true),
-                       "an org PR with no member author/reviewer is excluded, not included by team request")
+        XCTAssertEqual(result, .scoped(allowed: [], evidenceComplete: false),
+                       "a team request without a slug leaves the org's membership unknown, not a confident zero")
 
         var partial = PRSnapshot()
         partial.incompleteSources = [.reviews]
@@ -775,6 +787,7 @@ final class RecommendedViewsTests: XCTestCase {
         repo: String,
         number: Int,
         requested: [String] = [],
+        teamRequested: Bool = false,
         reviewedBy: [String] = [],
         reviewsComplete: Bool = true
     ) -> MonitorPRObservation {
@@ -804,13 +817,20 @@ final class RecommendedViewsTests: XCTestCase {
             case .reviewThreads:
                 payload.reviewThreads = []
             case .reviewRequests:
+                var requests = requested.enumerated().map { index, login in
+                    MonitorReviewRequest(
+                        id: "REQ\(number)-\(index)", targetType: .user, login: login,
+                        nodeID: nil, isViewer: false, requestedAt: now
+                    )
+                }
+                if teamRequested {
+                    requests.append(MonitorReviewRequest(
+                        id: "REQ\(number)-team", targetType: .team, login: "gateway",
+                        nodeID: nil, isViewer: false, requestedAt: now
+                    ))
+                }
                 payload.reviewRequests = MonitorReviewRequestSnapshot(
-                    requests: requested.enumerated().map { index, login in
-                        MonitorReviewRequest(
-                            id: "REQ\(number)-\(index)", targetType: .user, login: login,
-                            nodeID: nil, isViewer: false, requestedAt: now
-                        )
-                    },
+                    requests: requests,
                     events: []
                 )
             case .conversationComments:
@@ -972,6 +992,39 @@ final class RecommendedViewsTests: XCTestCase {
             openSetComplete: true
         ).views[0]
         XCTAssertFalse(view.membershipKnown, "one unread candidate keeps the scoped view's membership unknown")
+        XCTAssertTrue(view.prs.isEmpty)
+    }
+
+    func testRuntimeScopedViewTreatsTeamRequestWithoutRosterEvidenceAsUnknown() async throws {
+        let rows = [runtimeRow(repo: "kong/kong", number: 7, author: "stranger")]
+        let observations = [
+            runtimeObservation(repo: "kong/kong", number: 7, teamRequested: true)
+        ]
+        let entries = observations.enumerated().map { index, observation in
+            runtimeEntry(observation, nodeID: "PR_\(rows[index].number)")
+        }
+        let subject = SavedViewsRuntime()
+        await subject.record(
+            outcome: MonitorSnapshotOutcome(
+                observations: observations,
+                captures: entries.map { $0.1 },
+                deferralReason: nil
+            ),
+            prs: entries.map { $0.0 },
+            at: now
+        )
+
+        let view = subject.evaluation(
+            views: [scopedBlockedDefinition()],
+            snapshot: runtimeSnapshot(rows),
+            viewer: ViewerContext(login: "viewer"),
+            teamContext: teamContext(org: "kong", slug: "gateway", members: ["ann"]),
+            now: now,
+            calendar: Calendar(identifier: .gregorian),
+            openSetComplete: true
+        ).views[0]
+        XCTAssertFalse(view.membershipKnown,
+                       "a Team review request with no slug does not establish roster membership")
         XCTAssertTrue(view.prs.isEmpty)
     }
 }

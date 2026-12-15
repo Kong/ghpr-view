@@ -67,7 +67,11 @@ enum SavedViewTeamScopeMatcher {
                 continue
             }
             if snapshot.incompleteSources.contains(.reviewRequests)
-                || snapshot.incompleteSources.contains(.reviews) {
+                || snapshot.incompleteSources.contains(.reviews)
+                || snapshot.hasTeamReviewRequest {
+                // A team request without a slug is not membership evidence: the roster could
+                // still contain a reviewer we cannot name, so this round stays unknown rather
+                // than reporting a confident zero for the org.
                 evidenceComplete = false
             }
         }

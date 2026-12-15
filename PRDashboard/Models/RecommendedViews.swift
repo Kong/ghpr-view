@@ -72,6 +72,24 @@ enum RecommendedViews {
         }
     }
 
+    /// Undoes what a team preset wrote onto the two rule-derived built-ins, so a new-profile form
+    /// that switches Team → Personal does not carry the team SLA or scope into a personal profile.
+    /// Only those two built-ins are touched; every other view and its content stay as they are.
+    static func neutralizingTeamPreset(
+        in views: [SavedViewDefinition],
+        catalog: [SavedViewDefinition] = BuiltinViews.definitions
+    ) -> [SavedViewDefinition] {
+        let canonical = Dictionary(uniqueKeysWithValues: catalog.map { ($0.id, $0) })
+        return views.map { view in
+            guard view.id == BuiltinViews.unassignedID || view.id == BuiltinViews.blockedID,
+                  let original = canonical[view.id] else { return view }
+            var reset = view
+            reset.blockerRules = original.blockerRules
+            reset.teamScope = nil
+            return reset
+        }
+    }
+
     /// The draft with the preset's views pinned in order. Every other definition is kept, and
     /// pinning is the only field that changes on any definition other than the team SLA on the
     /// rule-derived team views.
