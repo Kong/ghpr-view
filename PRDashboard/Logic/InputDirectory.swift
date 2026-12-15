@@ -11,12 +11,18 @@ struct OpenMilestone: Equatable {
 }
 
 /// What one of the Settings fields could not be refreshed from.
-struct InputDirectoryFailure: Error, Equatable {
+///
+/// Carries a sentence a person can read, and reports it as `localizedDescription` too: the pages
+/// concatenate that into their own sentence, and a generic "operation couldn't be completed" would
+/// say nothing about which read failed.
+struct InputDirectoryFailure: Error, Equatable, LocalizedError {
     var message: String
 
     init(_ message: String) {
         self.message = message
     }
+
+    var errorDescription: String? { message }
 }
 
 /// The three GitHub directory reads the Settings fields can ask for, remembered per account.

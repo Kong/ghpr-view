@@ -1992,9 +1992,15 @@ final class MilestoneIdentifierTests: XCTestCase {
         model.beginEdit("release")
         XCTAssertEqual(model.milestoneSuggestions, [], "nothing has been collected for Kong/kong")
 
-        model.editor?.milestoneRepo = "Kong/other"
+        // The field is the way in: the repository has to be typed and confirmed before anything is
+        // offered for it, which is the same gate the person goes through.
+        model.setMilestoneRepositoryName("other")
+        model.confirmMilestoneRepository()
+        XCTAssertEqual(model.editor?.milestoneRepo, "Kong/other")
         XCTAssertEqual(model.milestoneSuggestions, ["aigw-2.4.1", "aigw-2.5.0"],
                        "the list is for the repository the field names now")
+        XCTAssertEqual(model.editor?.milestoneIdentifier, "",
+                       "the milestone chosen for the previous repository went with it")
 
         model.chooseMilestoneSuggestion("aigw-2.5.0")
         model.commitEditing()
