@@ -342,16 +342,20 @@ struct ProfileDraft: Equatable, Sendable {
     /// the id it already has, and only the fields a draft owns are compared.
     ///
     /// Two exemptions, both about files that were valid before this edit:
-    /// - the profile the draft names is never its own collision, so a form can hand in the whole
-    ///   list it is showing;
+    /// - the profile being edited is never its own collision, so a form can hand in the whole list
+    ///   it is showing. That profile is `current.id`, not `draft.id`: the store finds the row by
+    ///   the id it was asked to edit, and a draft carrying somebody else's id must not exempt that
+    ///   other row — renaming `one` to `two`'s name has to be a collision;
     /// - a name that did not change is not checked at all. Profiles written before names were
     ///   kept apart may legitimately share one, and changing an accent must not be refused because
     ///   of a name the person is not touching.
     func editViolations(against profiles: [Profile], current: Profile? = nil) -> [ProfileViolation] {
         var violations: [ProfileViolation] = []
-        if !isValidName { violations.append(.invalidName(id)) }
+        // The profile the violation is about is the one being edited, so its id names the message.
+        let targetID = current?.id ?? id
+        if !isValidName { violations.append(.invalidName(targetID)) }
         let nameChanged = current.map { $0.name != name } ?? true
-        if nameChanged, profiles.contains(where: { $0.id != id && $0.name == name }) {
+        if nameChanged, profiles.contains(where: { $0.id != targetID && $0.name == name }) {
             violations.append(.duplicateName(name))
         }
         return violations

@@ -1219,6 +1219,52 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertEqual(snapshot.document.profile(id: "one")?.name, "Kong")
     }
 
+    /// The row an edit changes comes from the id the store was asked to edit, so a draft carrying
+    /// somebody else's id must not lend that row's name an exemption: renaming `one` to `two`'s
+    /// name is a collision even when the draft says it is `two`.
+    func testAnEditCannotBorrowAnExemptionFromAForeignDraftIdentifier() throws {
+        let store = store()
+        let seeded = try store.applyProfiles(
+            ProfilesDocument(
+                activeProfileID: "one",
+                profiles: [
+                    Profile(id: "one", name: "One", kind: .personal),
+                    Profile(id: "two", name: "Two", kind: .personal),
+                ]
+            ),
+            expectedRevision: 0
+        )
+
+        XCTAssertThrowsError(
+            try store.updateProfile(
+                id: "one",
+                draft: ProfileDraft(id: "two", name: "Two", kind: .personal),
+                expectedRevision: seeded.revision
+            )
+        ) { error in
+            guard case ProfilesStoreError.invalidProfile(let violations) = error else {
+                return XCTFail("expected violations, got \(error)")
+            }
+            XCTAssertTrue(violations.contains(.duplicateName("Two")))
+        }
+        XCTAssertEqual(store.snapshot(), seeded, "a refused edit writes nothing")
+
+        // The same rule for the message: an invalid name is reported against the row being edited,
+        // not against whichever id the draft happened to carry.
+        XCTAssertThrowsError(
+            try store.updateProfile(
+                id: "one",
+                draft: ProfileDraft(id: "two", name: " ", kind: .personal),
+                expectedRevision: seeded.revision
+            )
+        ) { error in
+            guard case ProfilesStoreError.invalidProfile(let violations) = error else {
+                return XCTFail("expected violations, got \(error)")
+            }
+            XCTAssertTrue(violations.contains(.invalidName("one")))
+        }
+    }
+
     /// The identifier and the name collide independently: a package whose id is free but whose
     /// name is already in the list must still come in with a different name, or the list shows two
     /// identical names and nobody can tell them apart.
