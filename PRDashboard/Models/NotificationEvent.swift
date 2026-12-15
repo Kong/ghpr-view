@@ -94,7 +94,9 @@ struct NotificationEvent: Codable, Equatable, Identifiable, Sendable {
     /// this field existed still decodes, and so a synthetic event can fall back to `id`.
     var sourceEventID: String?
     let pr: NotificationEventPR
-    let triggeredAt: Date
+    /// When this change was delivered. A record first intercepted and only later sent takes the
+    /// delivery's own moment once it arrives; see `NotificationEventLedger.record`.
+    var triggeredAt: Date
     let reason: NotificationEventReason
     /// The rule that decided deliverability, in words a person can read.
     var ruleHit: String?

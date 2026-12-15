@@ -157,6 +157,7 @@ struct NotificationEventLedger: Codable, Equatable, Sendable {
         if let index = events.firstIndex(where: { $0.id == event.id }) {
             var merged = events[index]
             var deliveries = merged.deliveries
+            let wasDelivered = deliveries.contains { $0.outcome.isSent }
             for incoming in event.deliveries {
                 if let existing = deliveries.firstIndex(where: { $0.channel == incoming.channel }) {
                     // A channel that already delivered is evidence the person was told; a later
@@ -171,6 +172,13 @@ struct NotificationEventLedger: Codable, Equatable, Sendable {
                 }
             }
             merged.deliveries = deliveries
+            // Notified's time is when the person was actually told. A record first intercepted and
+            // only later delivered keeps its first real receipt's moment — the interception was not a
+            // notification. Once a record has been delivered, a second channel or a later suppression
+            // leaves that confirmed moment alone.
+            if !wasDelivered, deliveries.contains(where: { $0.outcome.isSent }) {
+                merged.triggeredAt = event.triggeredAt
+            }
             if merged.ruleHit == nil { merged.ruleHit = event.ruleHit }
             // A freshly recorded event defaults to `.active`; that default must never close a row an
             // earlier cache fact already resolved. Only a concrete resolution overrides, and the next

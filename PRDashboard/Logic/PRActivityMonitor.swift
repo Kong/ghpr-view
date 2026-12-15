@@ -2297,6 +2297,7 @@ final class PRActivityMonitor: ObservableObject {
         let outcome = NotificationDeliveryRecord.Outcome.sent(receipt: receipt.messageTimestamp ?? batch.id)
         let eventsByID = Dictionary(state.events.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let delivery = NotificationDeliveryRecord(channel: channelName, outcome: outcome)
+        let reasonsByEventID = sourceReasonsByEventID(in: state)
         // Only the events the channel actually covered, attributed by the event's own PR. An event
         // that was already announced, filtered by a rule, or removed before sending is not in
         // `coveredEventIDs` and must never be rewritten as `sent`; and a covered event belongs to the
@@ -2311,19 +2312,39 @@ final class PRActivityMonitor: ObservableObject {
             guard let monitored = state.monitoredPRs.first(where: { $0.prNodeID == entry.prNodeID }) else { continue }
             let eventIDs = coveredByPR[entry.prNodeID] ?? []
             guard !eventIDs.isEmpty else { continue }
-            events.append(contentsOf: notificationEvents(
-                forEventIDs: eventIDs,
-                prNodeID: entry.prNodeID,
-                monitored: monitored,
-                reason: notificationReason(for: entry.reasons),
-                ruleHit: entry.reasons.map(\.rawValue).sorted().joined(separator: ", "),
-                delivery: delivery,
-                at: date,
-                eventsByID: eventsByID
-            ))
+            // One record per source event, each classified by the action item that names it. An entry
+            // merges the PR's action kinds — a CI failure and a review request can ship in one batch —
+            // so `entry.reasons` would stamp the CI heading onto the review-request event and give it a
+            // ledger key that never matches the record the same source got when it was suppressed.
+            for eventID in eventIDs {
+                let reasons = reasonsByEventID[eventID] ?? entry.reasons
+                events.append(contentsOf: notificationEvents(
+                    forEventIDs: [eventID],
+                    prNodeID: entry.prNodeID,
+                    monitored: monitored,
+                    reason: notificationReason(for: reasons),
+                    ruleHit: reasons.map(\.rawValue).sorted().joined(separator: ", "),
+                    delivery: delivery,
+                    at: date,
+                    eventsByID: eventsByID
+                ))
+            }
         }
         guard !events.isEmpty else { return }
         record(events, date, state.account)
+    }
+
+    /// Each upstream source event's own reasons, taken from the action item that names it. This is the
+    /// same item the suppression path reads, so one source keeps one ledger key across observation,
+    /// interception and delivery.
+    private func sourceReasonsByEventID(in state: PRActivityAccountState) -> [String: [PRActionReason]] {
+        var result: [String: [PRActionReason]] = [:]
+        for item in state.actionItems {
+            for eventID in item.eventIDs {
+                result[eventID, default: []].append(contentsOf: item.reasons)
+            }
+        }
+        return result
     }
 
     private func mark(

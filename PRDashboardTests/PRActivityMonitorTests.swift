@@ -1366,6 +1366,43 @@ final class PRActivityMonitorTests: XCTestCase {
                        "A covered event attaches to its own PR, not the entry that is iterating")
     }
 
+    /// One `DigestEntry` merges every action kind it holds for a PR, so a CI failure and a review
+    /// request ship in one batch. Each source event must still be filed under the reason of the item
+    /// that names it — otherwise the review-request event would be recorded as `ci_failed` and lose the
+    /// ledger key it already had when the same source was intercepted.
+    func testEachSourceEventKeepsTheReasonOfItsOwnActionItemInAMergedBatch() async throws {
+        let ciEvent = storedEvent(id: "evt-ci", kind: .ciCheckFailed)
+        let reviewEvent = storedEvent(id: "evt-review", kind: .reviewRequested)
+        var state = PRActivityAccountState(
+            account: MonitorAccountKey(endpoint: "", viewerNodeID: viewer.nodeID, login: viewer.login),
+            updatedAt: now
+        )
+        state.events = [ciEvent, reviewEvent]
+        state.actionItems = [
+            makeItem(id: "item-ci", reason: .authoredPRCIFailure, action: .fixCI, eventIDs: [ciEvent.id]),
+            makeItem(id: "item-review", reason: .reviewRequestedDirectly, action: .review, eventIDs: [reviewEvent.id])
+        ]
+        state.monitoredPRs = [makeMonitoredPR()]
+
+        let channel = deliveredChannel()
+        let (monitor, _) = makeMonitor(configuration: .default, channels: [channel])
+        var recorded: [NotificationEvent] = []
+        monitor.onNotificationDecisions = { events, _, _ in recorded.append(contentsOf: events) }
+        monitor.setStateForTesting(state, viewer: viewer)
+
+        monitor.runDigestForTesting()
+        await waitForDelivery(channel)
+
+        XCTAssertEqual(Set(recorded.compactMap(\.sourceEventID)), ["evt-ci", "evt-review"], "Both kinds ship in one batch")
+        let ciRecord = try XCTUnwrap(recorded.first { $0.sourceEventID == "evt-ci" })
+        let reviewRecord = try XCTUnwrap(recorded.first { $0.sourceEventID == "evt-review" })
+        XCTAssertEqual(ciRecord.reason, .ciFailed)
+        XCTAssertEqual(reviewRecord.reason, .reviewRequested, "The review request keeps its own heading")
+        XCTAssertEqual(reviewRecord.id, "PR_42|review_requested|evt-review",
+                       "and the ledger key its suppression record would already have")
+        XCTAssertNotEqual(ciRecord.reason, reviewRecord.reason)
+    }
+
     /// A slow channel can return after the person switched both monitor and recorder to another
     /// account. The receipt must land in the sending account's ledger, and its batch/announced
     /// bookkeeping must persist to the sending account — never the account now bound, whose ledger,

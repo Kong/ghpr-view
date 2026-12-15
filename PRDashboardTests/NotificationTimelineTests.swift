@@ -293,6 +293,23 @@ final class NotificationTimelineTests: XCTestCase {
         XCTAssertEqual(ledger.timeline().notified.count, 1)
     }
 
+    /// Notified's time is when the person was actually told. A record intercepted first and delivered
+    /// later must show the delivery moment; a second channel or a later suppression leaves it alone.
+    func testTheFirstRealDeliverySetsTheNotifiedTime() {
+        var ledger = NotificationEventLedger()
+        ledger.record(event("a", at: at(0), sent: false, suppression: .focusMute), now: at(0))
+        ledger.record(event("a", at: at(300), sent: true), now: at(300))
+
+        XCTAssertEqual(ledger.events[0].triggeredAt, at(300), "an interception is not a notification")
+        XCTAssertEqual(ledger.timeline().notified.first?.triggeredAt, at(300))
+
+        // A later channel, then a later suppression: the confirmed moment stays.
+        ledger.record(event("a", at: at(400), sent: true), now: at(400))
+        ledger.record(event("a", at: at(500), sent: false, suppression: .mutePR), now: at(500))
+        XCTAssertEqual(ledger.events[0].triggeredAt, at(300))
+        XCTAssertEqual(ledger.timeline().notified.first?.triggeredAt, at(300))
+    }
+
     /// A freshly recorded event defaults to `.active`; that default must never reopen a row an earlier
     /// cache fact already resolved. A concrete resolution still overrides, and the next pass re-judges.
     func testAnActiveRecordDoesNotClobberAnExistingResolution() {
