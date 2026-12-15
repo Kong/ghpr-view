@@ -428,13 +428,60 @@ final class MilestoneSectionsTests: XCTestCase {
         XCTAssertEqual(membership?.map(\.number), [1], "the answered observation is the one that counts")
     }
 
+    /// `membershipRows` guards `nil` at its own entry, so a test through it would pass even before the
+    /// fix. Drive the real production path — `evaluation.membershipKnown` — so the difference between
+    /// "no snapshot" (unknown) and "an empty snapshot" (a known zero) is what is actually asserted.
     @MainActor
     func testNoSnapshotIsUnknownButAnEmptySnapshotIsAKnownZero() {
-        XCTAssertNil(SavedViewsBridge.membershipRows(of: milestonesView, in: nil),
-                     "no read is not an empty view")
+        let unknown = SavedViewsBridge.evaluation(
+            views: [milestonesView], snapshot: nil, incompleteSources: []
+        ).views.first { $0.id == BuiltinViews.milestonesID }
+        XCTAssertEqual(unknown?.membershipKnown, false, "no read is not an empty view")
+
         let empty = snapshot(authored: [], merged: [])
-        XCTAssertEqual(SavedViewsBridge.membershipRows(of: milestonesView, in: empty)?.count, 0,
-                       "a read with no rows is a real answer")
+        let known = SavedViewsBridge.evaluation(
+            views: [milestonesView], snapshot: empty, incompleteSources: []
+        ).views.first { $0.id == BuiltinViews.milestonesID }
+        XCTAssertEqual(known?.membershipKnown, true, "a read with no rows is a real answer")
+        XCTAssertEqual(known?.prs.count, 0, "and that answer is zero pull requests")
+    }
+
+    /// Folding a title-only twin into the numbered binding must not undo the rename the cache read:
+    /// the numbered side carries the `effectiveTitle`, the twin still names the old spelling.
+    func testAFoldedTitleOnlyTwinKeepsTheRenamedTitle() {
+        let result = MilestoneSections.build(
+            rows: [row(1, milestone: "3.10.0 GA"), row(2, milestone: "3.10.0")],
+            tracked: [
+                .init(repository: "Kong/kong", title: "3.10.0", number: 9),
+                .init(repository: "Kong/kong", title: "3.10.0")
+            ],
+            progress: ["Kong/kong#9": progress("Kong/kong", "3.10.0 GA", dueOn: day(5))]
+        )
+        XCTAssertEqual(result.sections.count, 1, "the numbered and title-only bindings are one milestone")
+        XCTAssertEqual(result.sections[0].title, "3.10.0 GA", "the cache's renamed title survives the fold")
+        XCTAssertEqual(result.sections[0].rows.map(\.number).sorted(), [1, 2],
+                       "rows collected under either spelling stay in the section")
+    }
+
+    /// One placeable row and one whose milestone evidence never answered: the aggregate is unknown
+    /// because of the second, but the first is still a real section and keeps the round's judgement —
+    /// the panel draws its stage/actor from here even while the total is reported as incomplete.
+    func testAnUngroupableRowDoesNotRobTheKnownSectionOfItsJudgement() {
+        let known = row(1, milestone: "3.10.0")
+        let ungroupable = row(2, milestone: nil, evidenceKnown: nil)
+        let evaluations: [String: SavedViewEvaluationInput] = [
+            "Kong/kong#1": SavedViewEvaluationInput(stageRaw: "ready", actorRaw: "reviewer", blockers: [])
+        ]
+        let result = MilestoneSections.build(
+            rows: [known, ungroupable],
+            tracked: [.init(repository: "Kong/kong", title: "3.10.0", number: 9)],
+            evaluations: evaluations
+        )
+        XCTAssertEqual(result.unplacedRowCount, 1, "the unread row is unknown, reported as unplaced")
+        XCTAssertEqual(result.sections.count, 1)
+        XCTAssertEqual(result.sections[0].rows.map(\.number), [1])
+        XCTAssertEqual(result.sections[0].rows[0].stageRaw, "ready", "the known row keeps its round's stage")
+        XCTAssertEqual(result.sections[0].rows[0].actorRaw, "reviewer")
     }
 
     func testAnUnreadableTrackedRepositoryIsReported() {

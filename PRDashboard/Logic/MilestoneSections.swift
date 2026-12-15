@@ -421,7 +421,13 @@ enum MilestoneSections {
             guard numbered.count == 1, let target = numbered.first, !unnumbered.isEmpty else { continue }
             for source in unnumbered {
                 guard let moving = builders[source], var destination = builders[target] else { continue }
-                destination.merge(moving, preferring: .incoming)
+                // The numbered binding is the display title: it carries the cache's `effectiveTitle`
+                // when a milestone was renamed. A title-only twin still names the milestone by its
+                // old spelling, so letting `.incoming` take the title would fold the rename back to
+                // the name the profile wrote before the read. Keep the numbered side's facts and take
+                // only the rows (observations, not a title preference) from the title-only twin.
+                destination.merge(moving, preferring: .existing)
+                destination.rows.append(contentsOf: moving.rows)
                 builders[target] = destination
                 builders.removeValue(forKey: source)
             }
