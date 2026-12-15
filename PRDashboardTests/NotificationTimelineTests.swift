@@ -145,7 +145,8 @@ final class NotificationTimelineTests: XCTestCase {
         let timeline = NotificationTimelineBuilder.build(events: [resolved, active])
         XCTAssertEqual(timeline.notified.map(\.id), ["b"])
         XCTAssertEqual(timeline.allEvents.map(\.id), ["b"])
-        XCTAssertEqual(timeline.resolved.map(\.id), ["a"])
+        XCTAssertEqual(timeline.notifiedResolved.map(\.id), ["a"])
+        XCTAssertEqual(timeline.allResolved.map(\.id), ["a"])
     }
 
     func testANewerActiveEventReopensTheGroupItBelongsTo() {
@@ -156,7 +157,48 @@ final class NotificationTimelineTests: XCTestCase {
         let timeline = NotificationTimelineBuilder.build(events: [older, newer])
         XCTAssertEqual(timeline.notified.count, 1)
         XCTAssertFalse(timeline.notified[0].resolution.isResolved)
-        XCTAssertTrue(timeline.resolved.isEmpty)
+        XCTAssertTrue(timeline.notifiedResolved.isEmpty)
+        XCTAssertTrue(timeline.allResolved.isEmpty)
+    }
+
+    // MARK: - Resolved keeps the range's own grouping
+
+    func testAResolvedCardInNotifiedCountsOnlyTheEventThatReachedThePerson() throws {
+        // A held-back event five minutes before a delivered one, same pull request and reason, and the
+        // pull request is gone now. Resolving the card must not let the held-back event back into what
+        // the person was told.
+        let heldBack = event("suppressed", at: at(0), sent: false, resolution: .resolved(.merged))
+        let delivered = event("delivered", at: at(300), resolution: .resolved(.merged))
+        let timeline = NotificationTimelineBuilder.build(events: [heldBack, delivered])
+
+        XCTAssertTrue(timeline.notified.isEmpty, "both events are closed, so the active section is empty")
+        let notified = try XCTUnwrap(timeline.notifiedResolved.first)
+        XCTAssertEqual(notified.id, "delivered", "a resolved notification is anchored on the delivery")
+        XCTAssertEqual(notified.count, 1, "the held-back event was never part of what reached the person")
+        XCTAssertEqual(notified.triggeredAt, at(300), "and it does not move the card's time")
+        XCTAssertEqual(notified.details.map(\.id), ["delivered"], "nor does it appear in the detail list")
+
+        let all = try XCTUnwrap(timeline.allResolved.first)
+        XCTAssertEqual(all.count, 2, "All events keeps both, so the suppression reason can still be read")
+        XCTAssertEqual(all.id, "suppressed", "the earliest recorded event anchors the All events card")
+    }
+
+    func testADigestClickResolvesAgainstTheRangeOnScreen() throws {
+        let heldBack = event("suppressed", at: at(0), sent: false)
+        let delivered = event("delivered", at: at(300))
+        let timeline = NotificationTimelineBuilder.build(events: [heldBack, delivered])
+
+        let notifiedCard = try XCTUnwrap(timeline.card(covering: ["delivered"], in: .notified))
+        XCTAssertEqual(notifiedCard.id, "delivered")
+        let allCard = try XCTUnwrap(timeline.card(covering: ["delivered"], in: .all))
+        XCTAssertEqual(allCard.id, "suppressed",
+                       "the two ranges anchor the same pull request on different events")
+        XCTAssertNotEqual(notifiedCard.id, allCard.id,
+                          "searching both sections at once is what made the click land on nothing")
+
+        XCTAssertNil(timeline.card(covering: ["suppressed"], in: .notified),
+                     "the held-back event has no card in the Notified range, so the click falls back")
+        XCTAssertNil(timeline.card(covering: ["nobody-covered-this"], in: .all))
     }
 
     // MARK: - Filters

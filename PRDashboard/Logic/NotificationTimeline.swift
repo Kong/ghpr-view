@@ -28,15 +28,18 @@ enum NotificationTimelineBuilder {
         let notifiedGroups = groups(in: visible.filter(\.wasSent), window: options.mergeWindow)
         let allGroups = groups(in: visible, window: options.mergeWindow)
 
-        let notifiedResolved = notifiedGroups.map(entry(from:))
-        let allResolved = allGroups.map(entry(from:))
+        let notifiedGroupsMapped = notifiedGroups.map(entry(from:))
+        let allGroupsMapped = allGroups.map(entry(from:))
 
         return NotificationTimeline(
-            notified: notifiedResolved.filter { !$0.resolution.isResolved },
-            allEvents: allResolved.filter { !$0.resolution.isResolved },
+            notified: notifiedGroupsMapped.filter { !$0.resolution.isResolved },
+            allEvents: allGroupsMapped.filter { !$0.resolution.isResolved },
             // Resolved keeps each section's own scope: a group the user was never told about is not
-            // "resolved notification", it is simply an event that stopped mattering.
-            resolved: allResolved.filter(\.resolution.isResolved)
+            // "resolved notification", it is simply an event that stopped mattering. Both are built
+            // from the grouping the section above them uses, so resolving a card cannot change its
+            // count, its date or its anchor in only one of the two ranges.
+            notifiedResolved: notifiedGroupsMapped.filter(\.resolution.isResolved),
+            allResolved: allGroupsMapped.filter(\.resolution.isResolved)
         )
     }
 

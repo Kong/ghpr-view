@@ -211,11 +211,40 @@ struct NotificationTimelineEntry: Equatable, Sendable, Identifiable {
     let details: [NotificationEvent]
 }
 
+/// Which half of the recorded timeline the list draws. "Notified" is what reached the person;
+/// "All events" also holds what was held back, and says why.
+enum NotificationTimelineRange: Hashable {
+    case notified
+    case all
+}
+
 struct NotificationTimeline: Equatable, Sendable {
     /// Groups with real delivery evidence, newest first.
     let notified: [NotificationTimelineEntry]
     /// Every group this build holds, newest first.
     let allEvents: [NotificationTimelineEntry]
-    /// Groups whose issue is gone, collected at the bottom and collapsed by default.
-    let resolved: [NotificationTimelineEntry]
+    /// Groups whose issue is gone, collected at the bottom and collapsed by default — for each range,
+    /// from that range's own grouping. A resolved *notification* counts and dates only what was
+    /// delivered; resolving a card must not let a held-back event rewrite what the person was told.
+    let notifiedResolved: [NotificationTimelineEntry]
+    let allResolved: [NotificationTimelineEntry]
+}
+
+extension NotificationTimeline {
+    /// The cards one range draws, active section first. Resolved keeps its own grouping, so a card
+    /// carries the same anchor on both sides of the divider.
+    func cards(in range: NotificationTimelineRange) -> [NotificationTimelineEntry] {
+        switch range {
+        case .notified: return notified + notifiedResolved
+        case .all: return allEvents + allResolved
+        }
+    }
+
+    /// The card that holds an event this batch delivered, looked for among the cards the range is
+    /// actually drawing. Two ranges can anchor the same pull request differently — Notified dates a
+    /// card from the event that reached the person, All events from the earliest one, held back or
+    /// not — so a click has to search the range on screen or it lands on nothing.
+    func card(covering covered: Set<String>, in range: NotificationTimelineRange) -> NotificationTimelineEntry? {
+        cards(in: range).first { !covered.isDisjoint(with: Set($0.eventIDs)) }
+    }
 }

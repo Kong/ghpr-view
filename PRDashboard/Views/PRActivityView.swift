@@ -1,13 +1,6 @@
 import SwiftUI
 import AppKit
 
-/// Which half of the recorded timeline the list draws. "Notified" is what reached the person,
-/// "All events" is everything the recorder decided — including what it held back and why.
-enum NotificationTimelineRange: Hashable {
-    case notified
-    case all
-}
-
 struct PRActivityActions {
     var observe: () -> Void
     var openURL: (URL) -> Void
@@ -413,13 +406,10 @@ struct PRActivityContent: View {
         timelineMode == .notified ? timeline.notified : timeline.allEvents
     }
 
-    /// Resolved cards follow the same range: a group the person was never told about is not a
-    /// resolved *notification*, it is an event that stopped mattering. `channels` is the recorded
-    /// evidence of delivery, so this asks the events rather than inventing a second rule.
+    /// Resolved cards follow the same range, and each range built its own: Notified counts and dates
+    /// only what reached the person, All events counts what was recorded, held back or not.
     private var listedResolved: [NotificationTimelineEntry] {
-        timelineMode == .notified
-            ? timeline.resolved.filter { !$0.channels.isEmpty }
-            : timeline.resolved
+        timelineMode == .notified ? timeline.notifiedResolved : timeline.allResolved
     }
 
     /// The ledger itself, unfiltered: the empty state and the "hidden" line describe what was
@@ -870,10 +860,11 @@ struct PRActivityContent: View {
     /// which is always on screen and says what the batch was about.
     private func scrollToNotification(_ proxy: ScrollViewProxy) {
         guard let batch = clickedBatch else { return }
-        let section = timeline
         let covered = Set(batch.coveredEventIDs)
-        let card = (section.allEvents + section.resolved)
-            .first { !covered.isDisjoint(with: Set($0.eventIDs)) }
+        // The cards on screen, not both sections: the two ranges anchor the same pull request on
+        // different events, so a batch the Notified range delivered has no card under the All events
+        // anchor and the scroll would land nowhere.
+        let card = timeline.card(covering: covered, in: timelineMode)
         if card?.resolution.isResolved == true {
             // The card lives in the collapsed section; opening it is what makes the scroll land on
             // the card rather than on the disclosure row above it.
