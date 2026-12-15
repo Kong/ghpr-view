@@ -151,6 +151,18 @@ enum SavedViewsBridge {
                 // candidate pool here would present every tracked pull request as blocked, ready,
                 // failing and a draft all at once. Unknown until the runtime has evaluated them.
                 return nil
+            case BuiltinViews.milestonesID:
+                // The aggregate is a section of its own: every open row whose milestone evidence
+                // answered with a title. A row whose evidence never answered (`milestoneKnown` nil,
+                // which an older cache always is) is not placed at all — filing it under a title kept
+                // only for display is how a removed milestone comes back — and one such row makes the
+                // whole membership unknown rather than a smaller, confident list.
+                guard let pool = openRows else { return nil }
+                guard pool.allSatisfy({ $0.milestoneKnown != nil }) else { return nil }
+                return pool.filter { row in
+                    guard row.milestoneKnown == true, let title = row.milestoneTitle else { return false }
+                    return !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
             default:
                 // A milestone view names the pull requests it contains — a repository and a
                 // milestone title — so its membership can be read off the tracked rows. A custom

@@ -20,6 +20,10 @@ struct SavedViewMilestoneProgress: Equatable, Sendable {
     let repository: String
     let title: String
     let dueOn: Date?
+    /// The milestone's own state as the read answered it. Optional and additive: an older reading
+    /// simply did not carry it, and "not read" must not become "still open" — the aggregate only
+    /// excludes a milestone whose state was *read* as closed.
+    let state: MilestoneSummary.State?
     // #18 can read these independently, so each may be unknown on its own. Unknown stays nil
     // rather than becoming a zero that would quietly move the percentage.
     let mergedCount: Int?
@@ -34,6 +38,7 @@ struct SavedViewMilestoneProgress: Equatable, Sendable {
         repository: String,
         title: String,
         dueOn: Date? = nil,
+        state: MilestoneSummary.State? = nil,
         mergedCount: Int?,
         openCount: Int?,
         closedUnmergedCount: Int? = nil,
@@ -42,6 +47,7 @@ struct SavedViewMilestoneProgress: Equatable, Sendable {
         self.repository = repository
         self.title = title
         self.dueOn = dueOn
+        self.state = state
         self.mergedCount = mergedCount
         self.openCount = openCount
         self.closedUnmergedCount = closedUnmergedCount

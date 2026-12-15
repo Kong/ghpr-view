@@ -145,6 +145,8 @@
 		A1000160 /* SavedViewsRailTransition.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000160 /* SavedViewsRailTransition.swift */; };
 		A1000161 /* SavedViewsRailTransitionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000161 /* SavedViewsRailTransitionTests.swift */; };
 		A1000120 /* SavedViewMilestones.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000120 /* SavedViewMilestones.swift */; };
+		M1000003 /* MilestoneSections.swift in Sources */ = {isa = PBXBuildFile; fileRef = M2000003 /* MilestoneSections.swift */; };
+		M1000004 /* MilestoneSectionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = M2000004 /* MilestoneSectionsTests.swift */; };
 		A1000140 /* SavedViewDetailJoin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000140 /* SavedViewDetailJoin.swift */; };
 		A1000150 /* SavedViewDetailJoinTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000150 /* SavedViewDetailJoinTests.swift */; };
 		A1000130 /* SavedViewMilestonesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000130 /* SavedViewMilestonesTests.swift */; };
@@ -395,6 +397,8 @@
 		A2000160 /* SavedViewsRailTransition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsRailTransition.swift; sourceTree = "<group>"; };
 		A2000161 /* SavedViewsRailTransitionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewsRailTransitionTests.swift; sourceTree = "<group>"; };
 		A2000120 /* SavedViewMilestones.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewMilestones.swift; sourceTree = "<group>"; };
+		M2000003 /* MilestoneSections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MilestoneSections.swift; sourceTree = "<group>"; };
+		M2000004 /* MilestoneSectionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MilestoneSectionsTests.swift; sourceTree = "<group>"; };
 		A2000140 /* SavedViewDetailJoin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewDetailJoin.swift; sourceTree = "<group>"; };
 		A2000150 /* SavedViewDetailJoinTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewDetailJoinTests.swift; sourceTree = "<group>"; };
 		A2000130 /* SavedViewMilestonesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewMilestonesTests.swift; sourceTree = "<group>"; };
@@ -599,6 +603,7 @@
 				S2000003 /* SavedViewSnapshotMapping.swift */,
 				A2000100 /* SavedViewsRuntime.swift */,
 				A2000120 /* SavedViewMilestones.swift */,
+				M2000003 /* MilestoneSections.swift */,
 				A2000140 /* SavedViewDetailJoin.swift */,
 				A2000160 /* SavedViewsRailTransition.swift */,
 			);
@@ -793,6 +798,7 @@
 				S2000004 /* SavedViewSnapshotMappingTests.swift */,
 				A2000110 /* SavedViewsRuntimeTests.swift */,
 				A2000130 /* SavedViewMilestonesTests.swift */,
+				M2000004 /* MilestoneSectionsTests.swift */,
 				A2000150 /* SavedViewDetailJoinTests.swift */,
 				A2000161 /* SavedViewsRailTransitionTests.swift */,
 			);
@@ -1110,6 +1116,7 @@
 				A1000100 /* SavedViewsRuntime.swift in Sources */,
 				A1000160 /* SavedViewsRailTransition.swift in Sources */,
 				A1000120 /* SavedViewMilestones.swift in Sources */,
+				M1000003 /* MilestoneSections.swift in Sources */,
 				A1000140 /* SavedViewDetailJoin.swift in Sources */,
 				A1000097 /* PRActivityMonitor.swift in Sources */,
 				A1000098 /* SlackNotificationClient.swift in Sources */,
@@ -1265,6 +1272,7 @@
 				A1000110 /* SavedViewsRuntimeTests.swift in Sources */,
 				A1000161 /* SavedViewsRailTransitionTests.swift in Sources */,
 				A1000130 /* SavedViewMilestonesTests.swift in Sources */,
+				M1000004 /* MilestoneSectionsTests.swift in Sources */,
 				A1000150 /* SavedViewDetailJoinTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

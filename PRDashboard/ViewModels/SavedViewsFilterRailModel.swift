@@ -65,6 +65,9 @@ enum SavedViewsRail {
         case BuiltinViews.ciFailingID: return "xmark.circle.fill"
         case BuiltinViews.unassignedID: return "person.badge.clock"
         case BuiltinViews.draftsID: return "clock.fill"
+        // A milestone's own glyph: the flag marks a dated target, which is what the section header
+        // counts down to, and it is not the `All` list's or any rule-derived view's symbol.
+        case BuiltinViews.milestonesID: return "flag.fill"
         default: return "exclamationmark.triangle.fill"
         }
     }

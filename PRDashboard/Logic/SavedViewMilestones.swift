@@ -66,6 +66,9 @@ extension SavedViewMilestoneProgress {
             repository: summary.repoFullName,
             title: summary.title,
             dueOn: summary.dueOn,
+            // Kept so the aggregate can tell a milestone that was read as closed from one whose
+            // state was never read. Dropping it here is how a closed milestone keeps a section.
+            state: summary.state,
             mergedCount: summary.mergedCount,
             openCount: summary.openCount,
             closedUnmergedCount: summary.closedUnmergedCount,
@@ -180,6 +183,54 @@ extension SavedViewDefinition {
 
 @MainActor
 extension SavedViewsRuntime {
+    /// The milestone cache as `owner/repo#number` keys — the shape the aggregate takes.
+    ///
+    /// `progress(for:)` answers per view id, which is right for a single milestone view and wrong for
+    /// the aggregate: it groups many milestones, and a view id says nothing about which milestone a
+    /// reading belongs to. The cache is already keyed by the milestone itself, so the aggregate reads
+    /// those keys directly rather than re-deriving them from bindings.
+    func milestoneProgressByMilestoneKey() -> [String: SavedViewMilestoneProgress] {
+        milestoneCache.entries.mapValues(\.progress)
+    }
+
+    /// The `builtin-milestones` sections from what this build already holds.
+    ///
+    /// - Parameters:
+    ///   - profile: the active profile; its `.milestone` views are the tracked bindings.
+    ///   - snapshot: the local cache the panel already renders.
+    ///   - profileViewRows: rows the caller proved are fresh local hits of the profile's own views.
+    ///     Only fresh hits belong here: a stale hit would put a pull request under a milestone it has
+    ///     since left.
+    ///   - observationRound: the collection round of an observation, when the caller counts rounds,
+    ///     used only to break `updatedAt` ties.
+    ///   - isBlocked: this round's blocking judgement, from the existing engine's output.
+    ///
+    /// Nothing here reads the network: rows come from the cache and counters from readings the app
+    /// has already made.
+    func milestoneSections(
+        profile: Profile?,
+        snapshot: LocalSnapshot?,
+        profileViewRows: [LocalPRSnapshot] = [],
+        observationRound: (LocalPRSnapshot) -> Int? = { _ in nil },
+        isBlocked: (LocalPRSnapshot) -> Bool = { _ in false }
+    ) -> MilestoneSections.Result {
+        let tracked = (profile?.views ?? []).compactMap { view -> MilestoneSections.TrackedMilestone? in
+            guard view.kind == .milestone, let binding = view.source.milestone else { return nil }
+            return MilestoneSections.TrackedMilestone(
+                repository: binding.repo,
+                title: binding.title,
+                number: binding.number
+            )
+        }
+        return MilestoneSections.build(
+            rows: Self.allRows(in: snapshot) + profileViewRows,
+            tracked: tracked,
+            progress: milestoneProgressByMilestoneKey(),
+            observationRound: observationRound,
+            isBlocked: isBlocked
+        )
+    }
+
     /// Refreshes the counters for the milestones that need it, and leaves everything else untouched.
     ///
     /// A failed read changes nothing here: the previous numbers (if any) stay, with their original

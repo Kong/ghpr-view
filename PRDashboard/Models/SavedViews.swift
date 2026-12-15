@@ -553,10 +553,14 @@ enum BuiltinViews {
     static let ciFailingID = "builtin-ci-failing"
     static let unassignedID = "builtin-unassigned"
     static let draftsID = "builtin-drafts"
+    /// The aggregate over every milestone the cache and the profile can name (#59). Not a section of
+    /// the tracked pull requests like the four above: its members are the open rows whose milestone
+    /// evidence answered, and its shape is a section per milestone.
+    static let milestonesID = "builtin-milestones"
 
     static let orderedIDs = [
         authoredID, reviewRequestedID, mentionsID,
-        blockedID, readyID, ciFailingID, unassignedID, draftsID
+        blockedID, readyID, ciFailingID, unassignedID, draftsID, milestonesID
     ]
 
     static var definitions: [SavedViewDefinition] {
@@ -673,6 +677,21 @@ enum BuiltinViews {
                     excludeWeekendsForStaleness: true
                 ),
                 refreshPolicy: ViewRefreshPolicy(mode: .onDemand)
+            ),
+            SavedViewDefinition(
+                id: milestonesID,
+                name: "Milestones",
+                icon: "flag",
+                kind: .builtin,
+                source: SavedViewSource(query: ""),
+                blockerRules: ViewBlockerRules(
+                    staleHours: 48,
+                    treatDraftAsBlocked: false,
+                    excludeWeekendsForStaleness: true
+                ),
+                // Not pinned by default: a new built-in must not take a slot the user already chose.
+                // Recommended Views (#61) is where it is offered as part of a preset.
+                refreshPolicy: ViewRefreshPolicy(mode: .onDemand)
             )
         ]
     }
@@ -692,6 +711,7 @@ enum BuiltinViews {
         case ciFailingID: return "savedViews.builtin.ciFailing"
         case unassignedID: return "savedViews.builtin.unassigned"
         case draftsID: return "savedViews.builtin.drafts"
+        case milestonesID: return "savedViews.builtin.milestones"
         default: return nil
         }
     }

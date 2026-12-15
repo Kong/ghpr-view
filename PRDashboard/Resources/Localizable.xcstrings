@@ -2271,6 +2271,23 @@
         }
       }
     },
+    "savedViews.builtin.milestones": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Milestones"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "里程碑"
+          }
+        }
+      }
+    },
     "savedViews.builtin.ready": {
       "extractionState": "manual",
       "localizations": {
