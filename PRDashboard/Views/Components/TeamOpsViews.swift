@@ -21,7 +21,7 @@ struct TeamOpsSetup: Equatable, Sendable {
     let hasConfiguredRoster: Bool
     /// How many members the saved roster resolves to right now.
     let memberCount: Int
-    /// Step 2: at least one of the Team recommended views is pinned and visible.
+    /// Step 2: at least one of the Team preset's team-only views is pinned and visible.
     let hasTeamViews: Bool
     let syncOutcome: TeamSyncOutcome
     let openSetComplete: Bool
@@ -36,6 +36,15 @@ struct TeamOpsSetup: Equatable, Sendable {
     var syncFailureReason: String? {
         if case .failed(let reason) = syncOutcome { return reason }
         return nil
+    }
+
+    /// Step 1 always opens Settings → Team.
+    var teamStepAction: TeamOpsOnboardingAction { .openTeamSettings }
+
+    /// Step 2 applies the preset only while it is pending. A completed step only opens
+    /// Settings → Views: re-applying there would reorder a draft the person already arranged.
+    var viewsStepAction: TeamOpsOnboardingAction {
+        hasTeamViews ? .openViewsSettings : .applyTeamViews
     }
 
     static func resolve(
@@ -56,7 +65,7 @@ struct TeamOpsSetup: Equatable, Sendable {
             !$0.login.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         let hasTeamViews = views.contains { view in
-            view.display.pinned && !view.isHidden && RecommendedViews.teamPresetIDs.contains(view.id)
+            view.display.pinned && !view.isHidden && RecommendedViews.teamOnlyPresetIDs.contains(view.id)
         }
         return TeamOpsSetup(
             isTeamProfile: profileKind == .team,
@@ -70,12 +79,21 @@ struct TeamOpsSetup: Equatable, Sendable {
     }
 }
 
+/// What an onboarding step's button does. Kept as a value so the choice is testable without
+/// rendering SwiftUI: a completed step only navigates, a pending step performs its action.
+enum TeamOpsOnboardingAction: Equatable, Sendable {
+    case openTeamSettings
+    case applyTeamViews
+    case openViewsSettings
+}
+
 struct TeamOpsView: View {
     /// Nil means the round has no summary for the active profile yet — a state, not an empty team.
     let summary: TeamOpsSummary?
     var setup: TeamOpsSetup? = nil
     var onOpenTeamSettings: () -> Void = {}
     var onApplyTeamViews: () -> Void = {}
+    var onOpenViewsSettings: () -> Void = {}
 
     var body: some View {
         Group {
@@ -128,7 +146,7 @@ struct TeamOpsView: View {
                 detail: "In Settings → Team, pick your Org and Team, or add members by login.",
                 isComplete: setup.hasConfiguredRoster,
                 buttonTitle: setup.hasConfiguredRoster ? "Open Settings → Team" : "Choose Team or add members",
-                action: onOpenTeamSettings,
+                action: action(for: setup.teamStepAction),
                 identifier: "team-ops-onboarding-step-team"
             )
             onboardingStep(
@@ -137,7 +155,7 @@ struct TeamOpsView: View {
                 detail: "Applies the Team preset to the Views draft (Milestones, Unassigned, Blocked). Press Save there to keep it.",
                 isComplete: setup.hasTeamViews,
                 buttonTitle: setup.hasTeamViews ? "Open Settings → Views" : "Apply Team Recommended Views",
-                action: onApplyTeamViews,
+                action: action(for: setup.viewsStepAction),
                 identifier: "team-ops-onboarding-step-views"
             )
             if setup.hasConfiguredRoster, setup.memberCount == 0, let reason = setup.syncFailureReason {
@@ -149,6 +167,14 @@ struct TeamOpsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("team-ops-onboarding")
+    }
+
+    private func action(for step: TeamOpsOnboardingAction) -> () -> Void {
+        switch step {
+        case .openTeamSettings: return onOpenTeamSettings
+        case .applyTeamViews: return onApplyTeamViews
+        case .openViewsSettings: return onOpenViewsSettings
+        }
     }
 
     private func onboardingStep(

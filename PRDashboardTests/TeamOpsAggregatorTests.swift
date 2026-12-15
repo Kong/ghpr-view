@@ -1388,4 +1388,39 @@ final class TeamOpsSetupTests: XCTestCase {
         XCTAssertFalse(result.needsOnboarding)
         XCTAssertFalse(result.hasPullRequests)
     }
+
+    func testPinningOnlyMilestonesIsNotTeamViews() {
+        let onlyMilestones = BuiltinViews.normalized([]).map { view -> SavedViewDefinition in
+            var copy = view
+            copy.display.pinned = view.id == BuiltinViews.milestonesID
+            return copy
+        }
+        let result = setup(
+            context: TeamContext(
+                memberSource: .manual,
+                members: [TeamMemberEntry(login: "alice")]
+            ),
+            views: onlyMilestones
+        )
+        XCTAssertFalse(result.hasTeamViews, "the Personal preset pins Milestones too")
+        XCTAssertTrue(result.needsOnboarding)
+        XCTAssertEqual(result.viewsStepAction, .applyTeamViews)
+    }
+
+    func testCompletedViewsStepOnlyOpensSettingsAndNeverReappliesThePreset() {
+        let withTeamViewsButNoRoster = setup(
+            context: TeamContext(memberSource: .manual, members: []),
+            views: teamViews
+        )
+        XCTAssertTrue(withTeamViewsButNoRoster.needsOnboarding)
+        XCTAssertTrue(withTeamViewsButNoRoster.hasTeamViews)
+        XCTAssertFalse(withTeamViewsButNoRoster.hasConfiguredRoster)
+        XCTAssertEqual(withTeamViewsButNoRoster.teamStepAction, .openTeamSettings)
+        XCTAssertEqual(withTeamViewsButNoRoster.viewsStepAction, .openViewsSettings,
+                       "a completed step only navigates; it must not reorder the draft again")
+
+        let pending = setup(context: TeamContext(memberSource: .manual, members: []))
+        XCTAssertEqual(pending.viewsStepAction, .applyTeamViews)
+        XCTAssertEqual(pending.teamStepAction, .openTeamSettings)
+    }
 }

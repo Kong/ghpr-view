@@ -57,7 +57,8 @@ struct SavedViewWorkspaceView: View {
                     summary: model.teamOps(for: currentViewID),
                     setup: model.teamOpsSetup,
                     onOpenTeamSettings: { actions.openSettingsTab(.team) },
-                    onApplyTeamViews: actions.applyTeamRecommendedViews
+                    onApplyTeamViews: actions.applyTeamRecommendedViews,
+                    onOpenViewsSettings: { actions.openSettingsTab(.views) }
                 )
                     .accessibilityIdentifier("workspace-team-ops")
             } else {

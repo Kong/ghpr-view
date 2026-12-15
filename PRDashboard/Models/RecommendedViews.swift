@@ -63,6 +63,13 @@ enum RecommendedViews {
         BuiltinViews.blockedID
     ]
 
+    /// The Team preset's views the Personal preset never pins. Pinning `Milestones` alone is not
+    /// evidence that a team has its team views: the personal recommendation includes it too.
+    static let teamOnlyPresetIDs: Set<String> = [
+        BuiltinViews.unassignedID,
+        BuiltinViews.blockedID
+    ]
+
     /// Undoes what a team preset wrote onto the two rule-derived built-ins, so a new-profile form
     /// that switches Team → Personal does not carry the team SLA or scope into a personal profile.
     /// Only those two built-ins are touched; every other view and its content stay as they are.

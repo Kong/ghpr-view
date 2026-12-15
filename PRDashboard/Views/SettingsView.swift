@@ -89,13 +89,65 @@ final class SettingsNavigation: ObservableObject {
     /// than inherit whatever the last visit's draft happened to be.
     func releaseViewsModel() { storedViewsModel = nil }
 
-    /// Bumped when another surface (Team Ops' setup guide) asks Settings → Views to apply the
-    /// Team recommended preset to the open draft. The Settings window consumes this once; it
-    /// never writes until the person presses Save.
-    @Published private(set) var recommendedViewsRequest = 0
+    /// A one-shot request from Team Ops' setup guide to apply the Team recommended preset to a
+    /// Team profile's Views draft. It names the profile that asked: the Settings window pins the
+    /// profile it opened for, and a preset run on another profile's draft would edit the wrong
+    /// one. The request stays here until it has been applied once, so closing and reopening
+    /// Settings never replays a request that already ran.
+    struct RecommendedViewsApplyRequest: Equatable, Sendable {
+        let profileID: String
+        let serial: Int
+    }
 
-    func requestApplyRecommendedViews() {
-        recommendedViewsRequest &+= 1
+    @Published private(set) var pendingRecommendedViewsApply: RecommendedViewsApplyRequest?
+
+    private var nextRecommendedViewsApplySerial = 0
+
+    func requestApplyRecommendedViews(profileID: String) {
+        nextRecommendedViewsApplySerial &+= 1
+        pendingRecommendedViewsApply = RecommendedViewsApplyRequest(
+            profileID: profileID,
+            serial: nextRecommendedViewsApplySerial
+        )
+    }
+
+    /// Clears the request once it has been handed to the draft it named. Only the request that is
+    /// still pending is cleared: a newer one is not cancelled by an older window.
+    func consumeRecommendedViewsApply(_ request: RecommendedViewsApplyRequest) {
+        guard pendingRecommendedViewsApply == request else { return }
+        pendingRecommendedViewsApply = nil
+    }
+}
+
+/// Applies Team Ops' one-shot recommended-views request to a Settings Views draft.
+///
+/// The request names the Team profile that asked. A Settings window pins the profile it opened
+/// for; when that is not the requested profile the draft on screen is left exactly as it is and
+/// the page says what happened, while the request stays in `SettingsNavigation` so a window
+/// opened for the requested profile can still apply it once.
+@MainActor
+enum RecommendedViewsApplyHandler {
+    enum Outcome: Equatable {
+        case noRequest
+        case waitingForDraft
+        case applied(profileID: String)
+        case profileMismatch(editingProfileID: String?)
+    }
+
+    static let mismatchMessage =
+        "These views belong to another profile. Close and reopen Settings on the team profile to apply its recommended views."
+
+    @discardableResult
+    static func handle(_ navigation: SettingsNavigation, model: SettingsViewsModel?) -> Outcome {
+        guard let request = navigation.pendingRecommendedViewsApply else { return .noRequest }
+        guard let model else { return .waitingForDraft }
+        guard model.editingProfileID == request.profileID else {
+            model.report(mismatchMessage)
+            return .profileMismatch(editingProfileID: model.editingProfileID)
+        }
+        model.applyRecommendedViews()
+        navigation.consumeRecommendedViewsApply(request)
+        return .applied(profileID: request.profileID)
     }
 }
 
@@ -634,7 +686,6 @@ struct SettingsContent: View {
     @StateObject private var viewsLeave = SettingsViewsLeaveGuard()
     @State private var showLeaveConfirmation = false
     @State private var viewsModel: SettingsViewsModel?
-    @State private var consumedRecommendedViewsRequest = 0
     /// The active profile's roster. Read on open and again whenever its page is selected, since the
     /// roster can change underneath the window.
     @StateObject private var teamMembers = SettingsTeamMembersModel()
@@ -740,8 +791,8 @@ struct SettingsContent: View {
                 profileSettings.leavePage()
             }
         }
-        .onChange(of: navigation.recommendedViewsRequest) { _ in
-            consumeRecommendedViewsRequest()
+        .onChange(of: navigation.pendingRecommendedViewsApply) { _ in
+            RecommendedViewsApplyHandler.handle(navigation, model: viewsModel)
         }
         .onAppear {
             let model = navigation.viewsModel(
@@ -774,7 +825,7 @@ struct SettingsContent: View {
             // still does. The wiring is one shared function (also driven by the tests) that only
             // connects them when both resolve to the same `profiles.json`.
             SettingsWindowSave.installReceipts(views: model, team: teamMembers, profiles: profileSettings)
-            consumeRecommendedViewsRequest()
+            RecommendedViewsApplyHandler.handle(navigation, model: viewsModel)
         }
         .sheet(isPresented: $showPATSwitchSheet) { patSwitchSheet }
         .confirmationDialog(
@@ -792,16 +843,6 @@ struct SettingsContent: View {
             actions.browser.openURL(url)
             return .handled
         })
-    }
-
-    /// Applies the Team recommended preset to the draft already held by this Settings window. An
-    /// existing uncommitted draft stays in place and is transformed in place; the request is
-    /// consumed once so reopening or switching tabs cannot re-apply it.
-    private func consumeRecommendedViewsRequest() {
-        let request = navigation.recommendedViewsRequest
-        guard request != consumedRecommendedViewsRequest else { return }
-        consumedRecommendedViewsRequest = request
-        viewsModel?.applyRecommendedViews()
     }
 
     /// Acts on the user's answer: write or drop the draft, then go where they wanted to go. A save
@@ -1972,6 +2013,10 @@ final class SettingsViewsModel: ObservableObject {
     /// cannot disagree with the write target, and switching the active profile leaves it unchanged.
     /// Nil when the store does not edit a named profile (the legacy single-file store).
     var editingProfileTitle: String? { store.editingProfileName }
+
+    /// The id of the profile this draft writes to, from the same pinned store the write uses.
+    /// Team Ops' apply request names a profile, and the page has to know whether this draft is it.
+    var editingProfileID: String? { store.editingProfileID }
 
     init(
         store: (any ViewsCatalogStore)? = nil,

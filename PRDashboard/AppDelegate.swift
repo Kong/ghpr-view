@@ -757,8 +757,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     self?.presentationCoordinator?.present(.settings(tab))
                 },
                 applyTeamRecommendedViews: { [weak self] in
-                    self?.settingsNavigation.requestApplyRecommendedViews()
-                    self?.presentationCoordinator?.present(.settings(.views))
+                    guard let self else { return }
+                    let activeProfileID = self.profileStore.snapshot().document.activeProfileID
+                    self.settingsNavigation.requestApplyRecommendedViews(profileID: activeProfileID)
+                    self.presentationCoordinator?.present(.settings(.views))
                 }
             ),
             reusing: &savedViewsWorkspaceWindow,

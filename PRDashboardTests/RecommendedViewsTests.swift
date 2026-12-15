@@ -271,11 +271,59 @@ final class RecommendedViewsTests: XCTestCase {
     }
 
     @MainActor
-    func testTeamOpsApplyRequestTargetsTheSettingsViewsDraft() {
+    func testRecommendedViewsApplyActivatesOnlyOnceAndDoesNotReplayOnReopen() throws {
+        let store = profileStore()
+        _ = try seed(store)
+        let model = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
         let navigation = SettingsNavigation()
-        XCTAssertEqual(navigation.recommendedViewsRequest, 0)
-        navigation.requestApplyRecommendedViews()
-        XCTAssertEqual(navigation.recommendedViewsRequest, 1)
+        navigation.requestApplyRecommendedViews(profileID: "team-kong")
+        XCTAssertEqual(navigation.pendingRecommendedViewsApply?.profileID, "team-kong")
+
+        XCTAssertEqual(RecommendedViewsApplyHandler.handle(navigation, model: model),
+                       .applied(profileID: "team-kong"))
+        XCTAssertEqual(model.draftSlots.occupants, teamSlots)
+        XCTAssertNil(navigation.pendingRecommendedViewsApply, "the request is one-shot")
+
+        // Closing and reopening Settings builds a fresh model over the same navigation; the
+        // already-applied request must not run a second time on it.
+        let reopened = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
+        let untouched = reopened.draft
+        XCTAssertEqual(RecommendedViewsApplyHandler.handle(navigation, model: reopened), .noRequest)
+        XCTAssertEqual(reopened.draft, untouched)
+    }
+
+    @MainActor
+    func testRecommendedViewsApplyLeavesAnotherProfilesDraftAloneUntilTheRequestedProfileOpens() throws {
+        let store = profileStore()
+        _ = try seed(store)
+        var document = store.snapshot().document
+        var other = document.profiles[0]
+        other.id = "team-other"
+        other.name = "Other Team"
+        document.profiles.append(other)
+        _ = try store.applyProfiles(document, expectedRevision: store.snapshot().revision)
+
+        // Settings was opened on the first team profile, and it already holds an edit.
+        let pinnedA = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
+        XCTAssertEqual(pinnedA.editingProfileID, "team-kong")
+        XCTAssertTrue(pinnedA.applyRecommendedViews())
+        let editedDraft = pinnedA.draft
+
+        let navigation = SettingsNavigation()
+        navigation.requestApplyRecommendedViews(profileID: "team-other")
+        XCTAssertEqual(RecommendedViewsApplyHandler.handle(navigation, model: pinnedA),
+                       .profileMismatch(editingProfileID: "team-kong"))
+        XCTAssertEqual(pinnedA.draft, editedDraft, "the other profile's draft is left exactly as it was")
+        XCTAssertEqual(pinnedA.errorMessage, RecommendedViewsApplyHandler.mismatchMessage)
+        XCTAssertEqual(navigation.pendingRecommendedViewsApply?.profileID, "team-other",
+                       "the request waits for a draft of the profile that asked")
+
+        // Reopening Settings on the requested profile applies it there and consumes the request.
+        let pinnedB = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-other" }))
+        XCTAssertEqual(RecommendedViewsApplyHandler.handle(navigation, model: pinnedB),
+                       .applied(profileID: "team-other"))
+        XCTAssertEqual(pinnedB.draftSlots.occupants, teamSlots)
+        XCTAssertNil(navigation.pendingRecommendedViewsApply)
     }
 
     // MARK: - New Profile form
