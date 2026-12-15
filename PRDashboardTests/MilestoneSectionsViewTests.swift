@@ -54,7 +54,8 @@ final class MilestoneSectionsViewTests: XCTestCase {
         number: Int,
         title: String = "t",
         state: PRState = .open,
-        updatedAt: Date? = nil
+        updatedAt: Date? = nil,
+        ciStatus: CIStatus = .success
     ) -> PullRequest {
         let date = updatedAt ?? Date(timeIntervalSince1970: 1_000)
         return PullRequest(
@@ -64,7 +65,7 @@ final class MilestoneSectionsViewTests: XCTestCase {
             state: state, isDraft: false, createdAt: date, updatedAt: date,
             mergedAt: nil, body: nil, conversationComments: [], lastCommitAt: date,
             headCommitOid: "fixed-sha",
-            reviewThreads: [], category: .authored, hasBaseConflicts: false, ciStatus: .success,
+            reviewThreads: [], category: .authored, hasBaseConflicts: false, ciStatus: ciStatus,
             checkSuccessCount: 1, checkFailureCount: 0, checkPendingCount: 0, githubCIState: "success",
             myLastReviewState: nil, myLastReviewAt: nil, reviewRequestedAt: nil,
             myThreadsAllResolved: false, approvalCount: 0, changesRequestedCount: 0, ciExtendedInfo: nil
@@ -442,13 +443,14 @@ final class MilestoneSectionsViewTests: XCTestCase {
         milestoneKnown: Bool? = true,
         isDraft: Bool,
         updatedAt: Date,
+        ciStatus: String? = nil,
         repository: String = "Kong/kong"
     ) -> LocalPRSnapshot {
         LocalPRSnapshot(
             id: number, section: section, repository: repository, number: number, title: title,
             author: "ann", url: "https://github.com/\(repository)/pull/\(number)",
             state: PRState.open.rawValue, isDraft: isDraft, isPinned: false,
-            hasBaseConflicts: false, unresolvedCount: 0, ciStatus: nil, checkSuccessCount: 0,
+            hasBaseConflicts: false, unresolvedCount: 0, ciStatus: ciStatus, checkSuccessCount: 0,
             checkFailureCount: 0, checkPendingCount: 0, ciIsRunning: false, approvalCount: 0,
             changesRequestedCount: nil, myReviewStatus: nil, jiraTicket: nil,
             milestoneTitle: milestone, milestoneKnown: milestoneKnown, ciWorkflows: nil,
@@ -647,6 +649,56 @@ final class MilestoneSectionsViewTests: XCTestCase {
         let panel = context.panelContext(openViewsSettings: {})
         XCTAssertEqual(panel.milestoneSnapshotRow?(winning)?.title, "New copy")
         XCTAssertEqual(panel.snapshotRow?("Kong/kong", 42)?.title, "Old copy")
+    }
+
+    @MainActor
+    func testTiedObservationsWithDifferentCIChooseTheSameCopyForSectionsAndNativeCard() {
+        // Same `updatedAt` and state in both sections, but the CI reading differs: the aggregation
+        // keeps the first observation in section order (authored before mentions), so the native
+        // card must come from that same authored copy instead of the later mention's.
+        let authored = pullRequest(
+            owner: "Kong", name: "kong", number: 7, title: "Tied", state: .open,
+            updatedAt: now, ciStatus: .success
+        )
+        let mentioned = pullRequest(
+            owner: "Kong", name: "kong", number: 7, title: "Tied", state: .open,
+            updatedAt: now, ciStatus: .failure
+        )
+        let list = PRList(
+            lastUpdated: now,
+            pullRequests: [authored],
+            mentionedPullRequests: [mentioned],
+            directMentionPullRequests: [],
+            mergedPullRequests: [],
+            isLoading: false,
+            error: nil
+        )
+        let index = SavedViewRowSnapshotLookup.index(list)
+        XCTAssertEqual(index.pullRequest(repository: "Kong/kong", number: 7)?.ciStatus, .failure,
+                       "the existing lookup still keeps the last copy for other views")
+
+        let snapshot = roundSnapshot(
+            authored: [observationRow(
+                7, section: .authored, title: "Tied", milestone: "Alpha", isDraft: false,
+                updatedAt: now, ciStatus: CIStatus.success.rawValue
+            )],
+            mentioned: [observationRow(
+                7, section: .mentioned, title: "Tied", milestone: "Alpha", isDraft: false,
+                updatedAt: now, ciStatus: CIStatus.failure.rawValue
+            )]
+        )
+        let definition = BuiltinViews.definitions.first { $0.id == BuiltinViews.milestonesID }!
+        let profile = Profile(id: "team", name: "Team", kind: .team, views: [definition])
+        let runtime = SavedViewsRuntime()
+        let sections = runtime.milestoneSections(profile: profile, snapshot: snapshot)
+        let winning = sections.sections.first?.rows.first?.snapshot
+        XCTAssertEqual(winning?.ciStatus, CIStatus.success.rawValue,
+                       "a tie keeps the first observation, the authored copy")
+        XCTAssertEqual(sections.sections.first?.rows.count, 1)
+
+        XCTAssertEqual(index.pullRequest(matching: winning!)?.ciStatus, .success,
+                       "the native card asks for the same copy the sections drew")
+        XCTAssertEqual(index.pullRequest(matching: winning!)?.title, "Tied")
     }
 }
 

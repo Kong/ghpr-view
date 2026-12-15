@@ -42,11 +42,14 @@ enum SavedViewRowSnapshotLookup {
         /// round) and draws the card from that row. The section order is not an observation order:
         /// an older copy can sit in a later section and overwrite the newer one in `byKey`, so the
         /// Milestones surfaces ask for the copy that carries the row's own update time and state.
+        /// When `updatedAt` and state tie, the aggregation keeps the first observation in section
+        /// order (authored, review requests, mentioned, direct mentions, merged); the candidates
+        /// here are in that same order, so the first match is the copy the sections draw.
         /// No exact copy means no native card rather than a card from an older observation.
         func pullRequest(matching snapshot: LocalPRSnapshot) -> PullRequest? {
             let key = Self.key(repository: snapshot.repository, number: snapshot.number)
             guard let candidates = candidatesByKey[key] else { return nil }
-            return candidates.last { candidate in
+            return candidates.first { candidate in
                 candidate.updatedAt == snapshot.updatedAt
                     && candidate.state.rawValue.caseInsensitiveCompare(snapshot.state) == .orderedSame
             }
