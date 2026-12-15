@@ -415,6 +415,46 @@ final class ProfileStore {
         }
     }
 
+    /// Add a profile from a draft. The caller presents the revision it read — the same rule
+    /// `applyProfiles` follows, for the same reason: without it, "create" could quietly overwrite
+    /// a file that changed since the form was filled.
+    func createProfile(_ draft: ProfileDraft, expectedRevision: UInt64) throws -> ProfilesSnapshot {
+        try mutate(expectedRevision: expectedRevision, materialiseWithoutChange: true) { current, _ in
+            // Inside the lock, so "this name is free" answers about the bytes being written.
+            let violations = draft.creationViolations(against: current.profiles)
+            guard violations.isEmpty else { throw ProfilesStoreError.invalidProfile(violations) }
+            var next = current
+            next.profiles.append(draft.makeProfile())
+            return next
+        }
+    }
+
+    /// Edit the fields a draft owns. Everything a draft does not carry — the identifier, the
+    /// kind, the views, the roster, the badge policy — stays exactly as it is on disk, so editing
+    /// a name cannot drop somebody's curated views.
+    func updateProfile(
+        id: String,
+        draft: ProfileDraft,
+        expectedRevision: UInt64
+    ) throws -> ProfilesSnapshot {
+        try mutate(expectedRevision: expectedRevision, materialiseWithoutChange: true) { current, _ in
+            guard let index = current.profiles.firstIndex(where: { $0.id == id }) else {
+                throw ProfilesStoreError.unknownProfile(id)
+            }
+            let others = current.profiles.filter { $0.id != id }
+            let violations = draft.editViolations(against: others)
+            guard violations.isEmpty else { throw ProfilesStoreError.invalidProfile(violations) }
+            var next = current
+            var profile = next.profiles[index]
+            profile.name = draft.name
+            profile.icon = draft.icon
+            profile.accent = draft.accent
+            profile.notificationMode = draft.notificationMode
+            next.profiles[index] = profile
+            return next
+        }
+    }
+
     /// - Parameter materialiseWithoutChange: whether an explicit save may create the file even
     ///   though the derived document already has the requested content. A save may; a `use` of the
     ///   profile that is already active may not — §5.4 says that switch writes nothing, and a CLI
@@ -702,11 +742,11 @@ final class ProfileStore {
                 let takenIDs = Set(current.profiles.map(\.id))
                 let takenNames = Set(current.profiles.map(\.name))
                 var candidate = imported
-                let id = Self.uniqueIdentifier(base: imported.id, taken: takenIDs)
-                if id != imported.id {
-                    candidate.id = id
-                    candidate.name = Self.uniqueName(base: imported.name, taken: takenNames)
-                }
+                // Both collisions are decided independently: a package whose id is free but whose
+                // name is taken still needs a name that reads differently, or the list shows two
+                // identical names and the person cannot tell which is theirs.
+                candidate.id = Self.uniqueIdentifier(base: imported.id, taken: takenIDs)
+                candidate.name = Self.uniqueName(base: imported.name, taken: takenNames)
                 var next = current
                 next.profiles.append(candidate)
                 // Activating someone else's setup unasked is a surprise; §2.7 keeps imports inactive.
@@ -798,6 +838,7 @@ enum ProfileViolation: Equatable, Sendable {
     case invalidIdentifier(String)
     case invalidName(String)
     case duplicateIdentifier(String)
+    case duplicateName(String)
     case tooManyPinnedViews(String, count: Int)
     case personalProfileHasTeamContext(String)
     case teamProfileMissingContext(String)

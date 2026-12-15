@@ -14,6 +14,32 @@ enum ProfileCLICommand: Equatable, Sendable {
     case use(profileID: String, expectedRevision: UInt64?, json: Bool)
     case teamLoad(json: Bool)
     case teamBottlenecks(json: Bool)
+    /// `ghpr profile create`. The draft fields travel as they were typed; the store decides
+    /// whether they describe a profile.
+    case create(
+        id: String,
+        name: String,
+        kind: ProfileKind,
+        icon: String?,
+        accent: String?,
+        notificationMode: NotificationMode,
+        members: [String],
+        expectedRevision: UInt64?,
+        json: Bool
+    )
+    /// `ghpr profile edit`. A field left out keeps the value the profile already has.
+    case edit(
+        profileID: String,
+        name: String?,
+        icon: String?,
+        accent: String?,
+        notificationMode: NotificationMode?,
+        expectedRevision: UInt64?,
+        json: Bool
+    )
+    /// `ghpr profile import <path|->`. The path is read by the executor; parsing stays pure.
+    case importPackage(path: String, json: Bool)
+    case export(profileID: String, output: String?, json: Bool)
 }
 
 enum ProfileCLIError: Error, Equatable {
@@ -31,6 +57,13 @@ enum ProfileCLI {
     static let usage = """
     ghpr profile list [--json]
     ghpr profile use <profile-id> [--revision N] [--json]
+    ghpr profile create --id <profile-id> --name <name> [--kind personal|team]
+                        [--icon X] [--accent #RRGGBB] [--notification-mode normal|focus_mute]
+                        [--member login]... [--revision N] [--json]
+    ghpr profile edit <profile-id> [--name <name>] [--icon X] [--accent #RRGGBB]
+                      [--notification-mode normal|focus_mute] [--revision N] [--json]
+    ghpr profile export <profile-id> [--output <path|->] [--json]
+    ghpr profile import <path|-> [--json]
     ghpr team load [--json]
     ghpr team bottlenecks [--json]
     """
@@ -47,6 +80,14 @@ enum ProfileCLI {
             return .list(json: try parseJSONFlag(rest, context: "profile list"))
         case ("profile", "use"):
             return try parseUse(rest)
+        case ("profile", "create"):
+            return try parseCreate(rest)
+        case ("profile", "edit"):
+            return try parseEdit(rest)
+        case ("profile", "export"):
+            return try parseExport(rest)
+        case ("profile", "import"):
+            return try parseImport(rest)
         case ("team", "load"):
             return .teamLoad(json: try parseJSONFlag(rest, context: "team load"))
         case ("team", "bottlenecks"):
@@ -96,9 +137,200 @@ enum ProfileCLI {
         return .use(profileID: profileID, expectedRevision: revision, json: json)
     }
 
+    private static func parseCreate(_ arguments: [String]) throws -> ProfileCLICommand {
+        var rest = arguments
+        var id: String?
+        var name: String?
+        var kind = ProfileKind.personal
+        var icon: String?
+        var accent: String?
+        var mode = NotificationMode.normal
+        var members: [String] = []
+        var revision: UInt64?
+        var json = false
+
+        func value(for flag: String) throws -> String {
+            guard let next = rest.first else {
+                throw ProfileCLIError.usage("\(flag) requires a value")
+            }
+            rest.removeFirst()
+            return next
+        }
+
+        while let flag = rest.first {
+            rest.removeFirst()
+            switch flag {
+            case "--json":
+                json = true
+            case "--id":
+                id = try value(for: flag)
+            case "--name":
+                name = try value(for: flag)
+            case "--kind":
+                let raw = try value(for: flag)
+                guard let parsed = ProfileKind(rawValue: raw) else {
+                    throw ProfileCLIError.usage(
+                        "--kind must be 'personal' or 'team', not '\(raw)'"
+                    )
+                }
+                kind = parsed
+            case "--icon":
+                icon = try value(for: flag)
+            case "--accent":
+                accent = try value(for: flag)
+            case "--notification-mode":
+                let raw = try value(for: flag)
+                guard let parsed = NotificationMode(rawValue: raw) else {
+                    throw ProfileCLIError.usage(
+                        "--notification-mode must be 'normal' or 'focus_mute', not '\(raw)'"
+                    )
+                }
+                mode = parsed
+            case "--member":
+                let login = try value(for: flag)
+                guard !login.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw ProfileCLIError.usage("--member requires a login")
+                }
+                members.append(login)
+            case "--revision":
+                let raw = try value(for: flag)
+                guard let parsed = UInt64(raw) else {
+                    throw ProfileCLIError.usage("--revision requires a non-negative number")
+                }
+                revision = parsed
+            default:
+                throw ProfileCLIError.usage("Unknown option for profile create: \(flag)")
+            }
+        }
+
+        guard let id, !id.isEmpty else {
+            throw ProfileCLIError.usage("profile create requires --id.\n\n\(usage)")
+        }
+        guard let name else {
+            throw ProfileCLIError.usage("profile create requires --name.\n\n\(usage)")
+        }
+        return .create(
+            id: id,
+            name: name,
+            kind: kind,
+            icon: icon,
+            accent: accent,
+            notificationMode: mode,
+            members: members,
+            expectedRevision: revision,
+            json: json
+        )
+    }
+
+    private static func parseEdit(_ arguments: [String]) throws -> ProfileCLICommand {
+        var rest = arguments
+        guard let profileID = rest.first, !profileID.hasPrefix("-") else {
+            throw ProfileCLIError.usage("profile edit requires a profile id.\n\n\(usage)")
+        }
+        rest.removeFirst()
+        var name: String?
+        var icon: String?
+        var accent: String?
+        var mode: NotificationMode?
+        var revision: UInt64?
+        var json = false
+
+        func value(for flag: String) throws -> String {
+            guard let next = rest.first else {
+                throw ProfileCLIError.usage("\(flag) requires a value")
+            }
+            rest.removeFirst()
+            return next
+        }
+
+        while let flag = rest.first {
+            rest.removeFirst()
+            switch flag {
+            case "--json":
+                json = true
+            case "--name":
+                name = try value(for: flag)
+            case "--icon":
+                icon = try value(for: flag)
+            case "--accent":
+                accent = try value(for: flag)
+            case "--notification-mode":
+                let raw = try value(for: flag)
+                guard let parsed = NotificationMode(rawValue: raw) else {
+                    throw ProfileCLIError.usage(
+                        "--notification-mode must be 'normal' or 'focus_mute', not '\(raw)'"
+                    )
+                }
+                mode = parsed
+            case "--revision":
+                let raw = try value(for: flag)
+                guard let parsed = UInt64(raw) else {
+                    throw ProfileCLIError.usage("--revision requires a non-negative number")
+                }
+                revision = parsed
+            default:
+                throw ProfileCLIError.usage("Unknown option for profile edit: \(flag)")
+            }
+        }
+
+        return .edit(
+            profileID: profileID,
+            name: name,
+            icon: icon,
+            accent: accent,
+            notificationMode: mode,
+            expectedRevision: revision,
+            json: json
+        )
+    }
+
+    private static func parseExport(_ arguments: [String]) throws -> ProfileCLICommand {
+        var rest = arguments
+        guard let profileID = rest.first, !profileID.hasPrefix("-") else {
+            throw ProfileCLIError.usage("profile export requires a profile id.\n\n\(usage)")
+        }
+        rest.removeFirst()
+        var output: String?
+        var json = false
+        while let flag = rest.first {
+            rest.removeFirst()
+            switch flag {
+            case "--json":
+                json = true
+            case "--output":
+                guard let next = rest.first else {
+                    throw ProfileCLIError.usage("--output requires a path, or - for stdout")
+                }
+                rest.removeFirst()
+                output = next
+            default:
+                throw ProfileCLIError.usage("Unknown option for profile export: \(flag)")
+            }
+        }
+        return .export(profileID: profileID, output: output, json: json)
+    }
+
+    private static func parseImport(_ arguments: [String]) throws -> ProfileCLICommand {
+        var rest = arguments
+        guard let path = rest.first, !path.hasPrefix("--") else {
+            throw ProfileCLIError.usage("profile import requires a path, or - for stdin.\n\n\(usage)")
+        }
+        rest.removeFirst()
+        var json = false
+        for argument in rest {
+            guard argument == "--json" else {
+                throw ProfileCLIError.usage("Unknown option for profile import: \(argument)")
+            }
+            json = true
+        }
+        return .importPackage(path: path, json: json)
+    }
+
     // MARK: - Request mapping
 
-    static func request(for command: ProfileCLICommand) -> LocalAPIRequest {
+    /// - Parameter packageText: the contents of the file `profile import` was given. The executor
+    ///   reads it, because parsing this surface stays free of file I/O.
+    static func request(for command: ProfileCLICommand, packageText: String? = nil) -> LocalAPIRequest {
         switch command {
         case .list:
             return LocalAPIRequest(command: .profilesList)
@@ -112,6 +344,32 @@ enum ProfileCLI {
             return LocalAPIRequest(command: .teamLoad)
         case .teamBottlenecks:
             return LocalAPIRequest(command: .teamBottlenecks)
+        case .create(let id, let name, let kind, let icon, let accent, let mode, let members, let revision, _):
+            return LocalAPIRequest(
+                command: .profileCreate,
+                profileID: id,
+                expectedRevision: revision,
+                profileName: name,
+                profileKind: kind.rawValue,
+                profileIcon: icon,
+                profileAccent: accent,
+                profileNotificationMode: mode.rawValue,
+                profileMembers: members
+            )
+        case .edit(let id, let name, let icon, let accent, let mode, let revision, _):
+            return LocalAPIRequest(
+                command: .profileUpdate,
+                profileID: id,
+                expectedRevision: revision,
+                profileName: name,
+                profileIcon: icon,
+                profileAccent: accent,
+                profileNotificationMode: mode?.rawValue
+            )
+        case .importPackage:
+            return LocalAPIRequest(command: .profileImport, package: packageText)
+        case .export(let id, _, _):
+            return LocalAPIRequest(command: .profileExport, profileID: id)
         }
     }
 
@@ -142,7 +400,51 @@ enum ProfileCLI {
             )
         case .teamLoad(let json), .teamBottlenecks(let json):
             return try renderTeam(response, json: json)
+        case .create(let id, _, _, _, _, _, _, _, let json):
+            return try renderWritten(response, id: id, verb: "Created", json: json)
+        case .edit(let id, _, _, _, _, _, let json):
+            return try renderWritten(response, id: id, verb: "Updated", json: json)
+        case .importPackage(_, let json):
+            return try renderImport(response, json: json)
+        case .export(_, _, let json):
+            return try renderExport(response, json: json)
         }
+    }
+
+    /// A create or an edit answers with the whole file, like `use`: the revision moved, and a
+    /// caller that is going to write again needs the new one, not just a confirmation.
+    private static func renderWritten(
+        _ response: LocalAPIResponse,
+        id: String,
+        verb: String,
+        json: Bool
+    ) throws -> String {
+        let payload = try profilesPayload(response)
+        if json { return try encodeProfilesJSON(payload) }
+        return "\(verb) \(id) (revision \(payload.revision))."
+    }
+
+    private static func renderImport(_ response: LocalAPIResponse, json: Bool) throws -> String {
+        let payload = try profilesPayload(response)
+        guard let importedID = response.importedProfileID else {
+            throw SavedViewCLI.SavedViewCLIRenderError.missingPayload("importedProfileID")
+        }
+        if json {
+            var object = try profilesJSONObject(payload)
+            object["importedProfileID"] = importedID
+            return try encodeJSON(object)
+        }
+        // The id the import landed on is not necessarily the one in the package: saying which one
+        // it became is the difference between "your profile is here" and "a profile is here".
+        return "Imported as \(importedID) (revision \(payload.revision))."
+    }
+
+    private static func renderExport(_ response: LocalAPIResponse, json: Bool) throws -> String {
+        guard let package = response.package else {
+            throw SavedViewCLI.SavedViewCLIRenderError.missingPayload("package")
+        }
+        if json { return try encodeJSON(["package": package]) }
+        return package
     }
 
     private static func renderList(_ response: LocalAPIResponse, json: Bool) throws -> String {
@@ -229,7 +531,11 @@ enum ProfileCLI {
     }
 
     private static func encodeProfilesJSON(_ payload: LocalAPIProfilesPayload) throws -> String {
-        try encodeJSON([
+        try encodeJSON(profilesJSONObject(payload))
+    }
+
+    private static func profilesJSONObject(_ payload: LocalAPIProfilesPayload) throws -> [String: Any] {
+        [
             "revision": payload.revision,
             "isReadOnly": payload.isReadOnly,
             "activeProfileID": payload.activeProfileID,
@@ -244,7 +550,7 @@ enum ProfileCLI {
                     "updatedAt": jsonTimestamp(profile.updatedAt)
                 ] as [String: Any]
             }
-        ])
+        ]
     }
 
     private static let iso8601: ISO8601DateFormatter = {

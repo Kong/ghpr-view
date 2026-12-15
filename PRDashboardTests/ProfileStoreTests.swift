@@ -1000,4 +1000,212 @@ final class ProfileStoreTests: XCTestCase {
             XCTAssertTrue(violations.contains(.manualRosterIsEmpty("team")))
         }
     }
+
+    // MARK: - Create and edit (#52)
+
+    func testCreateAddsAProfileWithoutTouchingTheActiveOne() throws {
+        let store = try seededStore()
+        let before = store.snapshot()
+
+        let snapshot = try store.createProfile(
+            ProfileDraft(id: "side-project", name: "Side project", kind: .personal),
+            expectedRevision: before.revision
+        )
+
+        XCTAssertEqual(snapshot.document.profiles.count, before.document.profiles.count + 1)
+        XCTAssertEqual(snapshot.activeProfileID, before.activeProfileID, "creating never switches")
+        let created = try XCTUnwrap(snapshot.document.profile(id: "side-project"))
+        XCTAssertEqual(created.views, [], "a new profile starts with no views")
+        XCTAssertNil(created.teamContext)
+        XCTAssertEqual(created.createdAt, now, "the store owns the timestamp")
+        XCTAssertEqual(
+            snapshot.document.profile(id: "kong-team"),
+            before.document.profile(id: "kong-team"),
+            "the profiles already on disk are untouched"
+        )
+    }
+
+    /// A team profile carries a hand-written roster, and the store rejects an empty one: a creation
+    /// that asked for a team without naming anybody is refused whole, not stored half-formed.
+    func testCreateTeamProfileRequiresAMember() throws {
+        let store = try seededStore()
+        let before = store.snapshot()
+
+        XCTAssertThrowsError(
+            try store.createProfile(
+                ProfileDraft(id: "team-b", name: "Team B", kind: .team),
+                expectedRevision: before.revision
+            )
+        ) { error in
+            guard case ProfilesStoreError.invalidProfile(let violations) = error else {
+                return XCTFail("expected violations, got \(error)")
+            }
+            XCTAssertTrue(violations.contains(.manualRosterIsEmpty("team-b")))
+        }
+        XCTAssertEqual(store.snapshot(), before, "a refused creation writes nothing")
+
+        let snapshot = try store.createProfile(
+            ProfileDraft(id: "team-b", name: "Team B", kind: .team, members: ["octocat"]),
+            expectedRevision: before.revision
+        )
+        XCTAssertEqual(
+            snapshot.document.profile(id: "team-b")?.teamContext?.members,
+            [TeamMemberEntry(login: "octocat")]
+        )
+    }
+
+    func testCreateRejectsADuplicateIdentifierOrName() throws {
+        let store = try seededStore()
+        let revision = store.revision()
+
+        XCTAssertThrowsError(
+            try store.createProfile(
+                ProfileDraft(id: "kong-team", name: "Another team", kind: .personal),
+                expectedRevision: revision
+            )
+        ) { error in
+            guard case ProfilesStoreError.invalidProfile(let violations) = error else {
+                return XCTFail("expected violations, got \(error)")
+            }
+            XCTAssertTrue(violations.contains(.duplicateIdentifier("kong-team")))
+        }
+        XCTAssertThrowsError(
+            try store.createProfile(
+                ProfileDraft(id: "new-id", name: "Kong team", kind: .personal),
+                expectedRevision: revision
+            )
+        ) { error in
+            guard case ProfilesStoreError.invalidProfile(let violations) = error else {
+                return XCTFail("expected violations, got \(error)")
+            }
+            XCTAssertTrue(violations.contains(.duplicateName("Kong team")))
+        }
+    }
+
+    func testCreateOnAStaleRevisionWritesNothing() throws {
+        let store = try seededStore()
+        let before = store.snapshot()
+
+        XCTAssertThrowsError(
+            try store.createProfile(
+                ProfileDraft(id: "side-project", name: "Side project", kind: .personal),
+                expectedRevision: before.revision - 1
+            )
+        ) { error in
+            guard case ProfilesStoreError.revisionConflict = error else {
+                return XCTFail("expected a conflict, got \(error)")
+            }
+        }
+        XCTAssertEqual(store.snapshot(), before)
+    }
+
+    /// An edit changes the fields a draft owns and nothing else: views, roster, kind and badge
+    /// policy stay as they were, so renaming a team profile cannot drop its curated setup.
+    func testUpdateKeepsEverythingTheDraftDoesNotOwn() throws {
+        let store = try seededStore()
+        var document = store.snapshot().document
+        let view = SavedViewDefinition(id: "mine", name: "Mine", kind: .search)
+        document.profiles[1].views = [view]
+        document.profiles[1].badgePolicy = BadgePolicy(includeViewIds: ["mine"], countMode: .default)
+        let withViews = try store.applyProfiles(document, expectedRevision: store.revision())
+        let original = try XCTUnwrap(withViews.document.profile(id: "kong-team"))
+
+        let snapshot = try store.updateProfile(
+            id: "kong-team",
+            draft: ProfileDraft(
+                id: "kong-team",
+                name: "Kong Gateway",
+                kind: .personal,   // ignored: an edit cannot change the kind
+                icon: "bolt",
+                accent: "#0f0",
+                notificationMode: .focusMute
+            ),
+            expectedRevision: withViews.revision
+        )
+
+        let edited = try XCTUnwrap(snapshot.document.profile(id: "kong-team"))
+        XCTAssertEqual(edited.name, "Kong Gateway")
+        XCTAssertEqual(edited.icon, "bolt")
+        XCTAssertEqual(edited.accent, "#0f0")
+        XCTAssertEqual(edited.notificationMode, .focusMute)
+        XCTAssertEqual(edited.kind, original.kind)
+        XCTAssertEqual(edited.views, original.views)
+        XCTAssertEqual(edited.badgePolicy, original.badgePolicy)
+        XCTAssertEqual(edited.teamContext, original.teamContext)
+        XCTAssertEqual(edited.createdAt, original.createdAt)
+
+        // Persistence, not just the returned snapshot: a store that never saw this instance reads
+        // the edit back from the file.
+        let reopened = self.store().snapshot().document.profile(id: "kong-team")
+        XCTAssertEqual(reopened?.name, "Kong Gateway")
+        XCTAssertEqual(reopened?.views, original.views)
+    }
+
+    func testUpdateOnAStaleRevisionWritesNothing() throws {
+        let store = try seededStore()
+        let before = store.snapshot()
+
+        XCTAssertThrowsError(
+            try store.updateProfile(
+                id: "kong-team",
+                draft: ProfileDraft(id: "kong-team", name: "Kong Gateway", kind: .team),
+                expectedRevision: before.revision - 1
+            )
+        ) { error in
+            guard case ProfilesStoreError.revisionConflict = error else {
+                return XCTFail("expected a conflict, got \(error)")
+            }
+        }
+        XCTAssertEqual(store.snapshot(), before)
+    }
+
+    func testUpdateRefusesANameAnotherProfileAlreadyUses() throws {
+        let store = try seededStore()
+        let before = store.snapshot()
+
+        XCTAssertThrowsError(
+            try store.updateProfile(
+                id: "kong-team",
+                draft: ProfileDraft(id: "kong-team", name: "Personal", kind: .team),
+                expectedRevision: before.revision
+            )
+        ) { error in
+            guard case ProfilesStoreError.invalidProfile(let violations) = error else {
+                return XCTFail("expected violations, got \(error)")
+            }
+            XCTAssertTrue(violations.contains(.duplicateName("Personal")))
+        }
+        XCTAssertEqual(store.snapshot(), before)
+    }
+
+    /// The identifier and the name collide independently: a package whose id is free but whose
+    /// name is already in the list must still come in with a different name, or the list shows two
+    /// identical names and nobody can tell them apart.
+    func testImportRenamesWhenOnlyTheNameCollides() throws {
+        let store = try seededStore()
+        let source = try XCTUnwrap(store.snapshot().document.profile(id: "kong-team"))
+        var renamed = source
+        renamed.id = "kong-team-copy"
+        renamed.name = "Kong team"
+        let package = ProfileStore.Package(
+            schemaVersion: ProfileStore.Package.currentVersion,
+            exportedAt: now,
+            sourceProfileID: renamed.id,
+            profile: ProfileStore.Package.Payload(renamed)
+        )
+
+        let result = try store.importProfile(try ProfilesCodec.encode(package))
+
+        XCTAssertEqual(result.importedID, "kong-team-copy", "the id was free, so it keeps it")
+        XCTAssertEqual(
+            result.snapshot.document.profile(id: "kong-team-copy")?.name,
+            "Kong team (2)",
+            "the name was taken, so it is made unique"
+        )
+        XCTAssertEqual(
+            result.snapshot.document.profile(id: "kong-team")?.name,
+            "Kong team",
+            "the existing profile keeps its name"
+        )
+    }
 }

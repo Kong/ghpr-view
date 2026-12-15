@@ -21,6 +21,12 @@ enum LocalAPICommand: String, CaseIterable, Codable {
     // convention is `views_list`, not `views.list`, so the profile family follows it.
     case profilesList = "profiles_list"
     case profileUse = "profile_use"
+    // Phase 3 (#52). Same flat snake_case family; each one writes through the store's lock and
+    // compare-and-swap, never around it.
+    case profileCreate = "profile_create"
+    case profileUpdate = "profile_update"
+    case profileImport = "profile_import"
+    case profileExport = "profile_export"
     case teamLoad = "team_load"
     case teamBottlenecks = "team_bottlenecks"
 }
@@ -32,7 +38,8 @@ extension LocalAPICommand {
         switch self {
         case .viewsList, .viewQuery, .milestoneSummary, .prsSearch, .viewDigest: return true
         case .ping, .snapshot, .pr, .importReview, .profilesList, .profileUse, .teamLoad,
-             .teamBottlenecks: return false
+             .teamBottlenecks, .profileCreate, .profileUpdate, .profileImport, .profileExport:
+            return false
         }
     }
 }
@@ -42,7 +49,9 @@ extension LocalAPICommand {
 extension LocalAPICommand {
     var isProfileCommand: Bool {
         switch self {
-        case .profilesList, .profileUse: return true
+        case .profilesList, .profileUse, .profileCreate, .profileUpdate, .profileImport,
+             .profileExport:
+            return true
         default: return false
         }
     }
@@ -60,7 +69,8 @@ extension LocalAPICommand {
         switch self {
         case .snapshot, .pr, .viewsList, .viewQuery, .milestoneSummary, .prsSearch, .viewDigest:
             return true
-        case .ping, .importReview, .profilesList, .profileUse, .teamLoad, .teamBottlenecks:
+        case .ping, .importReview, .profilesList, .profileUse, .profileCreate, .profileUpdate,
+             .profileImport, .profileExport, .teamLoad, .teamBottlenecks:
             return false
         }
     }
@@ -94,6 +104,19 @@ struct LocalAPIRequest: Codable, Equatable {
     /// for a first write and "retry with what the conflict reported" for `profile_use` (§5.4);
     /// the store's compare-and-swap is what makes the value worth carrying.
     let expectedRevision: UInt64?
+    // Phase 3 (#52). The fields a create or edit carries, flat like the rest of the wire: a
+    // nested payload would need its own decoder and its own validation, and the store's rules are
+    // the only ones either surface should speak.
+    let profileName: String?
+    /// `personal` or `team`.
+    let profileKind: String?
+    let profileIcon: String?
+    let profileAccent: String?
+    let profileNotificationMode: String?
+    /// Hand-written roster for a team profile, one login per entry.
+    let profileMembers: [String]?
+    /// A whole `.ghpr-profile.json` package, as the text the caller read from a file.
+    let package: String?
 
     init(
         command: LocalAPICommand,
@@ -113,7 +136,14 @@ struct LocalAPIRequest: Codable, Equatable {
         template: String? = nil,
         refresh: Bool? = nil,
         profileID: String? = nil,
-        expectedRevision: UInt64? = nil
+        expectedRevision: UInt64? = nil,
+        profileName: String? = nil,
+        profileKind: String? = nil,
+        profileIcon: String? = nil,
+        profileAccent: String? = nil,
+        profileNotificationMode: String? = nil,
+        profileMembers: [String]? = nil,
+        package: String? = nil
     ) {
         self.init(
             command: command.rawValue,
@@ -133,7 +163,14 @@ struct LocalAPIRequest: Codable, Equatable {
             template: template,
             refresh: refresh,
             profileID: profileID,
-            expectedRevision: expectedRevision
+            expectedRevision: expectedRevision,
+            profileName: profileName,
+            profileKind: profileKind,
+            profileIcon: profileIcon,
+            profileAccent: profileAccent,
+            profileNotificationMode: profileNotificationMode,
+            profileMembers: profileMembers,
+            package: package
         )
     }
 
@@ -155,7 +192,14 @@ struct LocalAPIRequest: Codable, Equatable {
         template: String? = nil,
         refresh: Bool? = nil,
         profileID: String? = nil,
-        expectedRevision: UInt64? = nil
+        expectedRevision: UInt64? = nil,
+        profileName: String? = nil,
+        profileKind: String? = nil,
+        profileIcon: String? = nil,
+        profileAccent: String? = nil,
+        profileNotificationMode: String? = nil,
+        profileMembers: [String]? = nil,
+        package: String? = nil
     ) {
         self.command = command
         self.repository = repository
@@ -175,6 +219,13 @@ struct LocalAPIRequest: Codable, Equatable {
         self.refresh = refresh
         self.profileID = profileID
         self.expectedRevision = expectedRevision
+        self.profileName = profileName
+        self.profileKind = profileKind
+        self.profileIcon = profileIcon
+        self.profileAccent = profileAccent
+        self.profileNotificationMode = profileNotificationMode
+        self.profileMembers = profileMembers
+        self.package = package
     }
 }
 
@@ -312,6 +363,12 @@ struct LocalAPIResponse: Codable, Equatable {
     /// Phase 2. Same additive rule as the Saved Views payloads above.
     let profiles: LocalAPIProfilesPayload?
     let team: LocalAPITeamPayload?
+    /// Phase 3 (#52). The exported package, as text: the caller writes the bytes it was given
+    /// rather than re-serialising a document, which is the only way "what was exported" and "what
+    /// imports back" stay the same thing.
+    let package: String?
+    /// The id the import actually landed on, after any collision suffix.
+    let importedProfileID: String?
     let error: LocalAPIErrorPayload?
 
     static func success(
@@ -324,7 +381,9 @@ struct LocalAPIResponse: Codable, Equatable {
         search: SavedViewAPISearch? = nil,
         digest: SavedViewAPIDigest? = nil,
         profiles: LocalAPIProfilesPayload? = nil,
-        team: LocalAPITeamPayload? = nil
+        team: LocalAPITeamPayload? = nil,
+        package: String? = nil,
+        importedProfileID: String? = nil
     ) -> LocalAPIResponse {
         LocalAPIResponse(
             schemaVersion: LocalAPIProtocol.schemaVersion,
@@ -339,6 +398,8 @@ struct LocalAPIResponse: Codable, Equatable {
             digest: digest,
             profiles: profiles,
             team: team,
+            package: package,
+            importedProfileID: importedProfileID,
             error: nil
         )
     }
@@ -361,6 +422,8 @@ struct LocalAPIResponse: Codable, Equatable {
             digest: nil,
             profiles: nil,
             team: nil,
+            package: nil,
+            importedProfileID: nil,
             error: LocalAPIErrorPayload(code: code.rawValue, message: message, details: details)
         )
     }
@@ -369,7 +432,7 @@ struct LocalAPIResponse: Codable, Equatable {
     var nonNilPayloadCount: Int {
         [snapshot != nil, pullRequest != nil, reviewImport != nil,
          views != nil, viewQuery != nil, milestone != nil, search != nil,
-         digest != nil].filter { $0 }.count
+         digest != nil, profiles != nil, team != nil, package != nil].filter { $0 }.count
     }
 }
 
@@ -443,7 +506,8 @@ enum LocalAPIHandler {
                 )
             }
             return savedViewsProvider(request, command)
-        case .profilesList, .profileUse, .teamLoad, .teamBottlenecks:
+        case .profilesList, .profileUse, .profileCreate, .profileUpdate, .profileImport,
+             .profileExport, .teamLoad, .teamBottlenecks:
             // Phase 2. Same stance as Saved Views: when this build cannot answer, say so
             // structurally instead of returning a shape that looks successful and empty.
             guard let profilesProvider else {

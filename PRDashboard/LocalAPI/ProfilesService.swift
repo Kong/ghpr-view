@@ -48,6 +48,18 @@ enum ProfilesService {
         case .profileUse:
             return use(request, store: store, now: now, onProfileSwitched: onProfileSwitched)
 
+        case .profileCreate:
+            return create(request, store: store, now: now)
+
+        case .profileUpdate:
+            return update(request, store: store, now: now)
+
+        case .profileImport:
+            return importPackage(request, store: store, now: now)
+
+        case .profileExport:
+            return export(request, store: store)
+
         case .teamLoad, .teamBottlenecks:
             return team(request, store: store, collection: prs(), calendar: calendar, now: now)
 
@@ -95,6 +107,191 @@ enum ProfilesService {
                 onProfileSwitched(snapshot.activeProfileID)
             }
             return .success(profiles: payload(from: snapshot, now: now))
+        } catch {
+            return failure(for: error)
+        }
+    }
+
+    // MARK: - profile_create / profile_update
+
+    /// A draft the request could not produce: a malformed field, not a store refusal. Keeping it an
+    /// error type lets the two builders below read as `Result` without inventing a second protocol.
+    private struct InvalidDraft: Error {
+        let message: String
+    }
+
+    /// The draft a create carries. Building it here — not in the CLI — is what lets the Settings
+    /// form and the CLI share one set of rules: both send fields, the service builds the same
+    /// `ProfileDraft`, and the store decides.
+    private static func creationDraft(
+        from request: LocalAPIRequest,
+        id: String
+    ) -> Result<ProfileDraft, InvalidDraft> {
+        guard let name = request.profileName else {
+            return .failure(InvalidDraft(message: "\(request.command) requires profileName."))
+        }
+        var kind = ProfileKind.personal
+        if let raw = request.profileKind {
+            guard let parsed = ProfileKind(rawValue: raw) else {
+                return .failure(
+                    InvalidDraft(message: "profileKind must be 'personal' or 'team', not '\(raw)'.")
+                )
+            }
+            kind = parsed
+        }
+        var mode = NotificationMode.normal
+        if let raw = request.profileNotificationMode {
+            guard let parsed = NotificationMode(rawValue: raw) else {
+                return .failure(
+                    InvalidDraft(
+                        message: "notification mode must be 'normal' or 'focus_mute', not '\(raw)'."
+                    )
+                )
+            }
+            mode = parsed
+        }
+        return .success(
+            ProfileDraft(
+                id: id,
+                name: name,
+                kind: kind,
+                icon: request.profileIcon,
+                accent: request.profileAccent,
+                notificationMode: mode,
+                members: request.profileMembers ?? []
+            )
+        )
+    }
+
+    /// The draft an edit carries. A field the caller did not send keeps the value the profile
+    /// already has: an edit that only changes the accent must not blank the name, and a caller
+    /// that sends nothing but the revision should not silently clear anything.
+    private static func editDraft(
+        from request: LocalAPIRequest,
+        current: Profile
+    ) -> Result<ProfileDraft, InvalidDraft> {
+        var mode = current.notificationMode
+        if let raw = request.profileNotificationMode {
+            guard let parsed = NotificationMode(rawValue: raw) else {
+                return .failure(
+                    InvalidDraft(
+                        message: "notification mode must be 'normal' or 'focus_mute', not '\(raw)'."
+                    )
+                )
+            }
+            mode = parsed
+        }
+        return .success(
+            ProfileDraft(
+                id: current.id,
+                name: request.profileName ?? current.name,
+                kind: current.kind,
+                icon: request.profileIcon ?? current.icon,
+                accent: request.profileAccent ?? current.accent,
+                notificationMode: mode
+            )
+        )
+    }
+
+    private static func create(
+        _ request: LocalAPIRequest,
+        store: ProfileStore,
+        now: Date
+    ) -> LocalAPIResponse {
+        guard let revision = request.expectedRevision else {
+            return .failure(
+                code: .invalidRequest,
+                message: "profile_create requires expectedRevision: read profiles_list first."
+            )
+        }
+        guard let id = request.profileID else {
+            return .failure(code: .invalidRequest, message: "profile_create requires profileID.")
+        }
+        switch creationDraft(from: request, id: id) {
+        case .failure(let error):
+            return .failure(code: .invalidRequest, message: error.message)
+        case .success(let draft):
+            do {
+                let snapshot = try store.createProfile(draft, expectedRevision: revision)
+                return .success(profiles: payload(from: snapshot, now: now))
+            } catch {
+                return failure(for: error)
+            }
+        }
+    }
+
+    private static func update(
+        _ request: LocalAPIRequest,
+        store: ProfileStore,
+        now: Date
+    ) -> LocalAPIResponse {
+        guard let revision = request.expectedRevision else {
+            return .failure(
+                code: .invalidRequest,
+                message: "profile_update requires expectedRevision: the revision the draft was read from."
+            )
+        }
+        guard let id = request.profileID else {
+            return .failure(code: .invalidRequest, message: "profile_update requires profileID.")
+        }
+        // An edit keeps the profile's identity, so the id in the draft is the one being edited: a
+        // caller cannot rename a profile by sending a different `profileID`. The read below only
+        // fills fields the caller left out; the write still compares against `expectedRevision`,
+        // so a file that moved in between is a conflict, not a silent merge.
+        guard let current = store.snapshot().document.profile(id: id) else {
+            return .failure(code: .profileNotFound, message: "No profile with id '\(id)'.")
+        }
+        switch editDraft(from: request, current: current) {
+        case .failure(let error):
+            return .failure(code: .invalidRequest, message: error.message)
+        case .success(let draft):
+            do {
+                let snapshot = try store.updateProfile(
+                    id: id, draft: draft, expectedRevision: revision
+                )
+                return .success(profiles: payload(from: snapshot, now: now))
+            } catch {
+                return failure(for: error)
+            }
+        }
+    }
+
+    // MARK: - profile_import / profile_export
+
+    /// Import is the store's existing whole-package path: a new profile only, the version guard,
+    /// never the personal defaults, `.focusMute` and no badge contribution until asked. The
+    /// service only hands it bytes.
+    private static func importPackage(
+        _ request: LocalAPIRequest,
+        store: ProfileStore,
+        now: Date
+    ) -> LocalAPIResponse {
+        guard let text = request.package else {
+            return .failure(code: .invalidRequest, message: "profile_import requires package.")
+        }
+        guard let data = text.data(using: .utf8) else {
+            return .failure(code: .invalidRequest, message: "package is not valid UTF-8.")
+        }
+        do {
+            let (snapshot, importedID) = try store.importProfile(data)
+            return .success(
+                profiles: payload(from: snapshot, now: now),
+                importedProfileID: importedID
+            )
+        } catch {
+            return failure(for: error)
+        }
+    }
+
+    /// Export hands back the package text untouched. Re-encoding the profile here would be a
+    /// second writer of the format, and the file a person receives would stop being the store's.
+    private static func export(_ request: LocalAPIRequest, store: ProfileStore) -> LocalAPIResponse {
+        guard let id = request.profileID else {
+            return .failure(code: .invalidRequest, message: "profile_export requires profileID.")
+        }
+        do {
+            let data = try store.exportPackage(profileID: id)
+            return .success(package: String(decoding: data, as: UTF8.self))
         } catch {
             return failure(for: error)
         }
@@ -320,6 +517,8 @@ enum ProfilesService {
                 return "'\(id)' has a name outside 1-48 characters"
             case .duplicateIdentifier(let id):
                 return "'\(id)' appears more than once"
+            case .duplicateName(let name):
+                return "another profile is already called '\(name)'"
             case .tooManyPinnedViews(let id, let count):
                 return "'\(id)' pins \(count) views; at most 3 can be pinned"
             case .personalProfileHasTeamContext(let id):

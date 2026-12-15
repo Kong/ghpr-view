@@ -564,4 +564,109 @@ final class ProfilesServiceTests: XCTestCase {
         XCTAssertFalse(response.ok)
         XCTAssertEqual(response.error?.code, LocalAPIErrorCode.unsupportedCommand.rawValue)
     }
+
+    // MARK: - profile_create / profile_update / profile_import / profile_export (#52)
+
+    func testCreateAnswersWithTheWholeFile() throws {
+        let store = store()
+        let revision = try seed(document(), store: store)
+
+        let response = respond(
+            LocalAPIRequest(
+                command: .profileCreate,
+                profileID: "side-project",
+                expectedRevision: revision,
+                profileName: "Side project",
+                profileKind: "personal"
+            ),
+            store: store
+        )
+
+        XCTAssertTrue(response.ok, response.error?.message ?? "")
+        let payload = try XCTUnwrap(response.profiles)
+        XCTAssertNotEqual(payload.revision, revision, "a write moves the revision")
+        XCTAssertEqual(payload.activeProfileID, "personal-default")
+        XCTAssertEqual(
+            payload.profiles.map(\.id),
+            ["personal-default", "team-kong", "side-project"]
+        )
+    }
+
+    /// An edit that omits a field keeps it: sending only an accent must not clear the name, and an
+    /// unknown notification mode is refused rather than guessed.
+    func testEditKeepsFieldsTheRequestLeavesOut() throws {
+        let store = store()
+        var seeded = document()
+        seeded.profiles[1].accent = "#111"
+        let revision = try seed(seeded, store: store)
+
+        let response = respond(
+            LocalAPIRequest(
+                command: .profileUpdate,
+                profileID: "team-kong",
+                expectedRevision: revision,
+                profileAccent: "#0f0"
+            ),
+            store: store
+        )
+
+        XCTAssertTrue(response.ok, response.error?.message ?? "")
+        let edited = try XCTUnwrap(store.snapshot().document.profile(id: "team-kong"))
+        XCTAssertEqual(edited.name, "Kong")
+        XCTAssertEqual(edited.accent, "#0f0")
+        XCTAssertEqual(edited.kind, .team, "an edit cannot change the kind")
+        XCTAssertEqual(edited.teamContext, seeded.profiles[1].teamContext, "nor the roster")
+
+        let refused = respond(
+            LocalAPIRequest(
+                command: .profileUpdate,
+                profileID: "team-kong",
+                expectedRevision: store.revision(),
+                profileNotificationMode: "loud"
+            ),
+            store: store
+        )
+        XCTAssertFalse(refused.ok)
+        XCTAssertEqual(refused.error?.code, LocalAPIErrorCode.invalidRequest.rawValue)
+    }
+
+    func testCreateWithoutARevisionIsRefusedRatherThanGuessed() throws {
+        let store = store()
+        _ = try seed(document(), store: store)
+
+        let response = respond(
+            LocalAPIRequest(command: .profileCreate, profileID: "x", profileName: "X"),
+            store: store
+        )
+
+        XCTAssertFalse(response.ok)
+        XCTAssertEqual(response.error?.code, LocalAPIErrorCode.invalidRequest.rawValue)
+    }
+
+    /// The package goes out as text and comes back in as text: the CLI writes the bytes it was
+    /// handed, so the file it produces is the file the store would have produced.
+    func testExportAndImportRoundTripThroughTheSocket() throws {
+        let store = store()
+        let seeded = document()
+        let team = seeded.profiles[1]
+        _ = try seed(seeded, store: store)
+
+        let exported = respond(
+            LocalAPIRequest(command: .profileExport, profileID: "team-kong"),
+            store: store
+        )
+        XCTAssertTrue(exported.ok, exported.error?.message ?? "")
+        let package = try XCTUnwrap(exported.package)
+
+        let imported = respond(
+            LocalAPIRequest(command: .profileImport, package: package),
+            store: store
+        )
+        XCTAssertTrue(imported.ok, imported.error?.message ?? "")
+        XCTAssertEqual(imported.importedProfileID, "team-kong-imported")
+        let landed = try XCTUnwrap(store.snapshot().document.profile(id: "team-kong-imported"))
+        XCTAssertEqual(landed.notificationMode, .focusMute, "an imported profile starts muted")
+        XCTAssertEqual(landed.badgePolicy?.includeViewIds, [], "and contributes no badge")
+        XCTAssertEqual(landed.teamContext, team.teamContext)
+    }
 }

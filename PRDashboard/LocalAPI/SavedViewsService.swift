@@ -111,8 +111,8 @@ struct SavedViewsService {
         // The profile and Team Ops commands belong to their own provider (contract v2.10 §5.1),
         // never to this one: routing them here would make Saved Views answer for a surface it
         // does not own.
-        case .ping, .snapshot, .pr, .importReview, .profilesList, .profileUse, .teamLoad,
-             .teamBottlenecks:
+        case .ping, .snapshot, .pr, .importReview, .profilesList, .profileUse, .profileCreate,
+             .profileUpdate, .profileImport, .profileExport, .teamLoad, .teamBottlenecks:
             return .failure(code: .unsupportedCommand, message: "Unsupported command: \(request.command)")
         }
     }
