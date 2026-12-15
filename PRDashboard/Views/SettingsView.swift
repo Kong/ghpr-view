@@ -88,6 +88,15 @@ final class SettingsNavigation: ObservableObject {
     /// Called when the Settings window goes away: the next visit must read the file again rather
     /// than inherit whatever the last visit's draft happened to be.
     func releaseViewsModel() { storedViewsModel = nil }
+
+    /// Bumped when another surface (Team Ops' setup guide) asks Settings → Views to apply the
+    /// Team recommended preset to the open draft. The Settings window consumes this once; it
+    /// never writes until the person presses Save.
+    @Published private(set) var recommendedViewsRequest = 0
+
+    func requestApplyRecommendedViews() {
+        recommendedViewsRequest &+= 1
+    }
 }
 
 
@@ -625,6 +634,7 @@ struct SettingsContent: View {
     @StateObject private var viewsLeave = SettingsViewsLeaveGuard()
     @State private var showLeaveConfirmation = false
     @State private var viewsModel: SettingsViewsModel?
+    @State private var consumedRecommendedViewsRequest = 0
     /// The active profile's roster. Read on open and again whenever its page is selected, since the
     /// roster can change underneath the window.
     @StateObject private var teamMembers = SettingsTeamMembersModel()
@@ -730,6 +740,9 @@ struct SettingsContent: View {
                 profileSettings.leavePage()
             }
         }
+        .onChange(of: navigation.recommendedViewsRequest) { _ in
+            consumeRecommendedViewsRequest()
+        }
         .onAppear {
             let model = navigation.viewsModel(
                 previewProvider: savedViewsPreview,
@@ -761,6 +774,7 @@ struct SettingsContent: View {
             // still does. The wiring is one shared function (also driven by the tests) that only
             // connects them when both resolve to the same `profiles.json`.
             SettingsWindowSave.installReceipts(views: model, team: teamMembers, profiles: profileSettings)
+            consumeRecommendedViewsRequest()
         }
         .sheet(isPresented: $showPATSwitchSheet) { patSwitchSheet }
         .confirmationDialog(
@@ -778,6 +792,16 @@ struct SettingsContent: View {
             actions.browser.openURL(url)
             return .handled
         })
+    }
+
+    /// Applies the Team recommended preset to the draft already held by this Settings window. An
+    /// existing uncommitted draft stays in place and is transformed in place; the request is
+    /// consumed once so reopening or switching tabs cannot re-apply it.
+    private func consumeRecommendedViewsRequest() {
+        let request = navigation.recommendedViewsRequest
+        guard request != consumedRecommendedViewsRequest else { return }
+        consumedRecommendedViewsRequest = request
+        viewsModel?.applyRecommendedViews()
     }
 
     /// Acts on the user's answer: write or drop the draft, then go where they wanted to go. A save

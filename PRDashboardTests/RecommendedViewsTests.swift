@@ -270,6 +270,14 @@ final class RecommendedViewsTests: XCTestCase {
         XCTAssertFalse(model.applyRecommendedViews())
     }
 
+    @MainActor
+    func testTeamOpsApplyRequestTargetsTheSettingsViewsDraft() {
+        let navigation = SettingsNavigation()
+        XCTAssertEqual(navigation.recommendedViewsRequest, 0)
+        navigation.requestApplyRecommendedViews()
+        XCTAssertEqual(navigation.recommendedViewsRequest, 1)
+    }
+
     // MARK: - New Profile form
 
     private func profileSettings() -> ProfileSettingsModel {

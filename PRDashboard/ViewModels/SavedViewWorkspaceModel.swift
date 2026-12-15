@@ -52,6 +52,11 @@ final class SavedViewWorkspaceModel: ObservableObject {
         var syncOutcome: TeamSyncOutcome
         var now: Date
         var calendar: Calendar
+        /// The active profile's kind and views let Team Ops tell a team setup that is unfinished
+        /// from one that is complete but has no pull requests yet. Defaulted so fixtures that only
+        /// exercise the summary keep their shape.
+        var profileKind: ProfileKind = .team
+        var views: [SavedViewDefinition] = []
     }
 
     private var teamOpsRound: TeamOpsRound?
@@ -61,6 +66,21 @@ final class SavedViewWorkspaceModel: ObservableObject {
     /// Nil means the active profile is not a team profile (or no round has been handed over): the
     /// workspace then offers no Team Ops tab at all, rather than an empty team.
     var hasTeamOps: Bool { teamOpsRound != nil }
+
+    /// The two setup steps and data state for the active team profile, or nil when there is no
+    /// team round (which is also how a personal profile never sees a Team guide).
+    var teamOpsSetup: TeamOpsSetup? {
+        guard let round = teamOpsRound else { return nil }
+        return TeamOpsSetup.resolve(
+            profileKind: round.profileKind,
+            teamContext: round.teamContext,
+            views: round.views,
+            syncOutcome: round.syncOutcome,
+            openSetComplete: round.openSetComplete,
+            allPRs: round.allPRs,
+            now: round.now
+        )
+    }
 
     func setTeamOpsRound(_ round: TeamOpsRound?) {
         teamOpsRound = round

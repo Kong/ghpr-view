@@ -55,6 +55,14 @@ enum RecommendedViews {
         }
     }
 
+    /// The views the Team preset pins. Team Ops uses the same ids to tell whether a team has
+    /// already been given its Team views.
+    static let teamPresetIDs: Set<String> = [
+        BuiltinViews.milestonesID,
+        BuiltinViews.unassignedID,
+        BuiltinViews.blockedID
+    ]
+
     /// Undoes what a team preset wrote onto the two rule-derived built-ins, so a new-profile form
     /// that switches Team → Personal does not carry the team SLA or scope into a personal profile.
     /// Only those two built-ins are touched; every other view and its content stay as they are.

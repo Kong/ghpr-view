@@ -752,6 +752,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         SavedViewsWorkspaceWindow.show(
             viewID: viewID,
             model: savedViewsContext.workspace,
+            actions: SavedViewsWorkspaceActions(
+                openSettingsTab: { [weak self] tab in
+                    self?.presentationCoordinator?.present(.settings(tab))
+                },
+                applyTeamRecommendedViews: { [weak self] in
+                    self?.settingsNavigation.requestApplyRecommendedViews()
+                    self?.presentationCoordinator?.present(.settings(.views))
+                }
+            ),
             reusing: &savedViewsWorkspaceWindow,
             delegate: self
         )
@@ -1342,8 +1351,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         document: ProfilesDocument,
         openSetComplete: Bool
     ) -> SavedViewWorkspaceModel.TeamOpsRound? {
-        guard let active = document.profile(id: document.activeProfileID),
-              let teamContext = active.teamContext else {
+        guard let active = document.profile(id: document.activeProfileID) else {
+            return nil
+        }
+        // A Team profile is always reachable in Team Ops, even before a roster exists: the
+        // workspace shows the two-step guide instead of hiding the tab. A personal profile still
+        // gets no Team Ops tab.
+        let teamContext: TeamContext
+        if let existing = active.teamContext {
+            teamContext = existing
+        } else if active.kind == .team {
+            teamContext = TeamContext(memberSource: .manual)
+        } else {
             return nil
         }
         let mapping = savedViewsRuntime.snapshots(headers: SavedViewsRuntime.allRows(in: local))
@@ -1366,7 +1385,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 lastSyncedAt: teamContext.githubTeam?.lastSyncedAt
             ),
             now: Date(),
-            calendar: .current
+            calendar: .current,
+            profileKind: active.kind,
+            views: active.views
         )
     }
 

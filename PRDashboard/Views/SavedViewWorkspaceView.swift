@@ -1,6 +1,15 @@
 import AppKit
 import SwiftUI
 
+/// Navigation and actions the workspace hands to its content. Injected by the app so a view never
+/// reaches for a window or Settings store it does not own.
+struct SavedViewsWorkspaceActions {
+    var openSettingsTab: (SettingsTab) -> Void = { _ in }
+    /// Opens Settings → Views and applies the Team recommended preset to its draft. Nothing is
+    /// written until the person presses Save there.
+    var applyTeamRecommendedViews: () -> Void = {}
+}
+
 // MARK: - Saved Views E · the workspace window
 //
 // Native three columns: views on the left, the selected view's rows in the middle, and the row the
@@ -11,6 +20,7 @@ import SwiftUI
 
 struct SavedViewWorkspaceView: View {
     @ObservedObject var model: SavedViewWorkspaceModel
+    var actions: SavedViewsWorkspaceActions = SavedViewsWorkspaceActions()
     @State private var mode: Mode = .views
     @State private var milestoneCollapseState = MilestoneSectionCollapseState()
 
@@ -23,8 +33,9 @@ struct SavedViewWorkspaceView: View {
 
     /// The window shows whichever view the model's profile-scoped selection resolves to; opening it
     /// on a particular view is `SavedViewsWorkspaceWindow.show(viewID:)`'s job, not a private copy.
-    init(model: SavedViewWorkspaceModel) {
+    init(model: SavedViewWorkspaceModel, actions: SavedViewsWorkspaceActions = SavedViewsWorkspaceActions()) {
         self.model = model
+        self.actions = actions
     }
 
     var body: some View {
@@ -42,7 +53,12 @@ struct SavedViewWorkspaceView: View {
                 Divider()
             }
             if mode == .teamOps, model.hasTeamOps {
-                TeamOpsView(summary: model.teamOps(for: currentViewID))
+                TeamOpsView(
+                    summary: model.teamOps(for: currentViewID),
+                    setup: model.teamOpsSetup,
+                    onOpenTeamSettings: { actions.openSettingsTab(.team) },
+                    onApplyTeamViews: actions.applyTeamRecommendedViews
+                )
                     .accessibilityIdentifier("workspace-team-ops")
             } else {
                 HSplitView {
