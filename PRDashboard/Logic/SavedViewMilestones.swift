@@ -134,6 +134,14 @@ final class SavedViewMilestoneCache {
         entries[key] = Entry(progress: progress, fetchedAt: date)
     }
 
+    /// The readings keyed by the milestone itself — `owner/repo#number`.
+    ///
+    /// The aggregate groups many milestones, so it needs the cache's own keys. `progress(for:)` answers
+    /// per view id, which cannot say which milestone a reading belongs to once two views share one.
+    func progressByMilestoneKey() -> [String: SavedViewMilestoneProgress] {
+        entries.mapValues(\.progress)
+    }
+
     /// The readings for these views, as the wire takes them: only views that have one.
     ///
     /// Looked up through the definition's *current* binding, so a view that was pointed at another
@@ -190,7 +198,7 @@ extension SavedViewsRuntime {
     /// reading belongs to. The cache is already keyed by the milestone itself, so the aggregate reads
     /// those keys directly rather than re-deriving them from bindings.
     func milestoneProgressByMilestoneKey() -> [String: SavedViewMilestoneProgress] {
-        milestoneCache.entries.mapValues(\.progress)
+        milestoneCache.progressByMilestoneKey()
     }
 
     /// The `builtin-milestones` sections from what this build already holds.
@@ -211,6 +219,7 @@ extension SavedViewsRuntime {
         profile: Profile?,
         snapshot: LocalSnapshot?,
         profileViewRows: [LocalPRSnapshot] = [],
+        evaluations: [String: SavedViewEvaluationInput] = [:],
         observationRound: (LocalPRSnapshot) -> Int? = { _ in nil },
         isBlocked: (LocalPRSnapshot) -> Bool = { _ in false }
     ) -> MilestoneSections.Result {
@@ -222,10 +231,13 @@ extension SavedViewsRuntime {
                 number: binding.number
             )
         }
+        // Raw observations, not the list's first-occurrence dedupe: the builder has to see the newer
+        // merged/cleared copy of a pull request that the panel's list would have collapsed away.
         return MilestoneSections.build(
-            rows: Self.allRows(in: snapshot) + profileViewRows,
+            rows: Self.rawRows(in: snapshot) + profileViewRows,
             tracked: tracked,
             progress: milestoneProgressByMilestoneKey(),
+            evaluations: evaluations,
             observationRound: observationRound,
             isBlocked: isBlocked
         )

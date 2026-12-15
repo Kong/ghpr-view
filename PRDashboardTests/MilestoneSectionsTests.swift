@@ -215,12 +215,9 @@ final class MilestoneSectionsTests: XCTestCase {
         )
         XCTAssertEqual(result.sections.count, 2, "two numbers are two milestones; merging them would invent a link")
         XCTAssertEqual(Set(result.sections.map(\.number)), [9, 11])
-        // The ambiguous alias resolves to the smaller number, deterministically, for both rows.
-        XCTAssertEqual(Set(result.sections.flatMap { $0.rows.map(\.number) }), [1, 2])
-        let ninth = result.sections.first { $0.number == 9 }
-        let eleventh = result.sections.first { $0.number == 11 }
-        XCTAssertEqual(ninth?.rows.count, 2)
-        XCTAssertEqual(eleventh?.rows.count, 0)
+        XCTAssertEqual(result.sections.flatMap { $0.rows }, [],
+                       "a row naming both stays out rather than being assigned to a guess")
+        XCTAssertEqual(result.unplacedRowCount, 2)
     }
 
     func testAClosedMilestoneIsLeftOutAndReported() {
@@ -241,6 +238,194 @@ final class MilestoneSectionsTests: XCTestCase {
         )
         XCTAssertEqual(result.sections.count, 1, "not read is not closed")
         XCTAssertEqual(result.excludedClosedMilestones, 0)
+    }
+
+    // MARK: - Production path
+
+    private func snapshot(authored: [LocalPRSnapshot], merged: [LocalPRSnapshot]) -> LocalSnapshot {
+        LocalSnapshot(
+            schemaVersion: LocalAPIProtocol.schemaVersion,
+            generatedAt: t0,
+            app: LocalAppSnapshot(version: "1", build: "1", bundleIdentifier: "b"),
+            auth: LocalAuthSnapshot(isAuthenticated: true, username: "viewer", method: "oauth"),
+            refresh: LocalRefreshSnapshot(status: "idle", isLoading: false, lastUpdated: t0, error: nil),
+            rateLimit: LocalRateLimitSnapshot(limit: 5000, remaining: 4000, resetAt: t0, isLow: false),
+            summary: LocalSummarySnapshot(
+                authored: authored.count, reviewRequests: 0, mentioned: 0,
+                directMentions: 0, mergedLast24h: merged.count, totalUnresolved: 0, authoredUnresolved: 0,
+                readyToMerge: 0, changesRequested: 0, ciFailing: 0, ciRunning: 0, waitingForMyReview: 0
+            ),
+            pullRequests: LocalPRSectionsSnapshot(
+                authored: authored, reviewRequests: [], mentioned: [],
+                directMentions: [], mergedLast24h: merged
+            )
+        )
+    }
+
+    @MainActor
+    func testTheRuntimePathKeepsBothObservationsSoTheNewestWins() {
+        // The list's `allRows` keeps the first copy per spelling; the aggregate must not, or the older
+        // open authored copy would hide that the pull request has since merged.
+        let olderOpen = row(1, state: "OPEN", updatedAt: t0, section: .authored)
+        let newerMerged = row(1, state: "MERGED", updatedAt: day(1), section: .merged)
+        let snapshot = snapshot(authored: [olderOpen], merged: [newerMerged])
+        XCTAssertEqual(SavedViewsRuntime.allRows(in: snapshot).count, 1, "the list dedupes")
+        XCTAssertEqual(SavedViewsRuntime.rawRows(in: snapshot).count, 2, "the aggregate sees both")
+
+        let result = MilestoneSections.build(rows: SavedViewsRuntime.rawRows(in: snapshot))
+        XCTAssertEqual(result.sections.count, 0)
+    }
+
+    func testProgressKeysAreMatchedOnTheNormalisedRepository() {
+        let due = day(3)
+        let result = MilestoneSections.build(
+            rows: [],
+            tracked: [.init(repository: "kong/kong", title: "3.10.0", number: 9)],
+            progress: ["Kong/kong#9": progress("Kong/kong", "3.10.0", dueOn: due, openCount: 4, state: .open)]
+        )
+        XCTAssertEqual(result.sections[0].dueOn, due, "a spelling difference must not lose the reading")
+        XCTAssertEqual(result.sections[0].cachedOpenCount, 4)
+        XCTAssertEqual(result.excludedClosedMilestones, 0)
+    }
+
+    func testTheNewestReadingWinsACaseCollision() {
+        let stale = SavedViewMilestoneProgress(
+            repository: "Kong/kong", title: "3.10.0", dueOn: day(9),
+            state: .open, mergedCount: nil, openCount: 1, fetchedAt: t0
+        )
+        let fresh = SavedViewMilestoneProgress(
+            repository: "kong/kong", title: "3.10.0", dueOn: day(2),
+            state: .closed, mergedCount: nil, openCount: 2, fetchedAt: day(1)
+        )
+        let result = MilestoneSections.build(
+            rows: [row(1)],
+            tracked: [.init(repository: "kong/kong", title: "3.10.0", number: 9)],
+            progress: ["Kong/kong#9": stale, "kong/kong#9": fresh]
+        )
+        XCTAssertEqual(result.sections.count, 0, "the newer reading said closed")
+        XCTAssertEqual(result.excludedClosedMilestones, 1)
+    }
+
+    func testARenamedMilestoneTakesItsRowAndTheOldNumberKeepsNothing() {
+        // #9 used to be called Release and is now closed; #10 is the current Release.
+        let result = MilestoneSections.build(
+            rows: [row(1, milestone: "Release")],
+            tracked: [
+                .init(repository: "Kong/kong", title: "Release", number: 9),
+                .init(repository: "Kong/kong", title: "Release", number: 10)
+            ],
+            progress: [
+                "Kong/kong#9": progress("Kong/kong", "Release (old)", state: .closed),
+                "Kong/kong#10": progress("Kong/kong", "Release", openCount: 3, state: .open)
+            ]
+        )
+        XCTAssertEqual(result.sections.count, 1)
+        XCTAssertEqual(result.sections[0].number, 10, "the row belongs to the milestone that still carries the title")
+        XCTAssertEqual(result.sections[0].cachedOpenCount, 3)
+        XCTAssertEqual(result.excludedClosedMilestones, 1)
+        XCTAssertEqual(result.unplacedRowCount, 0)
+    }
+
+    func testATrulyAmbiguousTitleLeavesTheRowUnplacedInsteadOfGuessing() {
+        let result = MilestoneSections.build(
+            rows: [row(1, milestone: "Release")],
+            tracked: [
+                .init(repository: "Kong/kong", title: "Release", number: 9),
+                .init(repository: "Kong/kong", title: "Release", number: 10)
+            ]
+        )
+        XCTAssertEqual(result.sections.count, 2, "both milestones stay separate")
+        XCTAssertEqual(result.sections.flatMap { $0.rows }, [], "no row is assigned to either")
+        XCTAssertEqual(result.unplacedRowCount, 1)
+    }
+
+    func testADiscoveredSectionDoesNotBorrowFromOneOfTwoSameTitledReadings() {
+        let result = MilestoneSections.build(
+            rows: [row(1, milestone: "Release")],
+            progress: [
+                "Kong/kong#9": progress("Kong/kong", "Release", dueOn: day(1), state: .closed),
+                "Kong/kong#10": progress("Kong/kong", "Release", dueOn: day(5), state: .open)
+            ]
+        )
+        XCTAssertEqual(result.sections.count, 1)
+        XCTAssertNil(result.sections[0].dueOn, "two readings, one title: neither may speak for the section")
+        XCTAssertEqual(result.excludedClosedMilestones, 0)
+    }
+
+    func testARowCarriesTheRoundEvaluationItWasJudgedWith() {
+        let input = SavedViewEvaluationInput(
+            stageRaw: PRStage.blocked.rawValue,
+            actorRaw: NextActor.reviewer.rawValue,
+            blockers: [
+                SavedViewAPIBlocker(kind: BlockerKind.changesRequested.rawValue, isBlocking: true,
+                                    severity: 80, count: 1, since: t0)
+            ]
+        )
+        let result = MilestoneSections.build(
+            rows: [row(1)],
+            // Keyed with the snapshot's own spelling: identity in the aggregate is normalised.
+            evaluations: ["Kong/kong#1": input],
+            isBlocked: { _ in false }
+        )
+        let member = result.sections[0].rows[0]
+        XCTAssertEqual(member.stageRaw, PRStage.blocked.rawValue)
+        XCTAssertEqual(member.actorRaw, NextActor.reviewer.rawValue)
+        XCTAssertEqual(member.blockers.count, 1)
+        XCTAssertTrue(member.isBlocked, "blocking comes from the same evaluation, not from a second one")
+        XCTAssertEqual(result.sections[0].blockedCount, 1)
+    }
+
+    func testARowWithoutAnEvaluationStillShowsAndIsNotCalledBlocked() {
+        let result = MilestoneSections.build(rows: [row(1)])
+        XCTAssertNil(result.sections[0].rows[0].stageRaw)
+        XCTAssertFalse(result.sections[0].rows[0].isBlocked)
+        XCTAssertEqual(result.sections[0].rows.count, 1, "a missing evaluation does not drop the card")
+    }
+
+    // MARK: - Bridge parity
+
+    private var milestonesView: SavedViewDefinition {
+        BuiltinViews.definitions.first { $0.id == BuiltinViews.milestonesID }!
+    }
+
+    @MainActor
+    func testTheBridgeCountsTheSameWinnerThePanelDraws() {
+        // Same pull request twice: an older open authored copy and a newer merged one. The panel drops
+        // it; a bridge that filtered before choosing would have counted the stale copy.
+        let olderOpen = row(1, state: "OPEN", updatedAt: t0, section: .authored)
+        let newerMerged = row(1, state: "MERGED", updatedAt: day(1), section: .merged)
+        let snapshot = snapshot(authored: [olderOpen], merged: [newerMerged])
+
+        let panel = MilestoneSections.build(rows: SavedViewsRuntime.rawRows(in: snapshot))
+        XCTAssertEqual(panel.sections.count, 0)
+
+        let membership = SavedViewsBridge.membershipRows(of: milestonesView, in: snapshot)
+        XCTAssertEqual(membership?.count, 0, "the bridge agrees with the panel that nothing is left")
+    }
+
+    @MainActor
+    func testAnUnansweredOlderCopyDoesNotBlockAnAnsweredNewerOne() {
+        let olderUnknown = row(1, evidenceKnown: nil, updatedAt: t0, section: .authored)
+        let newerAnswered = row(1, evidenceKnown: true, updatedAt: day(1), section: .mentioned)
+        let snapshot = LocalSnapshot(
+            schemaVersion: LocalAPIProtocol.schemaVersion,
+            generatedAt: t0,
+            app: LocalAppSnapshot(version: "1", build: "1", bundleIdentifier: "b"),
+            auth: LocalAuthSnapshot(isAuthenticated: true, username: "viewer", method: "oauth"),
+            refresh: LocalRefreshSnapshot(status: "idle", isLoading: false, lastUpdated: t0, error: nil),
+            rateLimit: LocalRateLimitSnapshot(limit: 5000, remaining: 4000, resetAt: t0, isLow: false),
+            summary: LocalSummarySnapshot(
+                authored: 1, reviewRequests: 0, mentioned: 1, directMentions: 0, mergedLast24h: 0,
+                totalUnresolved: 0, authoredUnresolved: 0, readyToMerge: 0, changesRequested: 0,
+                ciFailing: 0, ciRunning: 0, waitingForMyReview: 0
+            ),
+            pullRequests: LocalPRSectionsSnapshot(
+                authored: [olderUnknown], reviewRequests: [], mentioned: [newerAnswered],
+                directMentions: [], mergedLast24h: []
+            )
+        )
+        let membership = SavedViewsBridge.membershipRows(of: milestonesView, in: snapshot)
+        XCTAssertEqual(membership?.map(\.number), [1], "the answered observation is the one that counts")
     }
 
     func testAnUnreadableTrackedRepositoryIsReported() {

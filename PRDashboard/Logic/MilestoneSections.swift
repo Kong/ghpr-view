@@ -45,6 +45,11 @@ enum MilestoneSections {
         let repository: String
         let number: Int
         let snapshot: LocalPRSnapshot
+        /// This round's judgement of the row, carried whole so the card and the existing stage,
+        /// actor and quick filters read the same answer the badge and the sort used.
+        let stageRaw: String?
+        let actorRaw: String?
+        let blockers: [SavedViewAPIBlocker]
         /// Whether this round judged the pull request blocked. Injected rather than derived here:
         /// blocking depends on the profile's rules and the viewer, neither of which this layer owns.
         let isBlocked: Bool
@@ -101,9 +106,18 @@ enum MilestoneSections {
         rows: [LocalPRSnapshot],
         tracked: [TrackedMilestone] = [],
         progress: [String: SavedViewMilestoneProgress] = [:],
+        /// This round's per-PR evaluation, keyed `owner/repo#number` in any repository spelling. The
+        /// row carries it so stage, actor and blockers come from the same pass as the section sort —
+        /// a second evaluation would be a second answer.
+        evaluations: [String: SavedViewEvaluationInput] = [:],
         observationRound: (LocalPRSnapshot) -> Int? = { _ in nil },
         isBlocked: (LocalPRSnapshot) -> Bool = { _ in false }
     ) -> Result {
+        // Repository spelling is not identity: a binding may say `kong/kong` while the cache says
+        // `Kong/kong`. Normalising the keys once means a due date, a count or a closed state is not
+        // lost because someone capitalised the owner differently somewhere upstream.
+        let progress = normalisedProgress(progress)
+        let evaluations = normalisedEvaluations(evaluations)
         var builders: [String: Builder] = [:]
         var droppedTracked = 0
 
@@ -113,7 +127,9 @@ enum MilestoneSections {
                 droppedTracked += 1
                 continue
             }
-            let cached = milestone.number.flatMap { progress[progressKey(repository: repo, number: $0)] }
+            let cached = milestone.number.flatMap { number in
+                progress[progressKey(repository: repo, number: number)]
+            }
             // The cache's title is the one a read returned; the binding's title may predate a rename.
             // Both are kept as aliases so rows collected either side of the rename land together.
             let effectiveTitle = cached.flatMap { nonEmpty($0.title) } ?? title
@@ -161,22 +177,22 @@ enum MilestoneSections {
             let builder: Builder
             let owners = (index[aliasKey] ?? [])
                 .filter { builders[$0] != nil }
-                .sorted { lhs, rhs in
-                    // An ambiguous alias (two distinct numbered milestones sharing one title in one
-                    // repository) is resolved by the smallest number, never by dictionary order: the
-                    // same input must always draw the same sections.
-                    let left = builders[lhs]?.number ?? Int.max
-                    let right = builders[rhs]?.number ?? Int.max
-                    return left == right ? lhs < rhs : left < right
-                }
-            if let owner = owners.first {
-                builder = builders[owner]!
+                .sorted()
+            // One alias, several milestones: the row belongs to the one whose *current* title is the
+            // one the row carries. That is what tells a renamed milestone from the row that still
+            // points at the old name. Anything still ambiguous stays unplaced — a guess here silently
+            // moves a pull request into a milestone nobody said it was in.
+            let exact = owners.filter { owner in
+                builders[owner]?.title.compare(title, options: .caseInsensitive) == .orderedSame
+            }
+            if exact.count > 1 || (exact.isEmpty && owners.count > 1) {
+                unplaced += 1
+                continue
+            }
+            if !owners.isEmpty {
+                builder = builders[exact.first ?? owners[0]]!
             } else {
-                let cached = progress.values.first {
-                    nonEmpty($0.repository) != nil
-                        && $0.repository.caseInsensitiveCompare(repo) == .orderedSame
-                        && nonEmpty($0.title)?.caseInsensitiveCompare(title) == .orderedSame
-                }
+                let cached = uniqueReading(for: repo, title: title, in: progress)
                 builder = Builder(
                     repository: repo,
                     title: title,
@@ -194,7 +210,12 @@ enum MilestoneSections {
                 repository: repo,
                 number: row.number,
                 snapshot: row,
-                isBlocked: isBlocked(row)
+                stageRaw: evaluations[identity(of: row)]?.stageRaw,
+                actorRaw: evaluations[identity(of: row)]?.actorRaw,
+                blockers: evaluations[identity(of: row)]?.blockers ?? [],
+                isBlocked: evaluations[identity(of: row)].map { input in
+                    input.blockers.contains(where: \.isBlocking)
+                } ?? isBlocked(row)
             )
             builders[builder.key]?.rows.append(member)
         }
@@ -303,7 +324,68 @@ enum MilestoneSections {
     }
 
     private static func progressKey(repository: String, number: Int) -> String {
-        "\(repository)#\(number)"
+        let repo = repositoryParts(repository)?.key ?? repository.lowercased()
+        return "\(repo)#\(number)"
+    }
+
+    /// The round's evaluations re-keyed on the normalised identity, so a caller that keyed them with
+    /// the snapshot's own spelling still reaches the row the aggregate built.
+    private static func normalisedEvaluations(
+        _ evaluations: [String: SavedViewEvaluationInput]
+    ) -> [String: SavedViewEvaluationInput] {
+        var result: [String: SavedViewEvaluationInput] = [:]
+        for key in evaluations.keys.sorted() {
+            guard let input = evaluations[key],
+                  let hash = key.lastIndex(of: "#"),
+                  let number = Int(key[key.index(after: hash)...]) else { continue }
+            let repo = String(key[..<hash])
+            result[progressKey(repository: repo, number: number)] = input
+        }
+        return result
+    }
+
+    /// The cache re-keyed on normalised `owner/repo#number`, newest reading winning a collision.
+    ///
+    /// Two spellings of one repository are one milestone, and the reading that was made later is the
+    /// one that knows about a rename or a close. Taking the first would let an older entry keep a
+    /// section alive after it was read as closed.
+    private static func normalisedProgress(
+        _ progress: [String: SavedViewMilestoneProgress]
+    ) -> [String: SavedViewMilestoneProgress] {
+        var result: [String: SavedViewMilestoneProgress] = [:]
+        for key in progress.keys.sorted() {
+            guard let reading = progress[key],
+                  let hash = key.lastIndex(of: "#"),
+                  let number = Int(key[key.index(after: hash)...]) else { continue }
+            let repo = String(key[..<hash])
+            let normalised = progressKey(repository: repo, number: number)
+            if let existing = result[normalised],
+               let existingAt = existing.fetchedAt, let incomingAt = reading.fetchedAt,
+               existingAt >= incomingAt {
+                continue
+            }
+            result[normalised] = reading
+        }
+        return result
+    }
+
+    /// The one reading whose title matches this repository and title, or nil when several distinct
+    /// milestones share the title. A discovered (untracked) section has no number to tell them apart,
+    /// so borrowing the first entry's due date or closed state would describe the wrong milestone.
+    private static func uniqueReading(
+        for repository: String,
+        title: String,
+        in progress: [String: SavedViewMilestoneProgress]
+    ) -> SavedViewMilestoneProgress? {
+        let matches = progress.keys.sorted().compactMap { key -> SavedViewMilestoneProgress? in
+            guard let reading = progress[key],
+                  nonEmpty(reading.repository) != nil,
+                  reading.repository.caseInsensitiveCompare(repository) == .orderedSame,
+                  nonEmpty(reading.title)?.caseInsensitiveCompare(title) == .orderedSame else { return nil }
+            return reading
+        }
+        guard matches.count == 1 else { return nil }
+        return matches[0]
     }
 
     private static func aliasKey(repository: String, title: String) -> String {

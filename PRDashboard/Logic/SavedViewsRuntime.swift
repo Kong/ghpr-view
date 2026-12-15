@@ -162,8 +162,21 @@ final class SavedViewsRuntime {
         let mapping = snapshots(headers: Self.allRows(in: snapshot))
 
         var results: [SavedViewEvaluation] = []
+        // One reading of the milestone cache for this round, shared by the aggregate view's membership
+        // and by any single milestone view: two reads could describe different moments.
+        let milestoneReadings = milestoneCache.progressByMilestoneKey()
+        let trackedMilestones = views.compactMap { view -> MilestoneSections.TrackedMilestone? in
+            guard view.kind == .milestone, let binding = view.source.milestone else { return nil }
+            return MilestoneSections.TrackedMilestone(
+                repository: binding.repo, title: binding.title, number: binding.number
+            )
+        }
         for definition in views {
-            let rows = SavedViewsBridge.membershipRows(of: definition, in: snapshot)
+            let rows = SavedViewsBridge.membershipRows(
+                of: definition, in: snapshot,
+                milestoneProgress: milestoneReadings,
+                trackedMilestones: trackedMilestones
+            )
 
             // A rule-derived view has no section of its own: its members are whichever candidates its own
             // rules select. The pool is evaluated once, and the same output both decides membership and
@@ -253,6 +266,8 @@ final class SavedViewsRuntime {
                 // Counters this app has actually read; absent means "not collected", which the
                 // service reports as unavailable rather than as zero.
                 progress: milestoneCache.progress(for: [definition], now: now),
+                milestoneProgress: milestoneReadings,
+                trackedMilestones: trackedMilestones,
                 incompleteSources: gaps,
                 evaluations: evaluations,
                 derivedMembershipKnown: derivedViewAnswered && openSetComplete,
@@ -310,6 +325,20 @@ final class SavedViewsRuntime {
         return (sections.authored + sections.reviewRequests + sections.mentioned
             + sections.directMentions + sections.mergedLast24h)
             .filter { seen.insert("\($0.repository)#\($0.number)").inserted }
+    }
+
+    /// Every observation the cache holds, in section order and **without** dropping repeats.
+    ///
+    /// The same pull request can appear in two sections with different facts — an older `OPEN` copy
+    /// under `authored`, a newer merged one under `mergedLast24h`. `allRows` keeps the first occurrence
+    /// per exact spelling, which is the right answer for a list and the wrong one for a consumer that
+    /// must choose the newest observation. The milestone aggregate chooses, so it takes the raw
+    /// observations and lets `MilestoneSections` pick.
+    static func rawRows(in snapshot: LocalSnapshot?) -> [LocalPRSnapshot] {
+        guard let snapshot else { return [] }
+        let sections = snapshot.pullRequests
+        return sections.authored + sections.reviewRequests + sections.mentioned
+            + sections.directMentions + sections.mergedLast24h
     }
 
     /// The mapping itself, exposed so a caller can report what the join could not place.

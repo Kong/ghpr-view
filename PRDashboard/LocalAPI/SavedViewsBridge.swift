@@ -30,6 +30,12 @@ enum SavedViewsBridge {
         views: [SavedViewDefinition],
         snapshot: LocalSnapshot?,
         progress: [String: SavedViewMilestoneProgress] = [:],
+        /// Readings keyed by the milestone itself (`owner/repo#number`), for the aggregate view. The
+        /// per-view `progress` above is keyed by view id and cannot place a reading on a milestone.
+        milestoneProgress: [String: SavedViewMilestoneProgress] = [:],
+        /// The profile's milestone bindings, so the aggregate's membership uses the same placement
+        /// rules (rename aliases included) as the sections the panel draws.
+        trackedMilestones: [MilestoneSections.TrackedMilestone] = [],
         incompleteSources: Set<SourceKind>,
         evaluations: [String: SavedViewEvaluationInput] = [:],
         derivedMembershipKnown: Bool = false,
@@ -40,7 +46,14 @@ enum SavedViewsBridge {
         // With no snapshot the answer is still built now; 1970 would say the data is ancient and
         // contradict `lastSyncedAt`, which stays nil precisely because nothing was synced.
         let generatedAt = snapshot?.generatedAt ?? now
-        let sections = snapshot.map { Sections(snapshot: $0, evaluations: evaluations) } ?? Sections()
+        let sections = snapshot.map {
+            Sections(
+                snapshot: $0,
+                evaluations: evaluations,
+                milestoneProgress: milestoneProgress,
+                trackedMilestones: trackedMilestones
+            )
+        } ?? Sections()
         let incomplete = SourceKind.allCases
             .filter { incompleteSources.contains($0) }
             .map(\.rawValue)
@@ -74,10 +87,17 @@ enum SavedViewsBridge {
     /// uses this to evaluate each view against its own members instead of every row on screen.
     static func membershipRows(
         of definition: SavedViewDefinition,
-        in snapshot: LocalSnapshot?
+        in snapshot: LocalSnapshot?,
+        milestoneProgress: [String: SavedViewMilestoneProgress] = [:],
+        trackedMilestones: [MilestoneSections.TrackedMilestone] = []
     ) -> [LocalPRSnapshot]? {
         guard let snapshot else { return nil }
-        return Sections(snapshot: snapshot, evaluations: [:]).rows(of: definition)
+        return Sections(
+            snapshot: snapshot,
+            evaluations: [:],
+            milestoneProgress: milestoneProgress,
+            trackedMilestones: trackedMilestones
+        ).rows(of: definition)
     }
 
     /// The candidates a rule-derived view selects from. Never a membership answer: the view's own rules
@@ -103,14 +123,32 @@ enum SavedViewsBridge {
         var mentionedRows: [LocalPRSnapshot]?
         /// The rows the rule-derived views read: everything this build tracks, deduped.
         var openRows: [LocalPRSnapshot]?
+        /// Every observation the cache holds, repeats kept and merged rows included: the aggregate has
+        /// to choose the newest itself, and a pre-filter here would decide the question before it was
+        /// asked — an old `OPEN` authored copy would outlive the newer merged one.
+        var allObservations: [LocalPRSnapshot] = []
+
+        /// The profile's milestone bindings, so the aggregate places a tracked milestone's rows —
+        /// including a renamed one — exactly as the panel does.
+        var trackedMilestones: [MilestoneSections.TrackedMilestone] = []
+
+        /// Milestone readings keyed `owner/repo#number`, for the aggregate's closed-state exclusion.
+        var milestoneProgress: [String: SavedViewMilestoneProgress] = [:]
 
         /// One PR's evaluated answer, keyed by `owner/repo#number`.
         var evaluations: [String: SavedViewEvaluationInput] = [:]
 
         init() {}
 
-        init(snapshot: LocalSnapshot, evaluations: [String: SavedViewEvaluationInput]) {
+        init(
+            snapshot: LocalSnapshot,
+            evaluations: [String: SavedViewEvaluationInput],
+            milestoneProgress: [String: SavedViewMilestoneProgress] = [:],
+            trackedMilestones: [MilestoneSections.TrackedMilestone] = []
+        ) {
             self.evaluations = evaluations
+            self.milestoneProgress = milestoneProgress
+            self.trackedMilestones = trackedMilestones
             let sections = snapshot.pullRequests
             authoredRows = sections.authored
             reviewRequestRows = sections.reviewRequests
@@ -123,6 +161,8 @@ enum SavedViewsBridge {
             openRows = Self.dedupe(sections.authored + sections.reviewRequests
                 + sections.mentioned + sections.directMentions)
                 .filter { $0.state.caseInsensitiveCompare(PRState.open.rawValue) == .orderedSame }
+            allObservations = sections.authored + sections.reviewRequests
+                + sections.mentioned + sections.directMentions + sections.mergedLast24h
             authored = map(sections.authored)
             reviewRequests = map(sections.reviewRequests)
             mentions = map(Self.dedupe(sections.mentioned + sections.directMentions))
@@ -152,16 +192,29 @@ enum SavedViewsBridge {
                 // failing and a draft all at once. Unknown until the runtime has evaluated them.
                 return nil
             case BuiltinViews.milestonesID:
-                // The aggregate is a section of its own: every open row whose milestone evidence
-                // answered with a title. A row whose evidence never answered (`milestoneKnown` nil,
-                // which an older cache always is) is not placed at all — filing it under a title kept
-                // only for display is how a removed milestone comes back — and one such row makes the
-                // whole membership unknown rather than a smaller, confident list.
-                guard let pool = openRows else { return nil }
-                guard pool.allSatisfy({ $0.milestoneKnown != nil }) else { return nil }
-                return pool.filter { row in
-                    guard row.milestoneKnown == true, let title = row.milestoneTitle else { return false }
-                    return !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                // The aggregate is a section of its own, and its members are exactly the rows its own
+                // builder places: read from the same function the view draws, so the number a badge
+                // shows and the sections the panel opens cannot disagree — including a milestone the
+                // cache read as closed, which is in neither.
+                //
+                // Unknown rather than a shorter list when any row the builder saw could not be placed
+                // (its evidence never answered, or its title names two milestones): a number computed
+                // from the rows that happened to be placeable would understate the view. A row the
+                // newest observation settles — an old unanswered copy of a now-answered pull request —
+                // never reaches that count, because the builder chose the answer first.
+                let built = MilestoneSections.build(
+                    rows: allObservations,
+                    tracked: trackedMilestones,
+                    progress: milestoneProgress
+                )
+                guard built.unplacedRowCount == 0 else { return nil }
+                // The winning snapshot per row, not the first copy in the snapshot arrays: the badge
+                // must count the pull request the panel draws.
+                var seen = Set<String>()
+                return built.sections.flatMap { section in
+                    section.rows.compactMap { row in
+                        seen.insert(row.identity).inserted ? row.snapshot : nil
+                    }
                 }
             default:
                 // A milestone view names the pull requests it contains — a repository and a
