@@ -1445,7 +1445,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 } else {
                     reason = "team roster fetch failed: \(error.localizedDescription)"
                 }
-                try? TeamMemberSync.recordFailure(
+                let recorded = try? TeamMemberSync.recordFailure(
                     reason: reason,
                     org: org,
                     slug: slug,
@@ -1453,6 +1453,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     store: self.profileStore,
                     profileID: profileID
                 )
+                // A recorded failure is still a write: the Workspace should show why the roster
+                // could not be read now, not after the next round.
+                if recorded?.writtenRevision != nil { self.pushSavedViewsRound() }
             }
         }
     }

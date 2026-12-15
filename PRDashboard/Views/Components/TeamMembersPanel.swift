@@ -789,6 +789,7 @@ final class SettingsTeamMembersModel: ObservableObject {
             // reopen the page, which would lose the edits this whole path exists to keep. A failure
             // that wrote nothing carries no revision and moves nothing.
             refreshCommittedState(in: delivered, adoptingRevision: reason.revision)
+            if reason.revision != nil { onRosterCommitted?() }
         }
     }
 
