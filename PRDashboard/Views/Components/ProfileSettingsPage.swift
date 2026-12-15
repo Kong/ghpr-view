@@ -465,16 +465,18 @@ struct ProfilesSettingsPage: View {
         let isEditing = model.editingID != nil
         Section(isEditing ? "Edit Profile" : "New Profile") {
             if !isEditing {
-                TextField("Identifier (lower-case, no spaces)", text: binding(\.id))
+                TextField("Identifier", text: binding(\.id),
+                          prompt: Text("lower-case, no spaces (e.g. team-dev)"))
                 Picker("Kind", selection: binding(\.kind)) {
                     Text("Personal").tag(ProfileKind.personal)
                     Text("Team").tag(ProfileKind.team)
                 }
                 .pickerStyle(.segmented)
             }
-            TextField("Name", text: binding(\.name))
-            TextField("Icon (SF Symbol, optional)", text: binding(\.icon))
-            TextField("Accent (name or #RRGGBB, optional)", text: binding(\.accent))
+            TextField("Name", text: binding(\.name), prompt: Text("e.g. Team backend"))
+            TextField("Icon (optional)", text: binding(\.icon), prompt: Text("SF Symbol (e.g. person.3.fill)"))
+            TextField("Accent (optional)", text: binding(\.accent),
+                      prompt: Text("colour name or #RRGGBB (e.g. mint, #3E86F5)"))
             Toggle("Silence notifications (focus mute)", isOn: Binding(
                 get: { model.form?.notificationMode == .focusMute },
                 set: { isOn in
@@ -482,7 +484,8 @@ struct ProfilesSettingsPage: View {
                 }
             ))
             if !isEditing, model.form?.kind == .team {
-                TextField("Members (comma-separated GitHub logins)", text: binding(\.members))
+                TextField("Members", text: binding(\.members),
+                          prompt: Text("comma-separated GitHub logins (e.g. octocat, hubot)"))
             }
             if !isEditing {
                 Button("Apply Recommended Views") { model.applyRecommendedViews() }

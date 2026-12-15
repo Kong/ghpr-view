@@ -1274,11 +1274,19 @@ final class MacOSUIUXTests: XCTestCase {
         XCTAssertEqual(controlValue(name), "Release check", "The click has to reach the name field")
 
         let form = app.scrollViews.firstMatch
+        // Two fields, one stored `owner/name`: the organization is answered first because the
+        // repository field stays disabled until it is.
+        let org = element(app, "settings-view-editor-milestone-org")
+        for _ in 0..<2 where !org.isHittable { form.scroll(byDeltaX: 0, deltaY: -350) }
+        org.click()
+        org.typeText("Kong")
+        XCTAssertEqual(controlValue(org), "Kong")
+
         let repo = element(app, "settings-view-editor-milestone-repo")
-        for _ in 0..<2 where !repo.isHittable { form.scroll(byDeltaX: 0, deltaY: -350) }
         repo.click()
-        repo.typeText("Kong/kong")
-        XCTAssertEqual(controlValue(repo), "Kong/kong")
+        repo.typeText("kong")
+        XCTAssertEqual(controlValue(repo), "kong",
+                       "the repository field holds the name alone; the owner stays in the field above")
 
         let milestone = element(app, "settings-view-editor-milestone")
         XCTAssertTrue(milestone.exists, "The one milestone field is on the page")

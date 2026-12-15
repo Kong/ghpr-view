@@ -206,6 +206,90 @@ final class SettingsTeamMembersModel: ObservableObject {
     private let now: () -> Date
     /// Injected by the app once the window exists: the page never reaches GitHub itself.
     var refresher: TeamRosterRefresher?
+    /// What the three text fields may offer. The same local projection the milestone editor uses:
+    /// organizations and team slugs already in the profiles document, plus the logins the
+    /// collected pull requests and their reviewers carry. Empty by default, which leaves every
+    /// field a plain text field.
+    var candidateSource = InputCandidateSource()
+
+    /// The account's own directories, when this build can read them. Nil leaves the fields on the
+    /// local lists. Asked for by the buttons beside the fields, never on a keystroke.
+    var directory: InputDirectory?
+    @Published private(set) var directoryNotice: String?
+    @Published private(set) var directoryBusy = false
+    var canRefreshDirectories: Bool { directory?.isAvailable == true }
+
+    /// Organizations the field offers: what the app has seen, then what the account belongs to
+    /// **now**. Read live rather than copied, so a page left open across an account switch cannot
+    /// keep offering the previous account's organizations.
+    var organizationCandidates: [String] {
+        CandidateMatching.deduplicated(candidateSource.organizations
+                                       + (directory?.current.organizations ?? []))
+    }
+
+    /// Team slugs the field offers for the organization typed above it, from the same live answer.
+    func teamSlugCandidates(in organization: String) -> [String] {
+        let owner = organization.trimmingCharacters(in: .whitespacesAndNewlines)
+        var values = candidateSource.teamSlugs(in: owner)
+        if !owner.isEmpty {
+            values.append(contentsOf: directory?.current.teams[owner.lowercased()] ?? [])
+        }
+        return CandidateMatching.deduplicated(values)
+    }
+
+    /// Reads the organizations the signed-in account belongs to. Nothing is read on a keystroke.
+    func refreshDirectoryOrganizations() {
+        guard let directory, directory.isAvailable else { return }
+        directoryBusy = true
+        directoryNotice = nil
+        Task { @MainActor [weak self] in
+            let result = await directory.organizations()
+            guard let self else { return }
+            self.directoryBusy = false
+            switch result {
+            case .success(let names):
+                self.directoryNotice = names.isEmpty
+                    ? "This account belongs to no organization."
+                    : String(localized: "Read \(names.count) organization(s).")
+            case .failure(let failure):
+                self.directoryNotice = String(localized: "Could not read organizations: \(failure.message)")
+            }
+        }
+    }
+
+    /// Reads the teams the account can see in the organization its draft names.
+    func refreshDirectoryTeams() {
+        guard let directory, directory.isAvailable else { return }
+        let org = draft?.org.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !org.isEmpty else {
+            directoryNotice = "Type the organization first."
+            return
+        }
+        directoryBusy = true
+        directoryNotice = nil
+        Task { @MainActor [weak self] in
+            let result = await directory.teams(in: org)
+            guard let self else { return }
+            self.directoryBusy = false
+            switch result {
+            case .success(let slugs):
+                self.directoryNotice = slugs.isEmpty
+                    ? String(localized: "This account can see no team in \(org).")
+                    : String(localized: "Read \(slugs.count) team(s) in \(org).")
+            case .failure(let failure):
+                self.directoryNotice = String(localized: "Could not read \(org)'s teams: \(failure.message)")
+            }
+        }
+    }
+
+    /// Revisiting the page shows what this session already read for this account — the fields read
+    /// the cache live — and asks once for the organization list if this account has none yet.
+    func restoreDirectoryCache() {
+        guard let directory, directory.isAvailable else { return }
+        if !directory.current.organizationsLoaded {
+            refreshDirectoryOrganizations()
+        }
+    }
 
     init(
         store: ProfileStore? = nil,
@@ -264,6 +348,9 @@ final class SettingsTeamMembersModel: ObservableObject {
     /// base stays where it was, so if the file moved underneath, the next save is refused as stale
     /// and Discard is the way to the file's version.
     func revisit() {
+        // The lists under the fields are per account and already read once this session; showing
+        // them again costs nothing and is not a request.
+        restoreDirectoryCache()
         guard hasChanges else {
             reload()
             return
@@ -757,25 +844,67 @@ struct TeamMembersSettingsPage: View {
                 .accessibilityIdentifier("settings-team-source")
 
                 if draft.memberSource != .manual {
+                    // Suggestions only: every value can still be typed, which is what keeps a team
+                    // configurable offline or before its first sync. The lists are the same local
+                    // projections the milestone editor uses — no keystroke asks GitHub.
                     LabeledContent("Organization") {
-                        TextField("org", text: Binding(
-                            get: { draft.org },
-                            set: { model.setOrg($0) }
-                        ))
-                        .textFieldStyle(.roundedBorder)
-                        .accessibilityIdentifier("settings-team-org")
+                        CandidateField(
+                            prompt: "org (e.g. Kong)",
+                            text: Binding(
+                                get: { draft.org },
+                                set: { model.setOrg($0) }
+                            ),
+                            candidates: model.organizationCandidates,
+                            identifier: "settings-team-org"
+                        )
                     }
                     LabeledContent("Team slug") {
-                        TextField("team-slug", text: Binding(
-                            get: { draft.slug },
-                            set: { model.setSlug($0) }
-                        ))
-                        .textFieldStyle(.roundedBorder)
-                        .accessibilityIdentifier("settings-team-slug")
+                        CandidateField(
+                            prompt: "team slug (e.g. gateway-core)",
+                            text: Binding(
+                                get: { draft.slug },
+                                set: { model.setSlug($0) }
+                            ),
+                            candidates: model.teamSlugCandidates(in: draft.org),
+                            identifier: "settings-team-slug"
+                        )
                     }
                     LabeledContent("Roster") {
                         Text(model.syncSummary)
                             .foregroundStyle(.secondary)
+                    }
+                    // The two lists above are what the app has seen. These read the account's own
+                    // organizations and teams: pressed, not typed for, and a failure leaves both
+                    // lists exactly as they were.
+                    if model.canRefreshDirectories {
+                        HStack(spacing: 8) {
+                            Button {
+                                model.refreshDirectoryOrganizations()
+                            } label: {
+                                Label("Refresh organizations", systemImage: "arrow.clockwise")
+                            }
+                            .controlSize(.small)
+                            .disabled(model.directoryBusy)
+                            .accessibilityIdentifier("settings-team-refresh-orgs")
+                            Button {
+                                model.refreshDirectoryTeams()
+                            } label: {
+                                Label("Refresh teams", systemImage: "arrow.clockwise")
+                            }
+                            .controlSize(.small)
+                            .disabled(model.directoryBusy
+                                      || draft.org.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .help("Reads the teams this account can see in the organization above.")
+                            .accessibilityIdentifier("settings-team-refresh-teams")
+                            Spacer(minLength: 0)
+                        }
+                        if let notice = model.directoryNotice {
+                            Text(notice)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("settings-team-directory-notice")
+                        }
                     }
                     Button(model.isRefreshing ? "Syncing…" : "Sync now") {
                         Task { await model.refresh() }
@@ -812,9 +941,16 @@ struct TeamMembersSettingsPage: View {
                     }
                 }
                 HStack {
-                    TextField("GitHub login", text: $newMember)
-                        .textFieldStyle(.roundedBorder)
-                        .accessibilityIdentifier("settings-team-new-member")
+                    CandidateField(
+                        prompt: "GitHub login (e.g. octocat)",
+                        text: $newMember,
+                        candidates: model.candidateSource.members(
+                            inTeamSlug: draft.slug,
+                            organization: draft.org,
+                            draftMembers: draft.members
+                        ),
+                        identifier: "settings-team-new-member"
+                    )
                     Button("Add") {
                         if model.addMember(newMember) { newMember = "" }
                     }
