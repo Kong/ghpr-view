@@ -9,11 +9,6 @@ import Foundation
 /// untouched.
 enum RecommendedViews {
 
-    /// The id the Milestones built-in is registered under. The Milestones data line owns its
-    /// definition; a preset only refers to it by id and leaves it out while the catalog does not
-    /// contain it.
-    static let milestonesID = "builtin-milestones"
-
     enum Preset: Equatable, Sendable {
         case personal
         case team
@@ -50,36 +45,21 @@ enum RecommendedViews {
         }
     }
 
-    /// Personal: My PRs → Reviews → Milestones. All stays in the fixed first slot, which is a slot
-    /// rather than a definition and is therefore not named here.
-    static func personalOrder(in catalog: [SavedViewDefinition]) -> [String] {
-        let known = Set(catalog.map(\.id))
-        return [BuiltinViews.authoredID, BuiltinViews.reviewRequestedID, milestonesID]
-            .filter(known.contains)
-    }
-
-    /// Team: Milestones → Unassigned → Blocked.
-    static func teamOrder(in catalog: [SavedViewDefinition]) -> [String] {
-        let known = Set(catalog.map(\.id))
-        return [milestonesID, BuiltinViews.unassignedID, BuiltinViews.blockedID]
-            .filter(known.contains)
-    }
-
-    static func order(for preset: Preset, in catalog: [SavedViewDefinition]) -> [String] {
+    /// All stays fixed in the first slot. The preset fills the three remaining slots.
+    private static func order(for preset: Preset) -> [String] {
         switch preset {
-        case .personal: return personalOrder(in: catalog)
-        case .team: return teamOrder(in: catalog)
+        case .personal:
+            return [BuiltinViews.authoredID, BuiltinViews.reviewRequestedID, BuiltinViews.milestonesID]
+        case .team:
+            return [BuiltinViews.milestonesID, BuiltinViews.unassignedID, BuiltinViews.blockedID]
         }
     }
 
     /// Undoes what a team preset wrote onto the two rule-derived built-ins, so a new-profile form
     /// that switches Team → Personal does not carry the team SLA or scope into a personal profile.
     /// Only those two built-ins are touched; every other view and its content stay as they are.
-    static func neutralizingTeamPreset(
-        in views: [SavedViewDefinition],
-        catalog: [SavedViewDefinition] = BuiltinViews.definitions
-    ) -> [SavedViewDefinition] {
-        let canonical = Dictionary(uniqueKeysWithValues: catalog.map { ($0.id, $0) })
+    static func neutralizingTeamPreset(in views: [SavedViewDefinition]) -> [SavedViewDefinition] {
+        let canonical = Dictionary(uniqueKeysWithValues: BuiltinViews.definitions.map { ($0.id, $0) })
         return views.map { view in
             guard view.id == BuiltinViews.unassignedID || view.id == BuiltinViews.blockedID,
                   let original = canonical[view.id] else { return view }
@@ -90,25 +70,16 @@ enum RecommendedViews {
         }
     }
 
-    /// The draft with the preset's views pinned in order. Every other definition is kept, and
-    /// pinning is the only field that changes on any definition other than the team SLA on the
-    /// rule-derived team views.
+    /// Pins the preset's views in order, restores their visibility and applies the configured
+    /// team's rules. Custom views stay in the catalog.
     static func applying(
         to views: [SavedViewDefinition],
         preset: Preset,
-        catalog: [SavedViewDefinition] = BuiltinViews.definitions,
         defaults: BlockerRules = BlockerRules(),
         teamScope: SavedViewTeamScope? = nil
     ) -> [SavedViewDefinition] {
         var working = BuiltinViews.normalized(views)
-        // A catalog definition this build ships but the stored list predates is restored exactly
-        // as `BuiltinViews.normalized` would restore a built-in.
-        let present = Set(working.map(\.id))
-        for definition in catalog where !present.contains(definition.id) {
-            working.append(definition)
-        }
-
-        let ids = order(for: preset, in: catalog)
+        let ids = order(for: preset)
         // A recommended built-in the person had hidden comes back for this preset only; the
         // visibility of every other view is the person's and is carried through untouched.
         for id in ids {

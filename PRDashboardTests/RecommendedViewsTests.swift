@@ -21,20 +21,19 @@ final class RecommendedViewsTests: XCTestCase {
 
     // MARK: - Fixtures
 
-    private func milestonesFixture() -> SavedViewDefinition {
-        SavedViewDefinition(
-            id: RecommendedViews.milestonesID,
-            name: "Milestones",
-            icon: "flag",
-            kind: .builtin,
-            source: SavedViewSource(query: ""),
-            display: ViewDisplay(pinned: true)
-        )
-    }
+    private let personalSlots: [PinnedSlots.Occupant] = [
+        .fixed(PinnedSlots.allID),
+        .view(BuiltinViews.authoredID),
+        .view(BuiltinViews.reviewRequestedID),
+        .view(BuiltinViews.milestonesID)
+    ]
 
-    private var catalogWithMilestones: [SavedViewDefinition] {
-        BuiltinViews.definitions + [milestonesFixture()]
-    }
+    private let teamSlots: [PinnedSlots.Occupant] = [
+        .fixed(PinnedSlots.allID),
+        .view(BuiltinViews.milestonesID),
+        .view(BuiltinViews.unassignedID),
+        .view(BuiltinViews.blockedID)
+    ]
 
     private func custom(id: String, name: String = "Custom", pinned: Bool = false) -> SavedViewDefinition {
         var view = SavedViewDefinition(
@@ -49,40 +48,25 @@ final class RecommendedViewsTests: XCTestCase {
         return view
     }
 
-    private func pinnedIDs(_ views: [SavedViewDefinition]) -> [String] {
-        PinnedSlotsAdapter.slots(from: views).pinnedViewIDs()
-    }
-
     // MARK: - Pure draft transformation
 
     func testPersonalPresetPinsMyPRsReviewsAndMilestonesInSlotOrder() {
         let draft = RecommendedViews.applying(
             to: BuiltinViews.normalized([]),
-            preset: .personal,
-            catalog: catalogWithMilestones
+            preset: .personal
         )
 
-        XCTAssertEqual(pinnedIDs(draft), [
-            BuiltinViews.authoredID,
-            BuiltinViews.reviewRequestedID,
-            RecommendedViews.milestonesID
-        ])
-        XCTAssertEqual(PinnedSlotsAdapter.slots(from: draft).occupants.first, .fixed(PinnedSlots.allID))
+        XCTAssertEqual(PinnedSlotsAdapter.slots(from: draft).occupants, personalSlots)
         XCTAssertTrue(draft.contains { $0.id == BuiltinViews.mentionsID }, "common built-ins stay in the list")
     }
 
     func testTeamPresetPinsMilestonesUnassignedAndBlockedInSlotOrder() {
         let draft = RecommendedViews.applying(
             to: BuiltinViews.normalized([]),
-            preset: .team,
-            catalog: catalogWithMilestones
+            preset: .team
         )
 
-        XCTAssertEqual(pinnedIDs(draft), [
-            RecommendedViews.milestonesID,
-            BuiltinViews.unassignedID,
-            BuiltinViews.blockedID
-        ])
+        XCTAssertEqual(PinnedSlotsAdapter.slots(from: draft).occupants, teamSlots)
         XCTAssertFalse(draft.first { $0.id == BuiltinViews.authoredID }?.display.pinned ?? true)
     }
 
@@ -99,7 +83,6 @@ final class RecommendedViewsTests: XCTestCase {
         let draft = RecommendedViews.applying(
             to: BuiltinViews.normalized([]),
             preset: .team,
-            catalog: catalogWithMilestones,
             defaults: rules
         )
 
@@ -115,7 +98,6 @@ final class RecommendedViewsTests: XCTestCase {
         let draft = RecommendedViews.applying(
             to: BuiltinViews.normalized([]),
             preset: .personal,
-            catalog: catalogWithMilestones,
             defaults: BlockerRules(staleHours: 72, unassignedReviewHours: 36)
         )
         let authored = draft.first { $0.id == BuiltinViews.authoredID }
@@ -127,8 +109,7 @@ final class RecommendedViewsTests: XCTestCase {
         let second = custom(id: "my-watch", name: "My Watch")
         let draft = RecommendedViews.applying(
             to: BuiltinViews.normalized([]) + [mine, second],
-            preset: .personal,
-            catalog: catalogWithMilestones
+            preset: .personal
         )
 
         let kept = draft.first { $0.id == "my-triage" }
@@ -137,37 +118,26 @@ final class RecommendedViewsTests: XCTestCase {
         XCTAssertEqual(kept?.notifications, mine.notifications)
         XCTAssertFalse(kept?.display.pinned ?? true, "it leaves the bar to make room but is not deleted")
         XCTAssertEqual(draft.first { $0.id == "my-watch" }, second, "an unpinned custom view is untouched")
-        XCTAssertEqual(draft.count, BuiltinViews.normalized([]).count + 1 + 2)
+        XCTAssertEqual(draft.count, BuiltinViews.normalized([]).count + 2)
     }
 
     func testApplyingTwiceIsIdempotentAndNeverDuplicatesViews() {
         let initial = BuiltinViews.normalized([]) + [custom(id: "my-triage")]
-        let once = RecommendedViews.applying(to: initial, preset: .team, catalog: catalogWithMilestones)
-        let twice = RecommendedViews.applying(to: once, preset: .team, catalog: catalogWithMilestones)
+        let once = RecommendedViews.applying(to: initial, preset: .team)
+        let twice = RecommendedViews.applying(to: once, preset: .team)
 
         XCTAssertEqual(once, twice)
         XCTAssertEqual(once.map(\.id).count, Set(once.map(\.id)).count)
         XCTAssertEqual(once.filter { $0.id == "my-triage" }.count, 1)
     }
 
-    func testPresetSkipsMilestonesWhenTheCatalogDoesNotShipIt() {
-        let draft = RecommendedViews.applying(
-            to: BuiltinViews.normalized([]),
-            preset: .personal,
-            catalog: BuiltinViews.definitions
-        )
-        XCTAssertEqual(pinnedIDs(draft), [BuiltinViews.authoredID, BuiltinViews.reviewRequestedID])
-        XCTAssertFalse(draft.contains { $0.id == RecommendedViews.milestonesID })
-    }
+    func testPresetRestoresTheRegisteredMilestonesViewToAnOlderCatalog() {
+        let olderViews = BuiltinViews.definitions.filter { $0.id != BuiltinViews.milestonesID }
+        let draft = RecommendedViews.applying(to: olderViews, preset: .personal)
 
-    func testMissingCatalogDefinitionIsAddedOnce() {
-        let draft = RecommendedViews.applying(
-            to: [],
-            preset: .personal,
-            catalog: catalogWithMilestones
-        )
-        XCTAssertEqual(draft.filter { $0.id == RecommendedViews.milestonesID }.count, 1)
-        XCTAssertEqual(draft.first { $0.id == RecommendedViews.milestonesID }?.kind, .builtin)
+        XCTAssertEqual(draft.filter { $0.id == BuiltinViews.milestonesID }.count, 1)
+        XCTAssertEqual(draft.first { $0.id == BuiltinViews.milestonesID }?.kind, .builtin)
+        XCTAssertEqual(PinnedSlotsAdapter.slots(from: draft).occupants, personalSlots)
     }
 
     // MARK: - Settings → Views draft, preview, save, cancel, receipts
@@ -219,7 +189,7 @@ final class RecommendedViewsTests: XCTestCase {
         XCTAssertNotEqual(revisionAfter, revisionBefore)
         XCTAssertEqual(receipt?.1, revisionAfter)
         let committed = viewsStore.load().document.views
-        XCTAssertEqual(pinnedIDs(committed), RecommendedViews.teamOrder(in: BuiltinViews.definitions))
+        XCTAssertEqual(PinnedSlotsAdapter.slots(from: committed).occupants, teamSlots)
         XCTAssertEqual(committed.first { $0.id == BuiltinViews.unassignedID }?.blockerRules.unassignedReviewHours, 30)
         XCTAssertEqual(committed.first { $0.id == BuiltinViews.blockedID }?.blockerRules.staleHours, 60)
         XCTAssertTrue(committed.contains { $0.id == "my-triage" }, "custom views survive the save")
@@ -275,11 +245,17 @@ final class RecommendedViewsTests: XCTestCase {
         let model = SettingsViewsModel(store: viewsStore)
 
         XCTAssertTrue(model.applyRecommendedViews())
-        XCTAssertEqual(pinnedIDs(model.draft), RecommendedViews.personalOrder(in: BuiltinViews.definitions))
+        XCTAssertEqual(model.draftSlots.occupants, personalSlots)
         XCTAssertEqual(
             model.draft.first { $0.id == BuiltinViews.authoredID }?.blockerRules.staleHours,
             BuiltinViews.definitions.first { $0.id == BuiltinViews.authoredID }?.blockerRules.staleHours
         )
+
+        model.save()
+
+        XCTAssertNil(model.errorMessage)
+        let saved = viewsStore.load().document.views
+        XCTAssertEqual(PinnedSlotsAdapter.slots(from: saved).occupants, personalSlots)
     }
 
     func testReadOnlyViewsDraftRefusesRecommendedPreset() throws {
@@ -312,7 +288,7 @@ final class RecommendedViewsTests: XCTestCase {
             $0.kind = .personal
         }
         XCTAssertTrue(model.applyRecommendedViews())
-        XCTAssertEqual(pinnedIDs(model.formPreviewViews), RecommendedViews.personalOrder(in: BuiltinViews.definitions))
+        XCTAssertEqual(PinnedSlotsAdapter.slots(from: model.formPreviewViews).occupants, personalSlots)
 
         let onDiskBefore = store.snapshot().document
         XCTAssertNil(onDiskBefore.profile(id: "work"), "the profile is still only a draft")
@@ -321,7 +297,7 @@ final class RecommendedViewsTests: XCTestCase {
         model.saveForm()
         XCTAssertNil(model.form)
         let created = try XCTUnwrap(store.snapshot().document.profile(id: "work"))
-        XCTAssertEqual(pinnedIDs(created.views), RecommendedViews.personalOrder(in: BuiltinViews.definitions))
+        XCTAssertEqual(PinnedSlotsAdapter.slots(from: created.views).occupants, personalSlots)
         XCTAssertEqual(created.kind, .personal)
     }
 
@@ -339,12 +315,12 @@ final class RecommendedViewsTests: XCTestCase {
         }
 
         XCTAssertTrue(model.applyRecommendedViews())
-        XCTAssertEqual(pinnedIDs(model.formPreviewViews), RecommendedViews.teamOrder(in: BuiltinViews.definitions))
+        XCTAssertEqual(PinnedSlotsAdapter.slots(from: model.formPreviewViews).occupants, teamSlots)
         XCTAssertTrue(model.applyRecommendedViews() == false, "a second apply changes nothing")
 
         model.saveForm()
         let created = try XCTUnwrap(store.snapshot().document.profile(id: "gateway"))
-        XCTAssertEqual(pinnedIDs(created.views), RecommendedViews.teamOrder(in: BuiltinViews.definitions))
+        XCTAssertEqual(PinnedSlotsAdapter.slots(from: created.views).occupants, teamSlots)
         XCTAssertEqual(created.teamContext?.members.map(\.login), ["ann"])
     }
 
@@ -379,16 +355,16 @@ final class RecommendedViewsTests: XCTestCase {
             $0.kind = .personal
         }
         XCTAssertTrue(model.applyRecommendedViews())
-        XCTAssertEqual(pinnedIDs(model.formPreviewViews), RecommendedViews.personalOrder(in: BuiltinViews.definitions))
+        XCTAssertEqual(PinnedSlotsAdapter.slots(from: model.formPreviewViews).occupants, personalSlots)
 
         model.updateForm {
             $0.kind = .team
             $0.members = "ann"
         }
-        XCTAssertEqual(pinnedIDs(model.formPreviewViews), RecommendedViews.teamOrder(in: BuiltinViews.definitions))
+        XCTAssertEqual(PinnedSlotsAdapter.slots(from: model.formPreviewViews).occupants, teamSlots)
 
         model.updateForm { $0.kind = .personal }
-        XCTAssertEqual(pinnedIDs(model.formPreviewViews), RecommendedViews.personalOrder(in: BuiltinViews.definitions))
+        XCTAssertEqual(PinnedSlotsAdapter.slots(from: model.formPreviewViews).occupants, personalSlots)
         XCTAssertNil(model.formPreviewViews.first { $0.id == BuiltinViews.unassignedID }?.teamScope)
         let canonicalUnassigned = BuiltinViews.definitions.first { $0.id == BuiltinViews.unassignedID }
         let canonicalBlocked = BuiltinViews.definitions.first { $0.id == BuiltinViews.blockedID }
@@ -435,7 +411,6 @@ final class RecommendedViewsTests: XCTestCase {
         let draft = RecommendedViews.applying(
             to: BuiltinViews.normalized([]),
             preset: .team,
-            catalog: catalogWithMilestones,
             teamScope: scope
         )
         XCTAssertEqual(draft.first { $0.id == BuiltinViews.unassignedID }?.teamScope, scope)
@@ -447,7 +422,6 @@ final class RecommendedViewsTests: XCTestCase {
         let withCustom = RecommendedViews.applying(
             to: BuiltinViews.normalized([]) + [customView],
             preset: .team,
-            catalog: catalogWithMilestones,
             teamScope: scope
         )
         XCTAssertNil(withCustom.first { $0.id == "mine" }?.teamScope)
@@ -458,13 +432,11 @@ final class RecommendedViewsTests: XCTestCase {
         let first = RecommendedViews.applying(
             to: BuiltinViews.normalized([]),
             preset: .team,
-            catalog: catalogWithMilestones,
             teamScope: scoped
         )
         let second = RecommendedViews.applying(
             to: first,
             preset: .team,
-            catalog: catalogWithMilestones,
             teamScope: nil
         )
         XCTAssertNil(second.first { $0.id == BuiltinViews.unassignedID }?.teamScope)
@@ -473,26 +445,27 @@ final class RecommendedViewsTests: XCTestCase {
 
     func testPresetRestoresVisibilityOnlyForItsOwnRecommendedItems() {
         var views = BuiltinViews.normalized([])
-        let recommended = [
+        let hiddenIDs = [
             BuiltinViews.authoredID,
             BuiltinViews.reviewRequestedID,
+            BuiltinViews.milestonesID,
             BuiltinViews.blockedID
         ]
-        for index in views.indices where recommended.contains(views[index].id) {
+        for index in views.indices where hiddenIDs.contains(views[index].id) {
             views[index].isHidden = true
         }
         var hiddenCustom = custom(id: "mine")
         hiddenCustom.isHidden = true
         views.append(hiddenCustom)
 
-        let draft = RecommendedViews.applying(to: views, preset: .personal, catalog: catalogWithMilestones)
+        let draft = RecommendedViews.applying(to: views, preset: .personal)
         XCTAssertEqual(draft.first { $0.id == BuiltinViews.authoredID }?.isHidden, false)
         XCTAssertEqual(draft.first { $0.id == BuiltinViews.reviewRequestedID }?.isHidden, false)
-        XCTAssertEqual(draft.first { $0.id == RecommendedViews.milestonesID }?.isHidden, false)
+        XCTAssertEqual(draft.first { $0.id == BuiltinViews.milestonesID }?.isHidden, false)
         XCTAssertEqual(draft.first { $0.id == BuiltinViews.blockedID }?.isHidden, true,
                        "a view outside this preset keeps its visibility")
         XCTAssertEqual(draft.first { $0.id == "mine" }?.isHidden, true)
-        XCTAssertEqual(PinnedSlotsAdapter.slots(from: draft).occupants.count, 4)
+        XCTAssertEqual(PinnedSlotsAdapter.slots(from: draft).occupants, personalSlots)
     }
 
     func testPresetUnhidesHiddenRecommendedBuiltinInPreviewDraftAndSavedCatalog() throws {
@@ -508,15 +481,14 @@ final class RecommendedViewsTests: XCTestCase {
         _ = try store.applyProfiles(document, expectedRevision: store.snapshot().revision)
         let viewsStore = ProfileViewsStore(store: store, profileID: { "team-kong" })
         let model = SettingsViewsModel(store: viewsStore)
-        let expectedPins = RecommendedViews.teamOrder(in: BuiltinViews.definitions)
 
         XCTAssertTrue(model.applyRecommendedViews())
-        XCTAssertEqual(model.draftSlots.pinnedViewIDs(), expectedPins,
+        XCTAssertEqual(model.draftSlots.occupants, teamSlots,
                        "the 400pt preview reads every pinned recommended slot")
         model.save()
 
         let saved = viewsStore.load().document.views
-        XCTAssertEqual(PinnedSlotsAdapter.slots(from: saved).pinnedViewIDs(), expectedPins)
+        XCTAssertEqual(PinnedSlotsAdapter.slots(from: saved).occupants, teamSlots)
         XCTAssertEqual(saved.first { $0.id == BuiltinViews.blockedID }?.isHidden, false)
         XCTAssertEqual(saved.first { $0.id == "my-triage" }?.isHidden, true)
     }

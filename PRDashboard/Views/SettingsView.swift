@@ -1877,7 +1877,6 @@ final class SettingsViewsModel: ObservableObject {
         let next = RecommendedViews.applying(
             to: draft,
             preset: preset,
-            catalog: BuiltinViews.definitions,
             defaults: context?.defaultBlockerRules ?? BlockerRules(),
             teamScope: context?.teamScope
         )
