@@ -1,0 +1,96 @@
+import Foundation
+
+/// The recorded ring, one ledger per account.
+///
+/// Per account because the same pull request is a different conversation to two people: a mute or a
+/// read state decided under one login must not follow the next one. The key carries the login, so a
+/// switch loads the other ledger instead of rewriting this one.
+final class NotificationEventStore {
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    static func key(for login: String) -> String {
+        "notification_event_ledger.\(login.lowercased())"
+    }
+
+    func load(login: String) -> NotificationEventLedger {
+        guard let data = defaults.data(forKey: Self.key(for: login)),
+              let ledger = try? JSONDecoder().decode(NotificationEventLedger.self, from: data) else {
+            // An unreadable file is an empty ledger, not a crash: the ring is a convenience, and the
+            // events it held are reconstructed from the next passes.
+            return NotificationEventLedger()
+        }
+        return ledger
+    }
+
+    func save(_ ledger: NotificationEventLedger, login: String) {
+        guard let data = try? JSONEncoder().encode(ledger) else { return }
+        defaults.set(data, forKey: Self.key(for: login))
+    }
+}
+
+/// Records what the pipeline decided and answers the Activity Center's reads.
+///
+/// It holds no rules of its own: the monitor says what was sent or suppressed, the cache says
+/// whether an issue is gone. This type merges, trims, persists and hands out the timeline.
+@MainActor
+final class NotificationEventRecorder: ObservableObject {
+    @Published private(set) var ledger: NotificationEventLedger = NotificationEventLedger()
+    private let store: NotificationEventStore
+    private(set) var login: String = ""
+
+    init(store: NotificationEventStore = NotificationEventStore()) {
+        self.store = store
+    }
+
+    /// Loads the ledger for the account now signed in. Called on sign-in and on a switch; the other
+    /// account's ledger stays on disk untouched.
+    func bind(login: String) {
+        guard login != self.login else { return }
+        self.login = login
+        ledger = store.load(login: login)
+    }
+
+    func unbind() {
+        login = ""
+        ledger = NotificationEventLedger()
+    }
+
+    func record(_ events: [NotificationEvent], at now: Date) {
+        guard !events.isEmpty else { return }
+        for event in events {
+            ledger.record(event, now: now)
+        }
+        store.save(ledger, login: login)
+    }
+
+    /// Applies the cache's current facts to what has already been recorded. Only the resolution
+    /// changes; deliveries are evidence and are never rewritten by a later read.
+    func applyResolution(_ facts: [String: NotificationCacheFacts], at now: Date) {
+        var changed = false
+        for index in ledger.events.indices {
+            let event = ledger.events[index]
+            let resolved = NotificationTimelineBuilder.resolved(event, facts: facts[event.pr.identity])
+            if resolved != event.resolution {
+                ledger.events[index].resolution = resolved
+                changed = true
+            }
+        }
+        if changed { store.save(ledger, login: login) }
+    }
+
+    func timeline(options: NotificationTimelineOptions = NotificationTimelineOptions()) -> NotificationTimeline {
+        ledger.timeline(options: options)
+    }
+
+    /// Marks every event behind a card read. A card is identified by its newest event id, so the
+    /// caller passes the ids of the details it is showing; marking the whole group read is the same
+    /// statement as "the person has seen this card".
+    func markRead(_ ids: Set<String>, at now: Date) {
+        guard !ids.isEmpty, ledger.markRead(ids: ids, at: now) else { return }
+        store.save(ledger, login: login)
+    }
+}

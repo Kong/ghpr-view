@@ -1,0 +1,214 @@
+import Foundation
+
+// MARK: - Activity Center · what actually happened to a notification
+//
+// A digest batch says "this work was announced". It cannot say which of its pull requests were
+// actually sent, on which channel, or that a later pass suppressed the same work under
+// `focus_mute`. The Activity Center's first section is supposed to be "what most recently reached
+// me", so the pipeline records the delivery decision itself: a `sent` outcome only ever comes from
+// a channel that returned a receipt, and everything else says why it was not sent.
+
+enum NotificationEventReason: String, Codable, CaseIterable, Sendable {
+    case ciFailed = "ci_failed"
+    case reviewRequested = "review_requested"
+    case mention
+    case changesRequested = "changes_requested"
+    case readyToMerge = "ready_to_merge"
+    case other
+}
+
+enum NotificationChannel: String, Codable, CaseIterable, Sendable {
+    case macOS
+    case sound
+    case badge
+    case slack
+    case raft
+}
+
+/// Why an event was not delivered. A reason that just says "suppressed" would not let a reader
+/// separate "the profile was in focus mute" from "this pull request is muted until tomorrow".
+enum NotificationSuppressionReason: String, Codable, CaseIterable, Sendable {
+    case focusMute = "focus_mute"
+    case notificationsOff = "notifications_off"
+    case mutePR = "mute_pr"
+    case muteLegacy = "mute_legacy"
+    case digestWindow = "digest_window"
+    case optionalCI = "optional_ci"
+    case notRequiredCI = "not_required_ci"
+    case selfAction = "self_action"
+    case botAuthor = "bot_author"
+    case duplicate
+}
+
+struct NotificationDeliveryRecord: Codable, Equatable, Sendable {
+    enum Outcome: Codable, Equatable, Sendable {
+        case sent(receipt: String?)
+        case suppressed(NotificationSuppressionReason)
+        /// Tried and did not get through. Kept distinct from `suppressed`: one is a decision, the
+        /// other is a failure, and only the first belongs in `All Events` as an explanation.
+        case failed(message: String)
+
+        var isSent: Bool {
+            if case .sent = self { return true }
+            return false
+        }
+    }
+
+    let channel: NotificationChannel
+    var outcome: Outcome
+}
+
+enum NotificationResolutionReason: String, Codable, Sendable {
+    case ciPassed = "ci_passed"
+    case approved
+    case merged
+    case closed
+}
+
+enum NotificationResolution: Codable, Equatable, Sendable {
+    case active
+    case resolved(NotificationResolutionReason)
+
+    var isResolved: Bool {
+        if case .resolved = self { return true }
+        return false
+    }
+}
+
+/// The pull request an event is about, reduced to what a card shows.
+struct NotificationEventPR: Codable, Equatable, Sendable, Hashable {
+    /// Lower-cased `owner/repo#number`, the identity the rest of the app uses.
+    let identity: String
+    let url: URL
+    let title: String
+    let author: String
+}
+
+struct NotificationEvent: Codable, Equatable, Identifiable, Sendable {
+    /// Stable and unique per underlying change. Several channels updating one change share this id,
+    /// so a receipt is an update, never a second row.
+    let id: String
+    let pr: NotificationEventPR
+    let triggeredAt: Date
+    let reason: NotificationEventReason
+    /// The rule that decided deliverability, in words a person can read.
+    var ruleHit: String?
+    let isSelf: Bool
+    let isBot: Bool
+    var deliveries: [NotificationDeliveryRecord]
+    var resolution: NotificationResolution
+    /// When a person marked this event read, if they did. Optional rather than a Bool so a ledger
+    /// written before this field existed still decodes: an absent value is "not marked", and old
+    /// records must not fail to load over a field that only adds a blue dot.
+    var readAt: Date?
+
+    init(
+        id: String,
+        pr: NotificationEventPR,
+        triggeredAt: Date,
+        reason: NotificationEventReason,
+        ruleHit: String? = nil,
+        isSelf: Bool = false,
+        isBot: Bool = false,
+        deliveries: [NotificationDeliveryRecord] = [],
+        resolution: NotificationResolution = .active,
+        readAt: Date? = nil
+    ) {
+        self.id = id
+        self.pr = pr
+        self.triggeredAt = triggeredAt
+        self.reason = reason
+        self.ruleHit = ruleHit
+        self.isSelf = isSelf
+        self.isBot = isBot
+        self.deliveries = deliveries
+        self.resolution = resolution
+        self.readAt = readAt
+    }
+
+    /// Same pull request, same kind of change: the pair a 15-minute merge window groups on.
+    var groupKey: String { "\(pr.identity)|\(reason.rawValue)" }
+
+    /// The evidence the `Notified` section is built from. Nothing else may imply it: a batch that
+    /// was queued, a channel that was available or an intent to send are not delivery.
+    var wasSent: Bool { deliveries.contains { $0.outcome.isSent } }
+
+    var isRead: Bool { readAt != nil }
+
+    var sentChannels: [NotificationChannel] {
+        deliveries.filter { $0.outcome.isSent }.map(\.channel)
+    }
+
+    /// The first reason the event was not sent, if it has one. Used by the detail view, never to
+    /// decide membership of `Notified`.
+    var suppressionReason: NotificationSuppressionReason? {
+        for delivery in deliveries {
+            if case .suppressed(let reason) = delivery.outcome { return reason }
+        }
+        return nil
+    }
+}
+
+/// What this round's local cache knows about one pull request, as resolution needs it.
+///
+/// Every field is optional because a fact that was not collected must leave the event unresolved
+/// instead of closing it: "CI did not answer" is not "CI is green".
+struct NotificationCacheFacts: Equatable, Sendable {
+    var ciPassed: Bool?
+    var approved: Bool?
+    var merged: Bool?
+    var closed: Bool?
+
+    init(ciPassed: Bool? = nil, approved: Bool? = nil, merged: Bool? = nil, closed: Bool? = nil) {
+        self.ciPassed = ciPassed
+        self.approved = approved
+        self.merged = merged
+        self.closed = closed
+    }
+}
+
+/// What the UI asked for: the two relaxations, each off by default in the model and on in the
+/// product as the card specifies.
+struct NotificationTimelineOptions: Equatable, Sendable {
+    var hideBots: Bool
+    var hideSelf: Bool
+    var mergeWindow: TimeInterval
+
+    init(hideBots: Bool = true, hideSelf: Bool = true, mergeWindow: TimeInterval = 15 * 60) {
+        self.hideBots = hideBots
+        self.hideSelf = hideSelf
+        self.mergeWindow = mergeWindow
+    }
+}
+
+/// One card: a change, or several of the same kind inside one merge window.
+struct NotificationTimelineEntry: Equatable, Sendable, Identifiable {
+    /// The group's anchor: the id of the oldest event behind the card. It does not move when a newer
+    /// event joins the same window, so a digest click or a scroll target stays pointed at the card
+    /// the user actually saw — the newest event's id would churn every time the window grew.
+    let id: String
+    let pr: NotificationEventPR
+    /// The newest trigger in the group. A suppressed twin never pulls this forward.
+    let triggeredAt: Date
+    let reason: NotificationEventReason
+    let count: Int
+    /// Channels that actually delivered inside this group.
+    let channels: [NotificationChannel]
+    let resolution: NotificationResolution
+    let ruleHit: String?
+    let isRead: Bool
+    /// Every event behind the card, newest first. The digest maps `coveredEventIDs` against this to
+    /// find the visible card that actually delivered a batch item.
+    let eventIDs: [String]
+    /// The events behind the card, newest first, for the expandable detail.
+    let details: [NotificationEvent]
+}
+
+struct NotificationTimeline: Equatable, Sendable {
+    /// Groups with real delivery evidence, newest first.
+    let notified: [NotificationTimelineEntry]
+    /// Every group this build holds, newest first.
+    let allEvents: [NotificationTimelineEntry]
+    /// Groups whose issue is gone, collected at the bottom and collapsed by default.
+    let resolved: [NotificationTimelineEntry]
+}

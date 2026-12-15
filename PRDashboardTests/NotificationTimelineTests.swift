@@ -1,0 +1,282 @@
+import XCTest
+@testable import PRDashboard
+
+final class NotificationTimelineTests: XCTestCase {
+    private let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+    private func at(_ seconds: Double) -> Date { t0.addingTimeInterval(seconds) }
+
+    private let pr = NotificationEventPR(
+        identity: "kong/kong#42",
+        url: URL(string: "https://github.com/Kong/kong/pull/42")!,
+        title: "Fix it",
+        author: "alice"
+    )
+
+    private func event(
+        _ id: String,
+        reason: NotificationEventReason = .ciFailed,
+        at when: Date,
+        sent: Bool = true,
+        suppression: NotificationSuppressionReason = .focusMute,
+        resolution: NotificationResolution = .active,
+        isBot: Bool = false,
+        isSelf: Bool = false
+    ) -> NotificationEvent {
+        NotificationEvent(
+            id: id,
+            pr: pr,
+            triggeredAt: when,
+            reason: reason,
+            ruleHit: "ci_failed",
+            isSelf: isSelf,
+            isBot: isBot,
+            deliveries: [
+                NotificationDeliveryRecord(
+                    channel: .macOS,
+                    outcome: sent ? .sent(receipt: "r-\(id)") : .suppressed(suppression)
+                )
+            ],
+            resolution: resolution
+        )
+    }
+
+    // MARK: - Notified is delivery evidence, nothing else
+
+    func testASuppressedTwinDoesNotJoinTheDeliveredGroup() {
+        let delivered = event("a", at: at(0))
+        let suppressedLater = event("b", at: at(60), sent: false)
+        let timeline = NotificationTimelineBuilder.build(events: [delivered, suppressedLater])
+
+        XCTAssertEqual(timeline.notified.count, 1)
+        XCTAssertEqual(timeline.notified[0].count, 1, "the suppressed twin is not part of what reached the user")
+        XCTAssertEqual(timeline.notified[0].triggeredAt, at(0),
+                       "the card keeps the delivered moment, not the later suppression")
+        XCTAssertEqual(timeline.notified[0].channels, [.macOS])
+    }
+
+    func testTheSuppressedTwinStillAppearsInAllEvents() {
+        let delivered = event("a", at: at(0))
+        let suppressed = event("b", at: at(60), sent: false)
+        let timeline = NotificationTimelineBuilder.build(events: [delivered, suppressed])
+
+        XCTAssertEqual(timeline.allEvents.count, 1)
+        XCTAssertEqual(timeline.allEvents[0].count, 2, "all events keeps both, for the detail list")
+        XCTAssertEqual(timeline.allEvents[0].details.first?.id, "b")
+    }
+
+    func testAnEventThatOnlyFailedToSendNeverReadsAsNotified() {
+        var failed = event("a", at: at(0), sent: false)
+        failed.deliveries = [NotificationDeliveryRecord(channel: .slack, outcome: .failed(message: "timeout"))]
+        let timeline = NotificationTimelineBuilder.build(events: [failed])
+        XCTAssertTrue(timeline.notified.isEmpty)
+        XCTAssertEqual(timeline.allEvents.count, 1)
+    }
+
+    // MARK: - The 15-minute window
+
+    func testEventsInsideOneWindowBecomeOneCardWithACount() {
+        let timeline = NotificationTimelineBuilder.build(events: [
+            event("a", at: at(0)),
+            event("b", at: at(300)),
+            event("c", at: at(600))
+        ])
+        XCTAssertEqual(timeline.notified.count, 1)
+        XCTAssertEqual(timeline.notified[0].count, 3)
+        XCTAssertEqual(timeline.notified[0].triggeredAt, at(600), "the newest trigger is the card's time")
+    }
+
+    func testAGapWiderThanTheWindowStartsANewCard() {
+        let timeline = NotificationTimelineBuilder.build(events: [
+            event("a", at: at(0)),
+            event("b", at: at(1000))
+        ])
+        XCTAssertEqual(timeline.notified.count, 2)
+        XCTAssertEqual(timeline.notified.map(\.triggeredAt), [at(1000), at(0)])
+    }
+
+    func testADifferentReasonIsADifferentCard() {
+        let timeline = NotificationTimelineBuilder.build(events: [
+            event("a", reason: .ciFailed, at: at(0)),
+            event("b", reason: .mention, at: at(30))
+        ])
+        XCTAssertEqual(timeline.notified.count, 2)
+    }
+
+    // MARK: - Resolution
+
+    func testAMergedPullRequestResolvesEveryReason() {
+        for reason in NotificationEventReason.allCases {
+            let resolved = NotificationTimelineBuilder.resolved(
+                event("a", reason: reason, at: at(0)),
+                facts: NotificationCacheFacts(merged: true)
+            )
+            XCTAssertEqual(resolved, .resolved(.merged), "\(reason)")
+        }
+    }
+
+    func testACIGreenResolvesOnlyTheCIFailure() {
+        let facts = NotificationCacheFacts(ciPassed: true)
+        XCTAssertEqual(NotificationTimelineBuilder.resolved(event("a", reason: .ciFailed, at: at(0)), facts: facts),
+                       .resolved(.ciPassed))
+        XCTAssertEqual(NotificationTimelineBuilder.resolved(event("b", reason: .mention, at: at(0)), facts: facts),
+                       .active)
+    }
+
+    func testAnApprovalResolvesAChangesRequested() {
+        let facts = NotificationCacheFacts(approved: true)
+        XCTAssertEqual(
+            NotificationTimelineBuilder.resolved(event("a", reason: .changesRequested, at: at(0)), facts: facts),
+            .resolved(.approved)
+        )
+    }
+
+    func testUnknownFactsResolveNothing() {
+        let facts = NotificationCacheFacts()
+        for reason in NotificationEventReason.allCases {
+            XCTAssertEqual(NotificationTimelineBuilder.resolved(event("a", reason: reason, at: at(0)), facts: facts),
+                           .active)
+        }
+        XCTAssertEqual(NotificationTimelineBuilder.resolved(event("a", at: at(0)), facts: nil), .active)
+    }
+
+    func testResolvedGroupsLeaveTheActiveSections() {
+        let resolved = event("a", at: at(0), resolution: .resolved(.merged))
+        let active = event("b", reason: .mention, at: at(10))
+        let timeline = NotificationTimelineBuilder.build(events: [resolved, active])
+        XCTAssertEqual(timeline.notified.map(\.id), ["b"])
+        XCTAssertEqual(timeline.allEvents.map(\.id), ["b"])
+        XCTAssertEqual(timeline.resolved.map(\.id), ["a"])
+    }
+
+    func testANewerActiveEventReopensTheGroupItBelongsTo() {
+        // The older event was resolved before; a new failure inside the window means the group is
+        // live again, and the newest judgement is the one that counts.
+        let older = event("a", at: at(0), resolution: .resolved(.ciPassed))
+        let newer = event("b", at: at(60))
+        let timeline = NotificationTimelineBuilder.build(events: [older, newer])
+        XCTAssertEqual(timeline.notified.count, 1)
+        XCTAssertFalse(timeline.notified[0].resolution.isResolved)
+        XCTAssertTrue(timeline.resolved.isEmpty)
+    }
+
+    // MARK: - Filters
+
+    func testBotsAndSelfAreHiddenByDefaultAndKeptOnRequest() {
+        let events = [event("bot", at: at(0), isBot: true), event("me", reason: .mention, at: at(5), isSelf: true)]
+        let hidden = NotificationTimelineBuilder.build(events: events)
+        XCTAssertTrue(hidden.notified.isEmpty)
+        XCTAssertTrue(hidden.allEvents.isEmpty)
+
+        let shown = NotificationTimelineBuilder.build(
+            events: events,
+            options: NotificationTimelineOptions(hideBots: false, hideSelf: false)
+        )
+        XCTAssertEqual(shown.notified.count, 2)
+    }
+
+    // MARK: - Retention
+
+    func testTheRingKeepsTheNewestTwoHundred() {
+        let events = (0..<260).map { index in
+            event("e\(index)", at: t0.addingTimeInterval(Double(index)))
+        }
+        let trimmed = NotificationTimelineBuilder.trimmed(events, now: t0.addingTimeInterval(300))
+        XCTAssertEqual(trimmed.count, 200)
+        XCTAssertEqual(trimmed.first?.id, "e60")
+        XCTAssertEqual(trimmed.last?.id, "e259")
+    }
+
+    func testEventsOlderThanSevenDaysAreDropped() {
+        let old = event("old", at: t0)
+        let fresh = event("fresh", reason: .mention, at: t0.addingTimeInterval(8 * 24 * 3600))
+        let trimmed = NotificationTimelineBuilder.trimmed(
+            [old, fresh],
+            now: t0.addingTimeInterval(8 * 24 * 3600)
+        )
+        XCTAssertEqual(trimmed.map(\.id), ["fresh"])
+    }
+
+    // MARK: - Ledger
+
+    func testASecondChannelUpdatesTheSameRecord() {
+        var ledger = NotificationEventLedger()
+        var first = event("a", at: at(0))
+        first.deliveries = [NotificationDeliveryRecord(channel: .macOS, outcome: .sent(receipt: "m"))]
+        ledger.record(first, now: at(0))
+
+        var second = first
+        second.deliveries = [NotificationDeliveryRecord(channel: .slack, outcome: .sent(receipt: "s"))]
+        ledger.record(second, now: at(1))
+
+        XCTAssertEqual(ledger.events.count, 1)
+        XCTAssertEqual(Set(ledger.events[0].deliveries.map(\.channel)), [.macOS, .slack])
+    }
+
+    func testTwoEventsInTheSameSecondStayTwoRecords() {
+        var ledger = NotificationEventLedger()
+        ledger.record(event("comment-1", reason: .mention, at: at(0)), now: at(0))
+        ledger.record(event("comment-2", reason: .mention, at: at(0)), now: at(0))
+        XCTAssertEqual(ledger.events.count, 2, "the id, not the timestamp, is the identity")
+    }
+
+    func testReRecordingTheSameEventDoesNotDuplicateIt() {
+        var ledger = NotificationEventLedger()
+        let once = event("a", at: at(0))
+        ledger.record(once, now: at(0))
+        ledger.record(once, now: at(0))
+        XCTAssertEqual(ledger.events.count, 1)
+    }
+    func testACardIsReadOnlyWhenEveryEventBehindItIs() {
+        let older = event("a", at: at(0))
+        let newer = event("b", at: at(60))
+        let unread = NotificationTimelineBuilder.build(events: [older, newer])
+        XCTAssertFalse(unread.notified[0].isRead)
+
+        var ledger = NotificationEventLedger(events: [older, newer])
+        ledger.markRead(ids: ["a"], at: at(120))
+        XCTAssertFalse(ledger.timeline().notified[0].isRead, "one unread detail keeps the card unread")
+
+        ledger.markRead(ids: ["b"], at: at(180))
+        XCTAssertTrue(ledger.timeline().notified[0].isRead)
+    }
+
+    func testMarkingAnUnknownIdDoesNothing() {
+        var ledger = NotificationEventLedger(events: [event("a", at: at(0))])
+        XCTAssertFalse(ledger.markRead(ids: ["gone"], at: at(60)))
+        XCTAssertEqual(ledger.events.count, 1)
+    }
+
+    // MARK: - Stable card identity (Activity Center anchor)
+
+    func testCardsAcrossTwoWindowsGetDistinctStableIDs() {
+        // The same action item keeps firing. Inside the merge window it is one card; a gap wider than
+        // the window opens a second. Both cards previously anchored on the reminder that produced
+        // them, so a click on either resolved to the same target. Each card must now own its id.
+        let timeline = NotificationTimelineBuilder.build(events: [
+            event("a", at: at(0)),
+            event("b", at: at(300)),
+            // 1300 − 300 = 1000s > the 900s window, so c opens a second card; a and b stay together.
+            event("c", at: at(1300))
+        ])
+        XCTAssertEqual(timeline.notified.count, 2)
+        XCTAssertEqual(timeline.notified.map(\.id), ["c", "a"],
+                       "c is the later single-event card; the earlier card anchors on its oldest event a")
+        XCTAssertEqual(Set(timeline.notified.map(\.id)).count, 2, "the two cards must not share an anchor")
+    }
+
+    func testACardsIDDoesNotChangeAsANewEventJoinsItsWindow() {
+        // The anchor is the group's oldest event, so an event arriving inside the window grows the
+        // card without moving the id a digest click or scroll target is holding.
+        let before = event("b", at: at(300))
+        let first = NotificationTimelineBuilder.build(events: [event("a", at: at(0)), before])
+        XCTAssertEqual(first.notified[0].id, "a")
+
+        let later = event("c", at: at(600))
+        let grown = NotificationTimelineBuilder.build(events: [event("a", at: at(0)), before, later])
+        XCTAssertEqual(grown.notified.count, 1)
+        XCTAssertEqual(grown.notified[0].id, "a", "the anchor stays with the first event of the window")
+        XCTAssertEqual(Set(grown.notified[0].eventIDs), ["a", "b", "c"],
+                       "every delivered event behind the card stays reachable for the digest to map")
+    }
+
+}

@@ -158,6 +158,12 @@
 		A1000120 /* SavedViewMilestones.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000120 /* SavedViewMilestones.swift */; };
 		M1000003 /* MilestoneSections.swift in Sources */ = {isa = PBXBuildFile; fileRef = M2000003 /* MilestoneSections.swift */; };
 		M1000004 /* MilestoneSectionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = M2000004 /* MilestoneSectionsTests.swift */; };
+		M1000005 /* NotificationEvent.swift in Sources */ = {isa = PBXBuildFile; fileRef = N1000005 /* NotificationEvent.swift */; };
+		M1000006 /* NotificationTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = N1000006 /* NotificationTimeline.swift */; };
+		M1000007 /* PRMutePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = N1000007 /* PRMutePolicy.swift */; };
+		M1000008 /* NotificationEventStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = N1000008 /* NotificationEventStore.swift */; };
+		M1000009 /* NotificationTimelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = N1000009 /* NotificationTimelineTests.swift */; };
+		M1000010 /* PRMutePolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = N1000010 /* PRMutePolicyTests.swift */; };
 		A1000140 /* SavedViewDetailJoin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000140 /* SavedViewDetailJoin.swift */; };
 		A1000150 /* SavedViewDetailJoinTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000150 /* SavedViewDetailJoinTests.swift */; };
 		A1000130 /* SavedViewMilestonesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000130 /* SavedViewMilestonesTests.swift */; };
@@ -421,6 +427,12 @@
 		A2000120 /* SavedViewMilestones.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewMilestones.swift; sourceTree = "<group>"; };
 		M2000003 /* MilestoneSections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MilestoneSections.swift; sourceTree = "<group>"; };
 		M2000004 /* MilestoneSectionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MilestoneSectionsTests.swift; sourceTree = "<group>"; };
+		N1000005 /* NotificationEvent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationEvent.swift; sourceTree = "<group>"; };
+		N1000006 /* NotificationTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationTimeline.swift; sourceTree = "<group>"; };
+		N1000007 /* PRMutePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRMutePolicy.swift; sourceTree = "<group>"; };
+		N1000008 /* NotificationEventStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationEventStore.swift; sourceTree = "<group>"; };
+		N1000009 /* NotificationTimelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationTimelineTests.swift; sourceTree = "<group>"; };
+		N1000010 /* PRMutePolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRMutePolicyTests.swift; sourceTree = "<group>"; };
 		A2000140 /* SavedViewDetailJoin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewDetailJoin.swift; sourceTree = "<group>"; };
 		A2000150 /* SavedViewDetailJoinTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewDetailJoinTests.swift; sourceTree = "<group>"; };
 		A2000130 /* SavedViewMilestonesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewMilestonesTests.swift; sourceTree = "<group>"; };
@@ -625,6 +637,8 @@
 				S2000003 /* SavedViewSnapshotMapping.swift */,
 				A2000100 /* SavedViewsRuntime.swift */,
 				A2000120 /* SavedViewMilestones.swift */,
+				N1000007 /* PRMutePolicy.swift */,
+				N1000006 /* NotificationTimeline.swift */,
 				M2000003 /* MilestoneSections.swift */,
 				P2000061 /* InputSuggestions.swift */,
 				P2000064 /* InputDirectory.swift */,
@@ -642,6 +656,7 @@
 				A2000092 /* PRActivity.swift */,
 				A2000093 /* CommentShortcut.swift */,
 				A200000C /* PullRequest.swift */,
+				N1000005 /* NotificationEvent.swift */,
 				A200000D /* ReviewThread.swift */,
 				A200000E /* Configuration.swift */,
 				A200000F /* PRList.swift */,
@@ -674,6 +689,7 @@
 				A20000D8 /* SavedViewsStore.swift */,
 				A20000E5 /* ProfileViewsStore.swift */,
 				A20000EA /* ProfileStore.swift */,
+				N1000008 /* NotificationEventStore.swift */,
 			);
 			path = Storage;
 			sourceTree = "<group>";
@@ -832,6 +848,8 @@
 				A2000110 /* SavedViewsRuntimeTests.swift */,
 				A2000130 /* SavedViewMilestonesTests.swift */,
 				M2000004 /* MilestoneSectionsTests.swift */,
+				N1000010 /* PRMutePolicyTests.swift */,
+				N1000009 /* NotificationTimelineTests.swift */,
 				A2000150 /* SavedViewDetailJoinTests.swift */,
 				A2000161 /* SavedViewsRailTransitionTests.swift */,
 			);
@@ -1150,6 +1168,10 @@
 				S1000001 /* SavedViewsSnapshotCache.swift in Sources */,
 				S1000003 /* SavedViewSnapshotMapping.swift in Sources */,
 				A1000100 /* SavedViewsRuntime.swift in Sources */,
+				M1000005 /* NotificationEvent.swift in Sources */,
+				M1000006 /* NotificationTimeline.swift in Sources */,
+				M1000007 /* PRMutePolicy.swift in Sources */,
+				M1000008 /* NotificationEventStore.swift in Sources */,
 				A1000160 /* SavedViewsRailTransition.swift in Sources */,
 				A1000120 /* SavedViewMilestones.swift in Sources */,
 				M1000003 /* MilestoneSections.swift in Sources */,
@@ -1317,6 +1339,8 @@
 				A1000161 /* SavedViewsRailTransitionTests.swift in Sources */,
 				A1000130 /* SavedViewMilestonesTests.swift in Sources */,
 				M1000004 /* MilestoneSectionsTests.swift in Sources */,
+				M1000009 /* NotificationTimelineTests.swift in Sources */,
+				M1000010 /* PRMutePolicyTests.swift in Sources */,
 				A1000150 /* SavedViewDetailJoinTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

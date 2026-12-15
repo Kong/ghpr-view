@@ -1343,6 +1343,10 @@ final class PRActivityMonitor: ObservableObject {
     /// Called after every observation pass with what the pass actually read. Nil unless a consumer
     /// needs the evidence.
     var onObservationPass: (@MainActor (MonitorSnapshotOutcome, [MonitoredPR]) -> Void)?
+    /// Called at the points where delivery is actually decided, with what that decision was per pull
+    /// request. Nil unless a consumer keeps the ledger: recording is how the Activity Center can say
+    /// what reached the user, so it happens where the sending happens and nowhere else.
+    var onNotificationDecisions: (@MainActor ([NotificationEvent], Date) -> Void)?
     @Published private(set) var snapshot: PRActivitySnapshot = .idle
 
     /// Observation passes are no closer together than this, independent of the UI
@@ -1922,7 +1926,18 @@ final class PRActivityMonitor: ObservableObject {
         // the app-wide switch, and the active profile's `notificationMode`. `focus_mute` silences
         // *delivery* only — the pass that got here has already observed, recorded events and
         // committed state, so collection keeps running and unmuting resumes on the next digest.
-        guard configuration.notificationsEnabled, notificationMode() == .normal, let state else { return }
+        guard let state else { return }
+        if !configuration.notificationsEnabled || notificationMode() != .normal {
+            // The events are still recorded — with the reason they were held — because the Activity
+            // Center's `All Events` is where a person goes to ask "what did I miss, and why".
+            recordNotificationDecisions(
+                for: state.actionItems.filter { $0.isActionable(now: clock()) },
+                state: state,
+                suppression: configuration.notificationsEnabled ? .focusMute : .notificationsOff,
+                at: clock()
+            )
+            return
+        }
         let now = clock()
         let windowElapsed = state.digest.lastAutoDigestAt.map { now.timeIntervalSince($0) >= Self.digestWindow } ?? true
         let available = channels.filter(\.isAvailable)
@@ -1942,6 +1957,14 @@ final class PRActivityMonitor: ObservableObject {
         // Mute is a delivery preference: resolve it here so the pure digest builder
         // never needs UI state, and collection stays unaffected.
         let mutedNodeIDs = Set(state.monitoredPRs.filter { isMuted($0.reference) }.map(\.prNodeID))
+        if !mutedNodeIDs.isEmpty {
+            recordNotificationDecisions(
+                for: state.actionItems.filter { $0.isActionable(now: now) && mutedNodeIDs.contains($0.prNodeID) },
+                state: state,
+                suppression: .mutePR,
+                at: now
+            )
+        }
         guard var batch = PRActivityEngine.makeDigest(
             state: state,
             configuration: configuration,
@@ -2089,6 +2112,14 @@ final class PRActivityMonitor: ObservableObject {
                     continue
                 }
                 mark(delivery: pendingIndex, in: batchID, status: .delivered, message: nil, receipt: receipt)
+                recordDelivered(
+                    entries: sendable.entries,
+                    batch: sendable,
+                    channel: delivery.channel,
+                    receipt: receipt,
+                    state: current,
+                    at: clock()
+                )
                 if state != nil {
                     recordAnnouncedEvents(sendable.coveredEventIDs, batchID: batchID)
                 }
@@ -2124,6 +2155,117 @@ final class PRActivityMonitor: ObservableObject {
                 )
             }
         }
+    }
+
+    // MARK: Notification ledger
+
+    /// The reason a card shows, chosen from the action item's own reasons. The first match wins in a
+    /// fixed order so the same item always files under the same heading.
+    private func notificationReason(for reasons: [PRActionReason]) -> NotificationEventReason {
+        if reasons.contains(.authoredPRCIFailure) { return .ciFailed }
+        if reasons.contains(.authoredPRReviewFeedback) { return .changesRequested }
+        if reasons.contains(.reviewRequestedDirectly) { return .reviewRequested }
+        if reasons.contains(.authoredPRDirectMention) { return .mention }
+        return .other
+    }
+
+    private func notificationPR(_ monitored: MonitoredPR) -> NotificationEventPR {
+        let fallback = URL(string: "https://github.com/\(monitored.reference.repoFullName)/pull/\(monitored.reference.number)")
+        return NotificationEventPR(
+            identity: monitored.reference.identifier.lowercased(),
+            url: monitored.url ?? fallback ?? URL(string: "https://github.com")!,
+            title: monitored.title,
+            author: monitored.followedRow?.author ?? ""
+        )
+    }
+
+    /// Stable per underlying change: the pass event ids, so a second channel updates this record
+    /// instead of adding a row, and two comments in one second stay two records.
+    private func notificationEventID(
+        prNodeID: String,
+        reason: NotificationEventReason,
+        eventIDs: [String]
+    ) -> String {
+        let ids = eventIDs.isEmpty ? ["-"] : eventIDs.sorted()
+        return "\(prNodeID)|\(reason.rawValue)|\(ids.joined(separator: ","))"
+    }
+
+    private func isSelfAuthored(_ author: String?) -> Bool {
+        guard let author, let viewerLogin = viewer?.login else { return false }
+        return author.caseInsensitiveCompare(viewerLogin) == .orderedSame
+    }
+
+    /// Records that these items were held, with the reason. Called only at the points where the
+    /// pipeline decided not to send, so a recorded `suppressed` is always a decision that happened.
+    private func recordNotificationDecisions(
+        for items: [PRActionItem],
+        state: PRActivityAccountState,
+        suppression: NotificationSuppressionReason,
+        at date: Date
+    ) {
+        guard let record = onNotificationDecisions, !items.isEmpty else { return }
+        let delivery = NotificationDeliveryRecord(channel: .macOS, outcome: .suppressed(suppression))
+        let events = items.compactMap { item -> NotificationEvent? in
+            guard let monitored = state.monitoredPRs.first(where: { $0.prNodeID == item.prNodeID }) else {
+                return nil
+            }
+            let reason = notificationReason(for: item.reasons)
+            let author = monitored.followedRow?.author
+            return NotificationEvent(
+                id: notificationEventID(prNodeID: item.prNodeID, reason: reason, eventIDs: item.eventIDs),
+                pr: notificationPR(monitored),
+                triggeredAt: date,
+                reason: reason,
+                ruleHit: item.reasons.map(\.rawValue).sorted().joined(separator: ", "),
+                isSelf: isSelfAuthored(author),
+                isBot: PRActivityEngine.isBotLogin(author),
+                deliveries: [delivery],
+                resolution: .active
+            )
+        }
+        guard !events.isEmpty else { return }
+        record(events, date)
+    }
+
+    /// Records the channels that actually delivered. Only a returned receipt reaches here, so a
+    /// `sent` row in the ledger is evidence, never an intention.
+    private func recordDelivered(
+        entries: [DigestEntry],
+        batch: DigestBatch,
+        channel: DigestChannel,
+        receipt: DigestReceipt,
+        state: PRActivityAccountState,
+        at date: Date
+    ) {
+        guard let record = onNotificationDecisions, !entries.isEmpty else { return }
+        let channelName: NotificationChannel = channel == .slack ? .slack : .macOS
+        let outcome = NotificationDeliveryRecord.Outcome.sent(receipt: receipt.messageTimestamp ?? batch.id)
+        var events: [NotificationEvent] = []
+        for entry in entries {
+            guard let monitored = state.monitoredPRs.first(where: { $0.prNodeID == entry.prNodeID }) else { continue }
+            let reason = notificationReason(for: entry.reasons)
+            let eventIDs = entry.actionItemIDs.flatMap { id in
+                state.actionItems.first { $0.id == id }?.eventIDs ?? []
+            }
+            let author = monitored.followedRow?.author
+            events.append(NotificationEvent(
+                id: notificationEventID(
+                    prNodeID: entry.prNodeID,
+                    reason: reason,
+                    eventIDs: eventIDs.isEmpty ? batch.coveredEventIDs : eventIDs
+                ),
+                pr: notificationPR(monitored),
+                triggeredAt: date,
+                reason: reason,
+                ruleHit: entry.reasons.map(\.rawValue).sorted().joined(separator: ", "),
+                isSelf: isSelfAuthored(author),
+                isBot: PRActivityEngine.isBotLogin(author),
+                deliveries: [NotificationDeliveryRecord(channel: channelName, outcome: outcome)],
+                resolution: .active
+            ))
+        }
+        guard !events.isEmpty else { return }
+        record(events, date)
     }
 
     private func mark(
