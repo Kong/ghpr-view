@@ -1366,6 +1366,68 @@ final class PRActivityMonitorTests: XCTestCase {
                        "A covered event attaches to its own PR, not the entry that is iterating")
     }
 
+    // MARK: - What may appear in the ledger
+
+    /// Only a channel that returned a receipt becomes a `sent` row. The system sound rides on the macOS
+    /// request and the badge is a separate refresh, so neither is an attributable delivery; Raft is a
+    /// manual send. None of them may be recorded as sent, and every sent row carries its receipt.
+    func testOnlyChannelsWithARealReceiptAreRecordedAsSent() async throws {
+        let event = storedEvent(id: "evt-a", kind: .conversationCommentAdded)
+        var state = PRActivityAccountState(
+            account: MonitorAccountKey(endpoint: "", viewerNodeID: viewer.nodeID, login: viewer.login),
+            updatedAt: now
+        )
+        state.events = [event]
+        state.actionItems = [makeItem(id: "item-a", reason: .authoredPRReviewFeedback, action: .reviewFeedback, eventIDs: [event.id])]
+        state.monitoredPRs = [makeMonitoredPR()]
+
+        let channel = deliveredChannel()
+        let (monitor, _) = makeMonitor(configuration: .default, channels: [channel])
+        var recorded: [NotificationEvent] = []
+        monitor.onNotificationDecisions = { events, _, _ in recorded.append(contentsOf: events) }
+        monitor.setStateForTesting(state, viewer: viewer)
+
+        monitor.runDigestForTesting()
+        await waitForDelivery(channel)
+
+        let deliveries = recorded.flatMap(\.deliveries)
+        XCTAssertFalse(deliveries.isEmpty)
+        XCTAssertEqual(Set(deliveries.map(\.channel)), [.macOS],
+                       "the native request is the only channel this path delivered on")
+        XCTAssertFalse(deliveries.contains { $0.channel == .sound || $0.channel == .badge || $0.channel == .raft },
+                       "a sound, a badge refresh or a manual send is not an attributable delivery")
+        for delivery in deliveries {
+            guard case .sent(let receipt) = delivery.outcome else { continue }
+            XCTAssertNotNil(receipt, "a sent row cites the receipt that proves it")
+        }
+    }
+
+    /// A pass that only observes — a check recovering, a rerun starting — decides nothing and must not
+    /// write a notification record. Polling is not a notification.
+    func testStatusOnlyObservationsNeverEnterTheLedger() async throws {
+        let recovered = storedEvent(id: "evt-recovered", kind: .ciCheckRecovered)
+        let rerun = storedEvent(id: "evt-rerun", kind: .ciCheckRerunStarted)
+        var state = PRActivityAccountState(
+            account: MonitorAccountKey(endpoint: "", viewerNodeID: viewer.nodeID, login: viewer.login),
+            updatedAt: now
+        )
+        state.events = [recovered, rerun]
+        state.actionItems = []
+        state.monitoredPRs = [makeMonitoredPR()]
+
+        let channel = deliveredChannel()
+        let (monitor, _) = makeMonitor(configuration: .default, channels: [channel])
+        var recorded: [NotificationEvent] = []
+        monitor.onNotificationDecisions = { events, _, _ in recorded.append(contentsOf: events) }
+        monitor.setStateForTesting(state, viewer: viewer)
+
+        monitor.runDigestForTesting()
+        try? await Task.sleep(nanoseconds: 200_000_000)
+
+        XCTAssertTrue(recorded.isEmpty, "observing a status change is not telling the person about it")
+        XCTAssertEqual(channel.attemptCount, 0)
+    }
+
     // MARK: - Non-required CI failures
 
     /// Requiredness is read from the same rollup Saved Views already evaluated, and stays unknown —
