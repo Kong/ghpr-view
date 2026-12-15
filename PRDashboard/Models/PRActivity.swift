@@ -37,8 +37,16 @@ struct MonitorAccountKey: Hashable, Codable {
         endpoint == other.endpoint && viewerNodeID == other.viewerNodeID
     }
 
-    /// Filesystem-safe, deterministic slug for the versioned store directory.
+    /// Filesystem-safe, deterministic slug for the versioned store directory. It carries the full
+    /// normalized endpoint, not just the host: two GraphQL paths on the same host can report the same
+    /// viewer node ID and must not share one history file.
     var storageSlug: String {
+        "account-\(Self.pathSafeBase64(endpoint))-\(Self.pathSafeBase64(viewerNodeID))"
+    }
+
+    /// The slug v1 used — host plus node ID only. Kept so an existing history can be adopted when its
+    /// decoded account identity matches; never written to going forward.
+    var legacyStorageSlug: String {
         let host = URL(string: endpoint)?.host ?? "github.com"
         let safeHost = host.lowercased().map { character -> Character in
             character.isLetter || character.isNumber ? character : "_"
@@ -47,6 +55,14 @@ struct MonitorAccountKey: Hashable, Codable {
             character.isLetter || character.isNumber ? character : "_"
         }
         return "\(String(safeHost))-\(String(safeID))"
+    }
+
+    private static func pathSafeBase64(_ value: String) -> String {
+        Data(value.utf8)
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
     }
 }
 

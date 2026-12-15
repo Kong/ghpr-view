@@ -1687,7 +1687,8 @@ final class PRActivityMonitor: ObservableObject {
     /// could not be read; monitoring then stops with a visible error instead of
     /// silently restarting from an empty checkpoint.
     private func loadStateIfNeeded(for account: MonitorAccountKey) -> Bool {
-        if let state, state.account == account { return true }
+        // Same account, same live state — a renamed login still maps to the identity already loaded.
+        if let state, state.account.isSameAccount(as: account) { return true }
         do {
             if let loaded = try store.load(account: account) {
                 state = loaded
