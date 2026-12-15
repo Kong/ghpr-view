@@ -592,4 +592,40 @@ enum ProfileCLI {
 
     /// Subcommand family names, so the executor routes without a second list to keep in sync.
     static let families: Set<String> = ["profile", "team"]
+
+}
+
+extension ProfileCLICommand {
+    /// Whether this command writes through the store's compare-and-swap without the revision to do
+    /// it with. The executor reads the file once and sends exactly one write; a create or edit must
+    /// never be sent unguarded first and then again, because the first one can only be refused.
+    var needsRevisionRead: Bool {
+        switch self {
+        case .create(_, _, _, _, _, _, _, let revision, _), .edit(_, _, _, _, _, let revision, _):
+            return revision == nil
+        default:
+            return false
+        }
+    }
+
+    /// The same command with the revision the executor just read. A command that already carries
+    /// one is returned untouched: an explicit pin is the caller's answer, not a starting point.
+    func pinning(_ revision: UInt64) -> ProfileCLICommand {
+        switch self {
+        case .create(
+            let id, let name, let kind, let icon, let accent, let mode, let members, nil, let json
+        ):
+            return .create(
+                id: id, name: name, kind: kind, icon: icon, accent: accent,
+                notificationMode: mode, members: members, expectedRevision: revision, json: json
+            )
+        case .edit(let profileID, let name, let icon, let accent, let mode, nil, let json):
+            return .edit(
+                profileID: profileID, name: name, icon: icon, accent: accent,
+                notificationMode: mode, expectedRevision: revision, json: json
+            )
+        default:
+            return self
+        }
+    }
 }

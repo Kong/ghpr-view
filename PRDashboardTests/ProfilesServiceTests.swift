@@ -643,6 +643,32 @@ final class ProfilesServiceTests: XCTestCase {
         XCTAssertEqual(response.error?.code, LocalAPIErrorCode.invalidRequest.rawValue)
     }
 
+    /// A create, edit or import changes the list without switching, so the app is handed the
+    /// committed snapshot to adopt. `use` keeps using the switch callback instead.
+    func testAWriteHandsTheCommittedSnapshotToTheApp() throws {
+        let store = store()
+        let revision = try seed(document(), store: store)
+        var adopted: [UInt64] = []
+
+        let response = ProfilesService.respond(
+            to: LocalAPIRequest(
+                command: .profileCreate,
+                profileID: "side-project",
+                expectedRevision: revision,
+                profileName: "Side project"
+            ),
+            command: .profileCreate,
+            store: store,
+            prs: { self.collection(openSetComplete: true) },
+            now: now,
+            onProfilesWritten: { adopted.append($0.revision) }
+        )
+
+        XCTAssertTrue(response.ok, response.error?.message ?? "")
+        XCTAssertEqual(adopted, [try XCTUnwrap(response.profiles).revision])
+        XCTAssertEqual(adopted.first, store.revision(), "the adopted revision is the one on disk")
+    }
+
     /// The package goes out as text and comes back in as text: the CLI writes the bytes it was
     /// handed, so the file it produces is the file the store would have produced.
     func testExportAndImportRoundTripThroughTheSocket() throws {

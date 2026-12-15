@@ -39,7 +39,12 @@ enum ProfilesService {
         // The app connects this to the shared activation entry, so a switch made over the socket
         // re-arms the refresh gate exactly like a switch made in the UI (Jonathan 4e062668,
         // KongPilot 23521d75). A same-ID no-op does not fire: it must keep the generation.
-        onProfileSwitched: (String) -> Void = { _ in }
+        onProfileSwitched: (String) -> Void = { _ in },
+        // Called with the committed snapshot after a create, edit or import. Those commands change
+        // the profile list without switching profiles, so the panel has to adopt the document the
+        // store just wrote — otherwise the pills keep showing the list and accent from before the
+        // write until the next switch.
+        onProfilesWritten: (ProfilesSnapshot) -> Void = { _ in }
     ) -> LocalAPIResponse {
         switch command {
         case .profilesList:
@@ -49,13 +54,13 @@ enum ProfilesService {
             return use(request, store: store, now: now, onProfileSwitched: onProfileSwitched)
 
         case .profileCreate:
-            return create(request, store: store, now: now)
+            return create(request, store: store, now: now, onWritten: onProfilesWritten)
 
         case .profileUpdate:
-            return update(request, store: store, now: now)
+            return update(request, store: store, now: now, onWritten: onProfilesWritten)
 
         case .profileImport:
-            return importPackage(request, store: store, now: now)
+            return importPackage(request, store: store, now: now, onWritten: onProfilesWritten)
 
         case .profileExport:
             return export(request, store: store)
@@ -196,7 +201,8 @@ enum ProfilesService {
     private static func create(
         _ request: LocalAPIRequest,
         store: ProfileStore,
-        now: Date
+        now: Date,
+        onWritten: (ProfilesSnapshot) -> Void
     ) -> LocalAPIResponse {
         guard let revision = request.expectedRevision else {
             return .failure(
@@ -213,6 +219,7 @@ enum ProfilesService {
         case .success(let draft):
             do {
                 let snapshot = try store.createProfile(draft, expectedRevision: revision)
+                onWritten(snapshot)
                 return .success(profiles: payload(from: snapshot, now: now))
             } catch {
                 return failure(for: error)
@@ -223,7 +230,8 @@ enum ProfilesService {
     private static func update(
         _ request: LocalAPIRequest,
         store: ProfileStore,
-        now: Date
+        now: Date,
+        onWritten: (ProfilesSnapshot) -> Void
     ) -> LocalAPIResponse {
         guard let revision = request.expectedRevision else {
             return .failure(
@@ -249,6 +257,7 @@ enum ProfilesService {
                 let snapshot = try store.updateProfile(
                     id: id, draft: draft, expectedRevision: revision
                 )
+                onWritten(snapshot)
                 return .success(profiles: payload(from: snapshot, now: now))
             } catch {
                 return failure(for: error)
@@ -264,7 +273,8 @@ enum ProfilesService {
     private static func importPackage(
         _ request: LocalAPIRequest,
         store: ProfileStore,
-        now: Date
+        now: Date,
+        onWritten: (ProfilesSnapshot) -> Void
     ) -> LocalAPIResponse {
         guard let text = request.package else {
             return .failure(code: .invalidRequest, message: "profile_import requires package.")
@@ -274,6 +284,7 @@ enum ProfilesService {
         }
         do {
             let (snapshot, importedID) = try store.importProfile(data)
+            onWritten(snapshot)
             return .success(
                 profiles: payload(from: snapshot, now: now),
                 importedProfileID: importedID

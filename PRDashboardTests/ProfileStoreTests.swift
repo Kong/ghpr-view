@@ -1015,7 +1015,11 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertEqual(snapshot.document.profiles.count, before.document.profiles.count + 1)
         XCTAssertEqual(snapshot.activeProfileID, before.activeProfileID, "creating never switches")
         let created = try XCTUnwrap(snapshot.document.profile(id: "side-project"))
-        XCTAssertEqual(created.views, [], "a new profile starts with no views")
+        // The same built-in set a first-run personal profile gets: the reading paths use
+        // `profile.views` directly, so an empty list would hide Mentions and its siblings.
+        XCTAssertEqual(created.views, BuiltinViews.normalized([]))
+        XCTAssertTrue(created.views.contains { $0.id == BuiltinViews.mentionsID })
+        XCTAssertLessThanOrEqual(created.pinnedViewCount, Profile.maxPinnedViews)
         XCTAssertNil(created.teamContext)
         XCTAssertEqual(created.createdAt, now, "the store owns the timestamp")
         XCTAssertEqual(
@@ -1176,6 +1180,43 @@ final class ProfileStoreTests: XCTestCase {
             XCTAssertTrue(violations.contains(.duplicateName("Personal")))
         }
         XCTAssertEqual(store.snapshot(), before)
+    }
+
+    /// A form shows the whole list; its own row is not a name collision. Passing every profile to
+    /// `editViolations` must not make an unchanged name look taken — only another profile's name.
+    func testEditViolationsIgnoreTheProfileBeingEdited() throws {
+        let store = try seededStore()
+        let profiles = store.snapshot().document.profiles
+        let target = try XCTUnwrap(profiles.first { $0.id == "kong-team" })
+
+        let unchanged = ProfileDraft(id: target.id, name: target.name, kind: target.kind)
+        XCTAssertEqual(unchanged.editViolations(against: profiles), [])
+
+        let taken = ProfileDraft(id: target.id, name: "Personal", kind: target.kind)
+        XCTAssertEqual(taken.editViolations(against: profiles), [.duplicateName("Personal")])
+    }
+
+    /// Two profiles written before names were kept apart may share one. Changing only an accent
+    /// must save: the name is not being touched, so it is not a new collision.
+    func testAnEditSavesWhenALegacyDuplicateNameIsLeftAlone() throws {
+        let store = store()
+        let legacy = ProfilesDocument(
+            activeProfileID: "one",
+            profiles: [
+                Profile(id: "one", name: "Kong", kind: .personal, accent: "#111"),
+                Profile(id: "two", name: "Kong", kind: .personal, accent: "#222"),
+            ]
+        )
+        let seeded = try store.applyProfiles(legacy, expectedRevision: 0)
+
+        let snapshot = try store.updateProfile(
+            id: "two",
+            draft: ProfileDraft(id: "two", name: "Kong", kind: .personal, accent: "#0f0"),
+            expectedRevision: seeded.revision
+        )
+
+        XCTAssertEqual(snapshot.document.profile(id: "two")?.accent, "#0f0")
+        XCTAssertEqual(snapshot.document.profile(id: "one")?.name, "Kong")
     }
 
     /// The identifier and the name collide independently: a package whose id is free but whose

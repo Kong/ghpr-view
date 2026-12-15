@@ -340,17 +340,27 @@ struct ProfileDraft: Equatable, Sendable {
 
     /// What stops this draft editing an existing profile. The id is not checked: an edit keeps
     /// the id it already has, and only the fields a draft owns are compared.
-    func editViolations(against profiles: [Profile]) -> [ProfileViolation] {
+    ///
+    /// Two exemptions, both about files that were valid before this edit:
+    /// - the profile the draft names is never its own collision, so a form can hand in the whole
+    ///   list it is showing;
+    /// - a name that did not change is not checked at all. Profiles written before names were
+    ///   kept apart may legitimately share one, and changing an accent must not be refused because
+    ///   of a name the person is not touching.
+    func editViolations(against profiles: [Profile], current: Profile? = nil) -> [ProfileViolation] {
         var violations: [ProfileViolation] = []
         if !isValidName { violations.append(.invalidName(id)) }
-        if profiles.contains(where: { $0.name == name }) {
+        let nameChanged = current.map { $0.name != name } ?? true
+        if nameChanged, profiles.contains(where: { $0.id != id && $0.name == name }) {
             violations.append(.duplicateName(name))
         }
         return violations
     }
 
-    /// The profile this draft describes. Views start empty; a team profile gets a hand-written
-    /// roster holding `members`, which is the only roster a creation can supply.
+    /// The profile this draft describes. A new profile starts from the same built-in view set the
+    /// first run's personal profile gets — `profile.views` is what the reading paths consult, so an
+    /// empty list would leave Mentions and the other built-in entries unreachable. A team profile
+    /// gets a hand-written roster holding `members`, which is the only roster a creation can supply.
     func makeProfile() -> Profile {
         Profile(
             id: id,
@@ -358,6 +368,7 @@ struct ProfileDraft: Equatable, Sendable {
             kind: kind,
             icon: icon,
             accent: accent,
+            views: BuiltinViews.normalized([]),
             notificationMode: notificationMode,
             teamContext: kind == .team
                 ? TeamContext(memberSource: .manual, members: members.map(TeamMemberEntry.init))

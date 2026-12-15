@@ -482,6 +482,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     },
                     onProfileSwitched: { [weak self] _ in
                         self?.activateSavedViewsProfile()
+                    },
+                    // A create, edit or import changes the profile list without switching: adopt
+                    // the committed document through the same activation entry, which keeps the
+                    // active id and only refreshes count, behaviours and the panel's pills.
+                    onProfilesWritten: { [weak self] snapshot in
+                        self?.adoptCommittedProfiles(snapshot.document)
                     }
                 )
             },
@@ -1116,6 +1122,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // updates the pill too, and the highlight can never disagree with the gate's profile.
         profilePill.refresh(from: document)
         return switched
+    }
+
+    /// Adopt a document the store has just committed — a create, an edit, an import, or a save made
+    /// in Settings — without treating it as a switch. The active id is unchanged by those writes,
+    /// so the activation entry below only refreshes what it derives from the document (the pill's
+    /// list and highlight, the profile count, the inactive behaviours) and starts no new round.
+    func adoptCommittedProfiles(_ document: ProfilesDocument) {
+        activateSavedViewsProfile(document: document, thenRefresh: false)
     }
 
     /// Switches the active profile from the panel pill. The commit and the activation live in

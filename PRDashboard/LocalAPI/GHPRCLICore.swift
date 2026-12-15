@@ -505,34 +505,26 @@ enum GHPRCLI {
             if case .importPackage(let path, _) = command {
                 packageText = try readPackage(path: path)
             }
-            response = try client.send(
-                ProfileCLI.request(for: command, packageText: packageText)
-            )
-            // An edit without `--revision` asked to apply to what is current, so one read supplies
-            // the revision. Unlike `use`, a conflict is *not* retried: the caller's draft was
-            // written against the file they saw, and replaying it over a newer one would apply a
-            // stale name or accent to somebody else's change.
-            if case .edit(let id, let name, let icon, let accent, let mode, nil, _) = command {
+            // A create or edit without `--revision` asked to apply to what is current, so one read
+            // supplies the revision and exactly one guarded write follows. Sending the unguarded
+            // write first would be a request the service can only refuse — and a second request
+            // for every plain `ghpr profile create`.
+            var effective = command
+            if command.needsRevisionRead {
                 let listed = try client.send(LocalAPIRequest(command: .profilesList))
                 guard listed.ok, let revision = listed.profiles?.revision else {
                     let refusal = listed.error
                     stderr(refusal?.message ?? "Could not read the profiles file.")
                     return GHPRCLIExitCode.protocolError.rawValue
                 }
-                response = try client.send(
-                    ProfileCLI.request(
-                        for: .edit(
-                            profileID: id,
-                            name: name,
-                            icon: icon,
-                            accent: accent,
-                            notificationMode: mode,
-                            expectedRevision: revision,
-                            json: false
-                        )
-                    )
-                )
+                effective = command.pinning(revision)
             }
+            // Unlike `use`, a conflict is *not* retried: the caller's draft was written against the
+            // file they saw, and replaying it over a newer one would apply a stale name or accent
+            // to somebody else's change.
+            response = try client.send(
+                ProfileCLI.request(for: effective, packageText: packageText)
+            )
             // A switch is read-then-write, and both halves are the caller's (§5.4). The server
             // refuses a write with no revision, so an unpinned `use` asks the file what it holds
             // and sends that; one retry with the revision a conflict reported covers the window

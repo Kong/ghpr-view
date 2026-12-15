@@ -339,6 +339,44 @@ final class ProfileCLITests: XCTestCase {
         XCTAssertEqual(decoded["package"] as? String, package)
     }
 
+    /// A create or edit without `--revision` asks the executor to read one first; a command that
+    /// carries one is left alone. The executor never sends the unguarded write first, so nothing
+    /// here can be turned into a refused request by mistake.
+    func testAWriteWithoutARevisionIsPinnedFromOneRead() throws {
+        let unpinnedCreate = try ProfileCLI.parse(
+            family: "profile",
+            arguments: ["create", "--id", "x", "--name", "X"]
+        )
+        XCTAssertTrue(unpinnedCreate.needsRevisionRead)
+        XCTAssertEqual(
+            unpinnedCreate.pinning(41),
+            .create(
+                id: "x", name: "X", kind: .personal, icon: nil, accent: nil,
+                notificationMode: .normal, members: [], expectedRevision: 41, json: false
+            )
+        )
+
+        let unpinnedEdit = try ProfileCLI.parse(family: "profile", arguments: ["edit", "x"])
+        XCTAssertTrue(unpinnedEdit.needsRevisionRead)
+        XCTAssertEqual(
+            unpinnedEdit.pinning(41),
+            .edit(
+                profileID: "x", name: nil, icon: nil, accent: nil, notificationMode: nil,
+                expectedRevision: 41, json: false
+            )
+        )
+
+        let pinned = try ProfileCLI.parse(
+            family: "profile",
+            arguments: ["edit", "x", "--revision", "9"]
+        )
+        XCTAssertFalse(pinned.needsRevisionRead)
+        XCTAssertEqual(pinned.pinning(41), pinned, "an explicit pin is the caller's answer")
+
+        XCTAssertFalse(ProfileCLICommand.list(json: false).needsRevisionRead)
+        XCTAssertFalse(ProfileCLICommand.importPackage(path: "-", json: false).needsRevisionRead)
+    }
+
     // MARK: - Rendering
 
     func testListTextMarksTheActiveProfileAndPrintsADashForAMissingTimestamp() throws {

@@ -14,6 +14,9 @@ final class ProfileSocketEndToEndTests: XCTestCase {
     private var socketURL: URL!
     private var store: ProfileStore!
     private var server: LocalSocketServer!
+    /// Every profile-family command the server answered, in order. A write that reads first and
+    /// then writes once is a sequence here, not an inference.
+    private var profileCommands: [String] = []
 
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
@@ -31,6 +34,7 @@ final class ProfileSocketEndToEndTests: XCTestCase {
 
         store = ProfileStore(directory: directory, clock: { self.now })
         try seed()
+        profileCommands = []
         server = makeServer()
         server.start()
         XCTAssertTrue(server.isListeningForTesting(), "the server must be listening before a client asks")
@@ -105,7 +109,8 @@ final class ProfileSocketEndToEndTests: XCTestCase {
                 }
             },
             profilesProvider: { request, command in
-                ProfilesService.respond(
+                self.profileCommands.append(request.command)
+                return ProfilesService.respond(
                     to: request, command: command, store: store,
                     prs: { ProfilesService.TeamOpsCollection(pullRequests: [], openSetComplete: true) },
                     now: self.now
@@ -333,6 +338,26 @@ final class ProfileSocketEndToEndTests: XCTestCase {
             run.stderr.contains("revision"),
             "the refusal has to name the revision it compared against: \(run.stderr)"
         )
+    }
+
+    /// The default form of a write: no `--revision`. The executor reads once and then sends one
+    /// guarded request — an unguarded create or edit first would be a request the service can only
+    /// refuse, and the CLI would pay for two writes on every plain command.
+    func testACLIWriteWithoutARevisionReadsOnceThenWritesOnce() throws {
+        let created = try runCLI(["profile", "create", "--id", "side", "--name", "Side"])
+
+        XCTAssertEqual(created.code, GHPRCLIExitCode.success.rawValue, created.stderr)
+        XCTAssertEqual(profileCommands, ["profiles_list", "profile_create"])
+        XCTAssertEqual(try activeProfile(), "personal-default", "creating never switches")
+        XCTAssertNotNil(store.snapshot().document.profile(id: "side"))
+
+        profileCommands = []
+        let edited = try runCLI(["profile", "edit", "side", "--accent", "#0f0"])
+
+        XCTAssertEqual(edited.code, GHPRCLIExitCode.success.rawValue, edited.stderr)
+        XCTAssertEqual(profileCommands, ["profiles_list", "profile_update"])
+        XCTAssertEqual(store.snapshot().document.profile(id: "side")?.accent, "#0f0")
+        XCTAssertEqual(try activeProfile(), "personal-default", "editing never switches")
     }
 
     /// Without a pin the executor reads first, then writes — and succeeds without the caller

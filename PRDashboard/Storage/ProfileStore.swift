@@ -441,8 +441,12 @@ final class ProfileStore {
             guard let index = current.profiles.firstIndex(where: { $0.id == id }) else {
                 throw ProfilesStoreError.unknownProfile(id)
             }
-            let others = current.profiles.filter { $0.id != id }
-            let violations = draft.editViolations(against: others)
+            // The profile's own row is in this list: `editViolations` knows it is not a collision,
+            // and only compares names when the draft actually changes one.
+            let violations = draft.editViolations(
+                against: current.profiles,
+                current: current.profiles[index]
+            )
             guard violations.isEmpty else { throw ProfilesStoreError.invalidProfile(violations) }
             var next = current
             var profile = next.profiles[index]
