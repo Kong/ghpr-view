@@ -37,8 +37,14 @@ struct PRPanelSavedViewsContext {
     let tabs: () -> [PRPanelSavedViewTab]
     /// This view's derived rows, or nil when this round has no evaluation for it.
     let rendered: (String) -> SavedViewRenderedView?
+    /// The current profile's dynamic All projection, shared with the Workspace and its total.
+    var allOverview: () -> AllOverview? = { nil }
     /// Open the native Settings window directly on the Views page.
     let openViewsSettings: () -> Void
+    /// Open one named view in the Workspace. Used by All section titles, including unpinned views.
+    var openWorkspaceView: (String) -> Void = { _ in }
+    /// Route a single-slot All guide action through the shared Settings router.
+    var performAllGuideAction: (AllGuideAction) -> Void = { _ in }
     var nativeRow: ((SavedViewRow, PullRequest, @escaping () -> Void) -> AnyView)? = nil
     /// The snapshot row for a PR, when the app can associate one.
     ///
@@ -661,7 +667,23 @@ struct PRPanelSavedViewsArea: View {
                         .padding(.vertical, 8)
                 }
             } else {
-                fallback
+                if let overview = context.allOverview() {
+                    ScrollView {
+                        AllOverviewSectionsView(
+                            overview: overview,
+                            isCollapsed: { context.controller.isAllSectionCollapsed($0) },
+                            toggleSection: { context.controller.toggleAllSection($0) },
+                            openView: context.openWorkspaceView,
+                            guideAction: context.performAllGuideAction,
+                            rowContent: allRowContent,
+                            milestoneRowContent: allMilestoneRowContent
+                        )
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                    }
+                } else {
+                    fallback
+                }
             }
         }
         .onChange(of: selectedViewID) { id in
@@ -680,5 +702,32 @@ struct PRPanelSavedViewsArea: View {
             interaction?.onClearSavedViewPriority = nil
             interaction?.isSavedViewListDisplayed = nil
         }
+    }
+
+    private func allRowContent(_ row: SavedViewRow, viewID: String) -> AnyView {
+        let togglePin = { context.controller.togglePin(row.ref, in: viewID) }
+        if let matched = context.snapshotRow?(row.ref.repository, row.ref.number),
+           let native = context.nativeRow {
+            return native(row, matched, togglePin)
+        }
+        return AnyView(ExternalSavedPRRow(
+            row: row,
+            onOpen: { NSWorkspace.shared.open(row.url) },
+            onPin: togglePin
+        ))
+    }
+
+    private func allMilestoneRowContent(_ row: MilestoneRowViewData) -> AnyView {
+        let saved = row.savedViewRow
+        let togglePin = { context.controller.togglePin(saved.ref, in: BuiltinViews.milestonesID) }
+        if let matched = context.milestoneSnapshotRow?(row.snapshot),
+           let native = context.nativeRow {
+            return native(saved, matched, togglePin)
+        }
+        return AnyView(ExternalSavedPRRow(
+            row: saved,
+            onOpen: { NSWorkspace.shared.open(saved.url) },
+            onPin: togglePin
+        ))
     }
 }

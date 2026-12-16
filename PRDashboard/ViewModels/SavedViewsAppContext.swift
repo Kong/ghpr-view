@@ -47,8 +47,37 @@ final class SavedViewsAppContext {
     private var lastEvaluation: SavedViewsEvaluation?
     private var lastSlotReadings: [String: SlotReading] = [:]
     private var lastMilestones: MilestoneViewData = .empty
+    private var activeProfileKind: ProfileKind = .personal
 
     func menuBarReading(for viewID: String) -> SlotReading? { lastSlotReadings[viewID] }
+
+    /// The pure All projection for the current round. Both surfaces read this value so section rows,
+    /// nested Milestones groups and the unique total share one derivation.
+    var allOverview: AllOverview {
+        let evaluations = Dictionary(
+            (lastEvaluation?.views ?? []).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let loads = Dictionary(views.map { ($0.id, loadState) }, uniquingKeysWith: { first, _ in first })
+        let filters = Dictionary(
+            views.map { ($0.id, controller.filter(for: $0.id)) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let pinOrders = Dictionary(
+            views.map { ($0.id, controller.pinOrder(for: $0.id)) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return AllOverviewProjection.project(AllOverviewInput(
+            profileID: profileActivation.activeProfileID,
+            profileKind: activeProfileKind,
+            views: views,
+            evaluations: evaluations,
+            loads: loads,
+            filters: filters,
+            pinOrders: pinOrders,
+            milestones: lastMilestones
+        ))
+    }
 
     var statusItemBadgeCount: Int? {
         guard case .received = loadState, let evaluation = lastEvaluation else { return nil }
@@ -167,10 +196,16 @@ final class SavedViewsAppContext {
     /// Returns whether this was a real switch. A no-op (same id) keeps the generation, so rounds
     /// already in flight stay valid and nothing needs refreshing.
     @discardableResult
-    func activateProfile(_ profileID: String, profileCount: Int, behaviors: [String: InactiveBehavior]) -> Bool {
+    func activateProfile(
+        _ profileID: String,
+        profileCount: Int,
+        behaviors: [String: InactiveBehavior],
+        profileKind: ProfileKind = .personal
+    ) -> Bool {
         let before = profileActivation.generation
         profileActivation.activate(profileID)
         let switched = profileActivation.generation != before
+        activeProfileKind = profileKind
         if switched {
             // Everything the surfaces hold — the evaluation, the row table, the slot readings and the
             // Team Ops numbers — belongs to the profile that was active a moment ago. A real switch
@@ -223,12 +258,19 @@ final class SavedViewsAppContext {
     ///
     /// The mapping is naming only: which views are offered, in what order, and which one is selected
     /// stay in `SavedViewsUICoordinator`, so the panel cannot grow a second opinion about the list.
-    func panelContext(openViewsSettings: @escaping () -> Void) -> PRPanelSavedViewsContext {
+    func panelContext(
+        openViewsSettings: @escaping () -> Void,
+        openWorkspaceView: @escaping (String) -> Void = { _ in },
+        performAllGuideAction: @escaping (AllGuideAction) -> Void = { _ in }
+    ) -> PRPanelSavedViewsContext {
         PRPanelSavedViewsContext(
             controller: controller,
             tabs: { [coordinator] in coordinator.switcherItems(on: .menuBar).map { PRPanelSavedViewTab(id: $0.viewID, name: $0.name) } },
             rendered: { [coordinator] viewID in coordinator.rendered(viewID: viewID, on: .menuBar) },
+            allOverview: { [weak self] in self?.allOverview },
             openViewsSettings: openViewsSettings,
+            openWorkspaceView: openWorkspaceView,
+            performAllGuideAction: performAllGuideAction,
             // A row's CI and review live in the pull request the app already read; this only looks
             // them up, and a row this round did not describe stays `nil` so the card reports it as
             // not collected rather than as green.

@@ -78,19 +78,28 @@ struct SavedViewUIState: Equatable, Sendable {
     private(set) var pinOrderByProfile: [String: [String: SavedViewPinOrder]]
     /// Per profile, per view: the row a surface should bring back into sight.
     private(set) var scrollAnchorByProfile: [String: [String: SavedViewRowRef]]
+    /// Per profile: the `All` overview's folded sections, keyed by the view id.
+    ///
+    /// The id and not the slot: a section *is* its view, so dragging a view to another slot must
+    /// leave it folded or open as the person left it. And not the surface either — folding a section
+    /// in the popover and finding it expanded in the Workspace would be two answers to one question
+    /// about the same list.
+    private(set) var collapsedAllSectionsByProfile: [String: Set<String>]
 
     init(
         version: Int = SavedViewUIState.currentVersion,
         selectionByProfile: [String: [SavedViewSurface: String]] = [:],
         filterByProfile: [String: [String: SavedViewQuickFilter]] = [:],
         pinOrderByProfile: [String: [String: SavedViewPinOrder]] = [:],
-        scrollAnchorByProfile: [String: [String: SavedViewRowRef]] = [:]
+        scrollAnchorByProfile: [String: [String: SavedViewRowRef]] = [:],
+        collapsedAllSectionsByProfile: [String: Set<String>] = [:]
     ) {
         self.version = version
         self.selectionByProfile = selectionByProfile
         self.filterByProfile = filterByProfile
         self.pinOrderByProfile = pinOrderByProfile
         self.scrollAnchorByProfile = scrollAnchorByProfile
+        self.collapsedAllSectionsByProfile = collapsedAllSectionsByProfile
     }
 
     // MARK: - Selection
@@ -197,6 +206,27 @@ struct SavedViewUIState: Equatable, Sendable {
         }
     }
 
+    // MARK: - All overview folds
+
+    /// Whether the `All` overview draws this view's section folded. Missing means open — a section
+    /// nobody has folded yet is the state the overview starts in.
+    func isAllSectionCollapsed(viewID: String, in profileID: String) -> Bool {
+        collapsedAllSectionsByProfile[profileID]?.contains(viewID) ?? false
+    }
+
+    /// Folding the open state is stored as absence, so a profile that folded nothing keeps no entry
+    /// and the document cannot accumulate a key per view the person ever looked at.
+    mutating func setAllSectionCollapsed(_ collapsed: Bool, viewID: String, in profileID: String) {
+        if collapsed {
+            collapsedAllSectionsByProfile[profileID, default: []].insert(viewID)
+        } else {
+            collapsedAllSectionsByProfile[profileID]?.remove(viewID)
+            if collapsedAllSectionsByProfile[profileID]?.isEmpty == true {
+                collapsedAllSectionsByProfile.removeValue(forKey: profileID)
+            }
+        }
+    }
+
     // MARK: - Catalog changes
 
     /// Drops state for views that a **complete, already-persisted** catalog confirms are gone.
@@ -216,6 +246,9 @@ struct SavedViewUIState: Equatable, Sendable {
         if let kept = scrollAnchorByProfile[profileID]?.filter({ viewIDs.contains($0.key) }) {
             if kept.isEmpty { scrollAnchorByProfile.removeValue(forKey: profileID) } else { scrollAnchorByProfile[profileID] = kept }
         }
+        if let kept = collapsedAllSectionsByProfile[profileID]?.filter({ viewIDs.contains($0) }) {
+            if kept.isEmpty { collapsedAllSectionsByProfile.removeValue(forKey: profileID) } else { collapsedAllSectionsByProfile[profileID] = kept }
+        }
         // The stored selection is deliberately kept: a hidden or temporarily missing view must come
         // back when it reappears, rather than being erased by one transient catalog.
     }
@@ -233,6 +266,7 @@ extension SavedViewUIState: Codable {
         case filterByProfile
         case pinOrderByProfile
         case scrollAnchorByProfile
+        case collapsedAllSectionsByProfile
         // Version 1 keys. Decoded for the migration and never written again.
         case selectedBySurface
         case filterByView
@@ -260,6 +294,10 @@ extension SavedViewUIState: Codable {
                 .decodeIfPresent([String: [String: SavedViewPinOrder]].self, forKey: .pinOrderByProfile) ?? [:]
             scrollAnchorByProfile = try container
                 .decodeIfPresent([String: [String: SavedViewRowRef]].self, forKey: .scrollAnchorByProfile) ?? [:]
+            // Added after version 2 shipped: a document written before it has no such key and
+            // starts with nothing folded, which is the state the overview starts in anyway.
+            collapsedAllSectionsByProfile = try container
+                .decodeIfPresent([String: Set<String>].self, forKey: .collapsedAllSectionsByProfile) ?? [:]
             return
         }
 
@@ -280,6 +318,7 @@ extension SavedViewUIState: Codable {
         filterByProfile = legacyFilters.isEmpty ? [:] : [Self.defaultProfileID: legacyFilters]
         pinOrderByProfile = legacyPins.isEmpty ? [:] : [Self.defaultProfileID: legacyPins]
         scrollAnchorByProfile = legacyAnchors.isEmpty ? [:] : [Self.defaultProfileID: legacyAnchors]
+        collapsedAllSectionsByProfile = [:]
     }
 
     func encode(to encoder: Encoder) throws {
@@ -294,5 +333,6 @@ extension SavedViewUIState: Codable {
         try container.encode(filterByProfile, forKey: .filterByProfile)
         try container.encode(pinOrderByProfile, forKey: .pinOrderByProfile)
         try container.encode(scrollAnchorByProfile, forKey: .scrollAnchorByProfile)
+        try container.encode(collapsedAllSectionsByProfile, forKey: .collapsedAllSectionsByProfile)
     }
 }

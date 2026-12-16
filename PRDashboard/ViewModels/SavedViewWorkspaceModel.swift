@@ -62,6 +62,9 @@ final class SavedViewWorkspaceModel: ObservableObject {
     private var teamOpsRound: TeamOpsRound?
     private var milestoneData: MilestoneViewData = .empty
     private var milestoneProfileID: String = ""
+    /// Built by the app context from the same evaluation/milestone round as the panel. A provider
+    /// keeps the overview current when the shared filter, pin order, or profile changes.
+    var allOverviewProvider: (() -> AllOverview?)?
 
     /// Nil means the active profile is not a team profile (or no round has been handed over): the
     /// workspace then offers no Team Ops tab at all, rather than an empty team.
@@ -128,6 +131,17 @@ final class SavedViewWorkspaceModel: ObservableObject {
         return nil
     }
 
+    /// The row open in the All overview, found in this round's section rows. If a filter, a refresh,
+    /// or a profile switch removes it from All, the detail column closes instead of holding stale
+    /// row data.
+    var allDetail: SavedViewRow? {
+        guard let ref = openRow[PinnedSlots.allID],
+              let overview = allOverview else { return nil }
+        return overview.sections.lazy
+            .flatMap(\.rows)
+            .first { $0.ref == ref }
+    }
+
     /// One view's Team Ops: the cards and standup buckets follow that view's rows — its filter hit
     /// set — while the tables stay team-wide, which is what `visiblePRIDs` means in the input.
     func teamOps(for viewID: String) -> TeamOpsSummary? {
@@ -168,6 +182,16 @@ final class SavedViewWorkspaceModel: ObservableObject {
     /// Reading the controller rather than holding a copy is what makes a profile switch land on the
     /// new profile's view (or a visible fallback) instead of asking for a view that profile lacks.
     var workspaceSelection: SavedViewSelection { coordinator.workspaceSelection }
+
+    var allOverview: AllOverview? { allOverviewProvider?() }
+
+    func isAllSectionCollapsed(_ viewID: String) -> Bool {
+        coordinator.isAllSectionCollapsed(viewID)
+    }
+
+    func toggleAllSection(_ viewID: String) {
+        coordinator.toggleAllSection(viewID)
+    }
 
     /// Select a view for the workspace in the active profile.
     func selectWorkspace(_ viewID: String?) { coordinator.selectWorkspace(viewID) }

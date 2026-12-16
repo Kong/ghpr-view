@@ -33,9 +33,17 @@ struct MainView: View {
                     ),
                     interaction: interaction,
                     onboardingManager: onboardingManager,
-                    savedViewsContext: savedViews?.panelContext(openViewsSettings: {
-                        presentationCoordinator?.present(.profileSettings(.editViews))
-                    })
+                    savedViewsContext: savedViews?.panelContext(
+                        openViewsSettings: {
+                            presentationCoordinator?.present(.profileSettings(.editViews))
+                        },
+                        openWorkspaceView: { viewID in
+                            presentationCoordinator?.present(.workspace(viewID))
+                        },
+                        performAllGuideAction: { action in
+                            presentationCoordinator?.present(.profileSettings(action.settingsIntent))
+                        }
+                    )
                 )
                 .overlay(alignment: .top) {
                     if let profilePill {

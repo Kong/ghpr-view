@@ -125,6 +125,14 @@ final class SavedViewsUICoordinator {
         controller.pinOrder(for: viewID)
     }
 
+    func isAllSectionCollapsed(_ viewID: String) -> Bool {
+        controller.isAllSectionCollapsed(viewID)
+    }
+
+    func toggleAllSection(_ viewID: String) {
+        controller.toggleAllSection(viewID)
+    }
+
     /// The views a switcher offers, in catalog order, without building any rows.
     ///
     /// `hasFilter` is answered here so the two surfaces do not each decide what "filtered" means.
