@@ -1,0 +1,207 @@
+import XCTest
+@testable import PRDashboard
+
+/// #74's four templates, as pure values.
+///
+/// Each case here is a claim the sheet makes to the person: this is what the profile will contain.
+/// Nothing is committed, so every failure below is a wrong profile rather than a slow one.
+final class ProfileTemplatesTests: XCTestCase {
+
+    // MARK: - Personal Daily
+
+    func testPersonalDailyNeedsOnlyItsDefaults() {
+        let outcome = ProfileTemplateFactory.make(kind: .personalDaily, input: ProfileTemplateInput())
+        let created = try? XCTUnwrap(outcome)
+        XCTAssertNotNil(created, "zero required fields: an empty input must still build")
+        guard let created else { return }
+
+        XCTAssertEqual(created.name, "Personal Daily")
+        XCTAssertEqual(created.id, "personal-daily")
+        XCTAssertEqual(created.kind, .personal)
+        XCTAssertEqual(created.notificationMode, .normal)
+        XCTAssertNil(created.badgePolicy)
+        XCTAssertNil(created.teamContext)
+        XCTAssertEqual(
+            created.pinnedViewIDs,
+            [BuiltinViews.authoredID, BuiltinViews.reviewRequestedID, BuiltinViews.milestonesID]
+        )
+    }
+
+    func testPersonalDailyProfileValueIsOneAStoreWouldAccept() {
+        guard let outcome = ProfileTemplateFactory.make(kind: .personalDaily, input: ProfileTemplateInput()) else {
+            return XCTFail("expected a profile")
+        }
+        let profile = outcome.profile()
+        XCTAssertTrue(profile.isValidIdentifier)
+        XCTAssertTrue(profile.isValidName)
+        XCTAssertEqual(profile.pinnedViewCount, 3)
+        // Every built-in is present, pinned or not: the profile is a full catalog, not four views.
+        XCTAssertEqual(Set(profile.views.map(\.id)), Set(BuiltinViews.orderedIDs))
+    }
+
+    // MARK: - Focus Mode
+
+    func testFocusModeMutesNotificationsAndShrinksTheBadge() {
+        guard let created = ProfileTemplateFactory.make(kind: .focusMode, input: ProfileTemplateInput()) else {
+            return XCTFail("expected a profile")
+        }
+        XCTAssertEqual(created.notificationMode, .focusMute)
+        XCTAssertEqual(created.badgePolicy?.countMode, .blockedOnly)
+        XCTAssertEqual(
+            created.badgePolicy?.includeViewIds,
+            [BuiltinViews.authoredID, BuiltinViews.reviewRequestedID]
+        )
+        XCTAssertEqual(created.kind, .personal)
+    }
+
+    // MARK: - Team Delivery
+
+    func testTeamDeliveryWithOrgAndMembersBecomesHybridWithTheTeamScope() {
+        let input = ProfileTemplateInput(
+            organization: "Kong",
+            teamSlug: "gateway",
+            members: ["alice", " bob ", ""],
+            blockerRules: BlockerRules(staleHours: 24, unassignedReviewHours: 12)
+        )
+        guard let created = ProfileTemplateFactory.make(kind: .teamDelivery, input: input) else {
+            return XCTFail("expected a profile")
+        }
+        XCTAssertEqual(created.kind, .team)
+        XCTAssertEqual(created.teamContext?.memberSource, .hybrid)
+        XCTAssertEqual(created.teamContext?.members.map(\.login), ["alice", "bob"])
+        XCTAssertEqual(created.teamContext?.githubTeam?.org, "Kong")
+        XCTAssertEqual(created.teamContext?.githubTeam?.slug, "gateway")
+        XCTAssertEqual(created.defaultBlockerRules.staleHours, 24)
+        XCTAssertEqual(created.defaultBlockerRules.unassignedReviewHours, 12)
+
+        let unassigned = created.views.first { $0.id == BuiltinViews.unassignedID }
+        XCTAssertEqual(unassigned?.teamScope?.org, "Kong")
+        XCTAssertEqual(unassigned?.teamScope?.teamSlug, "gateway")
+        XCTAssertEqual(
+            created.pinnedViewIDs,
+            [BuiltinViews.milestonesID, BuiltinViews.unassignedID, BuiltinViews.blockedID]
+        )
+    }
+
+    func testTeamDeliveryThatSkipsTheTeamIsStillSyncable() {
+        guard let created = ProfileTemplateFactory.make(kind: .teamDelivery, input: ProfileTemplateInput()) else {
+            return XCTFail("expected a profile")
+        }
+        XCTAssertEqual(created.kind, .team)
+        // Skipping the org is "not configured yet", not "somebody will type the roster": the
+        // source stays `.githubTeam` with no cache, which the v2 schema accepts and Team Ops
+        // reports as a team that still needs its members.
+        XCTAssertEqual(created.teamContext?.memberSource, .githubTeam)
+        XCTAssertEqual(created.teamContext?.members.count, 0)
+        XCTAssertNil(created.teamContext?.githubTeam)
+        XCTAssertNil(created.views.first { $0.id == BuiltinViews.unassignedID }?.teamScope)
+        // The Team views and the team SLA are there regardless: the profile is usable at once.
+        XCTAssertEqual(
+            created.pinnedViewIDs,
+            [BuiltinViews.milestonesID, BuiltinViews.unassignedID, BuiltinViews.blockedID]
+        )
+    }
+
+    func testHalfAHalfFilledTeamIsRefused() {
+        let orgOnly = ProfileTemplateInput(organization: "Kong")
+        XCTAssertEqual(
+            ProfileTemplateFactory.issues(for: .teamDelivery, input: orgOnly),
+            [.incompleteTeam]
+        )
+        let slugOnly = ProfileTemplateInput(teamSlug: "gateway")
+        XCTAssertEqual(
+            ProfileTemplateFactory.issues(for: .teamDelivery, input: slugOnly),
+            [.incompleteTeam]
+        )
+        XCTAssertNil(ProfileTemplateFactory.make(kind: .teamDelivery, input: orgOnly))
+    }
+
+    // MARK: - Release Watch
+
+    func testReleaseWatchPinsTheMilestoneItWasBuiltFor() {
+        let input = ProfileTemplateInput(
+            milestoneRepository: "Kong/kong",
+            milestoneTitle: "3.10.0",
+            milestoneNumber: 42
+        )
+        guard let created = ProfileTemplateFactory.make(kind: .releaseWatch, input: input) else {
+            return XCTFail("expected a profile")
+        }
+        XCTAssertEqual(created.kind, .personal)
+        XCTAssertEqual(created.watchedMilestone?.repo, "Kong/kong")
+        XCTAssertEqual(created.watchedMilestone?.title, "3.10.0")
+        XCTAssertEqual(created.watchedMilestone?.number, 42)
+
+        let releaseViews = created.views.filter { $0.kind == .milestone }
+        XCTAssertEqual(releaseViews.count, 1)
+        XCTAssertEqual(releaseViews.first?.source.milestone, created.watchedMilestone)
+        XCTAssertEqual(created.pinnedViewIDs, releaseViews.map(\.id))
+        // Everything else is still in the catalog, just not pinned: the person can switch to it.
+        XCTAssertEqual(Set(created.views.map(\.id)).count, BuiltinViews.orderedIDs.count + 1)
+    }
+
+    func testReleaseWatchRefusesARepositoryThatIsNotOwnerName() {
+        let input = ProfileTemplateInput(milestoneRepository: "just-a-name", milestoneTitle: "3.10.0")
+        XCTAssertEqual(
+            ProfileTemplateFactory.issues(for: .releaseWatch, input: input),
+            [.invalidRepository("just-a-name")]
+        )
+    }
+
+    func testReleaseWatchNeedsATitleEvenWithARepository() {
+        let input = ProfileTemplateInput(milestoneRepository: "Kong/kong")
+        XCTAssertTrue(
+            ProfileTemplateFactory.issues(for: .releaseWatch, input: input).contains(.missingMilestoneTitle)
+        )
+        XCTAssertNil(ProfileTemplateFactory.make(kind: .releaseWatch, input: input))
+    }
+
+    func testTwoReleasesInOneRepositoryGetDistinctViewIDs() {
+        let first = MilestoneBinding(repo: "Kong/kong", title: "3.10.0")
+        let second = MilestoneBinding(repo: "Kong/kong", title: "3.11.0")
+        let firstID = ProfileTemplateFactory.releaseViewID(for: first)
+        let secondID = ProfileTemplateFactory.releaseViewID(for: second)
+        XCTAssertNotEqual(firstID, secondID)
+        XCTAssertTrue(ProfileTemplateFactory.isValidIdentifier(firstID))
+        XCTAssertTrue(ProfileTemplateFactory.isValidIdentifier(secondID))
+    }
+
+    // MARK: - Names and identifiers
+
+    func testDerivedIdentifierIsLowercaseAndFreeOfSeparators() {
+        XCTAssertEqual(ProfileTemplateFactory.identifier(from: "Personal Daily"), "personal-daily")
+        XCTAssertEqual(ProfileTemplateFactory.identifier(from: "  Kong   Release  "), "kong-release")
+        // A name whose first character cannot start an id is prefixed rather than rejected.
+        XCTAssertEqual(ProfileTemplateFactory.identifier(from: "3.10 Release"), "3-10-release")
+        XCTAssertEqual(ProfileTemplateFactory.identifier(from: "!!"), "p-profile")
+        XCTAssertEqual(ProfileTemplateFactory.identifier(from: "a"), "p-a")
+    }
+
+    func testLongNamesAreTruncatedToWhatAProfileMayHold() {
+        let long = String(repeating: "release-", count: 20)
+        let id = ProfileTemplateFactory.identifier(from: long)
+        XCTAssertLessThanOrEqual(id.count, Profile.maxIdentifierLength)
+        XCTAssertTrue(ProfileTemplateFactory.isValidIdentifier(id))
+    }
+
+    func testATypedIdentifierWinsOverTheDerivedOne() {
+        let input = ProfileTemplateInput(name: "Personal Daily", id: "my-daily")
+        XCTAssertEqual(
+            ProfileTemplateFactory.resolvedIdentifier(.personalDaily, input),
+            "my-daily"
+        )
+    }
+
+    func testAnInvalidTypedIdentifierIsReportedNotSilentlyReplaced() {
+        let input = ProfileTemplateInput(name: "Personal Daily", id: "Not Valid")
+        XCTAssertEqual(
+            ProfileTemplateFactory.issues(for: .personalDaily, input: input),
+            [.invalidIdentifier("Not Valid")]
+        )
+    }
+
+    func testAnOverlongNameIsRefused() {
+        let input = ProfileTemplateInput(name: String(repeating: "x", count: 60))
+        XCTAssertFalse(ProfileTemplateFactory.issues(for: .personalDaily, input: input).isEmpty)
+    }
+}
