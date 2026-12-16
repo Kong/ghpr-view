@@ -17,6 +17,7 @@ final class NotificationTimelineTests: XCTestCase {
         reason: NotificationEventReason = .ciFailed,
         at when: Date,
         sent: Bool = true,
+        failed: Bool = false,
         suppression: NotificationSuppressionReason = .focusMute,
         resolution: NotificationResolution = .active,
         isBot: Bool = false,
@@ -33,7 +34,9 @@ final class NotificationTimelineTests: XCTestCase {
             deliveries: [
                 NotificationDeliveryRecord(
                     channel: .macOS,
-                    outcome: sent ? .sent(receipt: "r-\(id)") : .suppressed(suppression)
+                    outcome: sent
+                        ? .sent(receipt: "r-\(id)")
+                        : (failed ? .failed(message: "boom") : .suppressed(suppression))
                 )
             ],
             resolution: resolution
@@ -279,6 +282,24 @@ final class NotificationTimelineTests: XCTestCase {
         XCTAssertEqual(ledger.events.count, 1)
         XCTAssertTrue(ledger.events[0].deliveries.contains { $0.outcome.isSent }, "sent is not downgraded to suppressed")
         XCTAssertEqual(ledger.timeline().notified.count, 1, "the card stays in Notified")
+    }
+
+    /// A recorded failure is evidence the send was attempted, so a later focus-mute or mute-PR pass on
+    /// the same channel must not erase it and turn the row into a mere suppression. A successful retry
+    /// still upgrades it in place.
+    func testAFailedReceiptSurvivesALaterSuppressionAndASentRetryUpgradesIt() {
+        var ledger = NotificationEventLedger()
+        ledger.record(event("a", at: at(0), sent: false, failed: true), now: at(0))
+        ledger.record(event("a", at: at(100), sent: false, suppression: .focusMute), now: at(100))
+
+        XCTAssertEqual(ledger.events.count, 1)
+        XCTAssertTrue(ledger.events[0].deliveries.contains { if case .failed = $0.outcome { return true }; return false },
+                      "a suppression does not erase a recorded failure")
+        XCTAssertFalse(ledger.events[0].wasSent, "a failure is never Notified")
+
+        ledger.record(event("a", at: at(200), sent: true), now: at(200))
+        XCTAssertTrue(ledger.events[0].wasSent, "a later real receipt upgrades the failure in place")
+        XCTAssertEqual(ledger.events[0].deliveries.count, 1)
     }
 
     /// The reverse order still upgrades: a suppression recorded first is replaced when the same

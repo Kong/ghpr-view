@@ -2285,6 +2285,20 @@ final class PRActivityMonitor: ObservableObject {
                         at: clock()
                     )
                 }
+            } catch let error as NotificationDeliveryError {
+                // A native macOS channel that refused to schedule is a definite failure, not an unknown
+                // one: the notification was not posted. Record it as such, so the Activity Center shows
+                // why nothing arrived instead of looking like a send that may still be in flight.
+                let message = error.errorDescription ?? String(describing: error)
+                mark(delivery: pendingIndex, in: batchID, account: sendAccount, status: .failed, message: message, receipt: nil)
+                recordFailedDelivery(
+                    entries: sendable.entries,
+                    batch: sendable,
+                    channel: delivery.channel,
+                    message: message,
+                    state: current,
+                    at: clock()
+                )
             } catch {
                 mark(
                     delivery: pendingIndex,

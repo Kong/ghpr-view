@@ -162,11 +162,19 @@ struct NotificationEventLedger: Codable, Equatable, Sendable {
                 if let existing = deliveries.firstIndex(where: { $0.channel == incoming.channel }) {
                     // A channel that already delivered is evidence the person was told; a later
                     // suppression on that channel (focus mute, mute-PR) must not erase it, or the
-                    // card silently leaves Notified. The reverse — suppressed first, then sent —
-                    // still upgrades, because a non-sent row is replaced by a sent one.
-                    if !deliveries[existing].outcome.isSent {
-                        deliveries[existing] = incoming
+                    // card silently leaves Notified. Likewise a recorded failure is evidence the send
+                    // was attempted, so a later suppression must not erase it either. A real receipt
+                    // still upgrades a non-sent row, and two rows of equal standing take the newer one.
+                    let existingOutcome = deliveries[existing].outcome
+                    let shouldReplace: Bool
+                    if existingOutcome.isSent {
+                        shouldReplace = false
+                    } else if incoming.outcome.isSent {
+                        shouldReplace = true
+                    } else {
+                        shouldReplace = incoming.outcome.precedence >= existingOutcome.precedence
                     }
+                    if shouldReplace { deliveries[existing] = incoming }
                 } else {
                     deliveries.append(incoming)
                 }

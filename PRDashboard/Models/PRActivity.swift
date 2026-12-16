@@ -463,8 +463,10 @@ enum CIFailureClassification {
             // because it could describe another attempt.
             let claimants = observationChecks.filter { $0.origin == .actionsJob && $0.databaseID == checkRunID }
             guard claimants.count == 1 else { return nil }
-            // Second hop: the rollup entry whose check-run id matches, for the same head.
-            let matches = entries.filter { $0.databaseID == checkRunID }
+            // Second hop: the rollup entry whose check-run id matches, for the same head. Only a check
+            // run: a status context that happened to carry the same number is a different kind of check
+            // and must not answer for the job.
+            let matches = entries.filter { $0.origin == .checkRun && $0.databaseID == checkRunID }
             return matches.count == 1 ? matches[0] : nil
         }
         let matches = entries.filter { $0.id == checkID }

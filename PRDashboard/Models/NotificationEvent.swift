@@ -52,6 +52,18 @@ struct NotificationDeliveryRecord: Codable, Equatable, Sendable {
             if case .sent = self { return true }
             return false
         }
+
+        /// How much this outcome tells us about one channel, for merging a later receipt into an
+        /// earlier one. A real delivery beats a definite failure, which beats a mere decision not to
+        /// send: a later `focus_mute`/mute-PR suppression must never erase the record of a send that
+        /// was actually attempted and failed, while a successful retry still upgrades that failure.
+        var precedence: Int {
+            switch self {
+            case .sent: return 3
+            case .failed: return 2
+            case .suppressed: return 1
+            }
+        }
     }
 
     let channel: NotificationChannel

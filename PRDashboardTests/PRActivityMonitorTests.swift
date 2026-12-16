@@ -1734,6 +1734,47 @@ final class PRActivityMonitorTests: XCTestCase {
         XCTAssertEqual(NotificationTimelineBuilder.build(events: recorder.ledger.events).notified.flatMap(\.eventIDs), ["evt-a"])
     }
 
+    /// The native channel refusing to schedule is a definite failure, not an unknown one: it records a
+    /// `failed` receipt (visible in All Events, never Notified) so the Activity Center can say why nothing
+    /// arrived, rather than leaving it looking like a send that may still be in flight.
+    func testANativeDeliveryErrorIsRecordedAsAFailureRatherThanUnknown() async throws {
+        let suite = "ghpr-p63-native-receipt-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let account = MonitorAccountKey(endpoint: "", viewerNodeID: viewer.nodeID, login: viewer.login)
+        let recorder = NotificationEventRecorder(store: NotificationEventStore(defaults: defaults))
+        recorder.bind(account: account)
+
+        let event = storedEvent(id: "evt-a", kind: .conversationCommentAdded)
+        var state = PRActivityAccountState(account: account, updatedAt: now)
+        state.events = [event]
+        state.actionItems = [makeItem(id: "item-a", reason: .authoredPRReviewFeedback, action: .reviewFeedback, eventIDs: [event.id])]
+        state.monitoredPRs = [makeMonitoredPR()]
+
+        let channel = FakeDigestChannel(isAvailable: true, binding: [:], failure: NotificationDeliveryError.notAuthorized)
+        let (monitor, _) = makeMonitor(configuration: .default, channels: [channel])
+        monitor.onNotificationDecisions = { events, date, writeAccount in
+            recorder.record(events, at: date, account: writeAccount)
+        }
+        monitor.setStateForTesting(state, viewer: viewer)
+
+        monitor.runDigestForTesting()
+        await waitForDelivery(channel)
+
+        // The digest itself is a definite failure, not `.unknown`.
+        XCTAssertEqual(monitor.currentStateForTesting()?.digest.batches.last?.deliveries.first?.status, .failed)
+        let failed = try XCTUnwrap(recorder.ledger.events.first { $0.sourceEventID == "evt-a" })
+        XCTAssertFalse(failed.wasSent)
+        guard case .failed = failed.deliveries[0].outcome else {
+            return XCTFail("a native delivery error must be recorded as failed, not unknown or suppressed")
+        }
+        XCTAssertTrue(
+            NotificationTimelineBuilder.build(events: recorder.ledger.events, options: NotificationTimelineOptions(hideBots: false, hideSelf: false))
+                .allEvents.contains { $0.eventIDs == ["evt-a"] }
+        )
+        XCTAssertTrue(NotificationTimelineBuilder.build(events: recorder.ledger.events).notified.isEmpty)
+    }
+
     /// A background status change a pass actually observed — a rerun starting — belongs in `All Events`,
     /// but it is never delivered: `wasSent` stays false and it carries no suppression decision. Only
     /// newly derived changes reach the ledger, so an unchanged poll adds nothing, and the record is keyed
@@ -1868,6 +1909,33 @@ final class PRActivityMonitorTests: XCTestCase {
         XCTAssertNil(
             CIFailureClassification.requiredness(checkID: "job-4321", headOID: "sha1", capture: rerun, observationChecks: rerunJobs),
             "two jobs for one check run is an ambiguity, not a match"
+        )
+    }
+
+    /// The second hop joins a check-run id to a check run. A status context that happens to carry the
+    /// same number is a different kind of check, so it answers for nothing — and when both kinds show
+    /// the same id, only the check run is the job's entry.
+    func testAnActionsJobOnlyJoinsACheckRunNotAStatusContextWithTheSameID() {
+        let jobs = [jobEntry(id: "job-4321", checkRunID: 8123)]
+
+        // Only a status context carries that id: the job cannot be resolved, so it stays unknown.
+        let statusOnly = ciCapture(entries: [
+            rollupEntry(id: "status-1", databaseID: 8123, isRequired: false, origin: .statusContext)
+        ])
+        XCTAssertNil(
+            CIFailureClassification.requiredness(checkID: "job-4321", headOID: "sha1", capture: statusOnly, observationChecks: jobs),
+            "a status context is not the job's check run, even with the same number"
+        )
+
+        // Both kinds share the id: the check run is the one the job names.
+        let both = ciCapture(entries: [
+            rollupEntry(id: "status-1", databaseID: 8123, isRequired: false, origin: .statusContext),
+            rollupEntry(id: "check-900", databaseID: 8123, isRequired: true, origin: .checkRun)
+        ])
+        XCTAssertEqual(
+            CIFailureClassification.requiredness(checkID: "job-4321", headOID: "sha1", capture: both, observationChecks: jobs),
+            .required,
+            "the check run, not the status context, answers for the job"
         )
     }
 
@@ -2368,11 +2436,12 @@ final class PRActivityMonitorTests: XCTestCase {
         databaseID: Int? = 900,
         isRequired: Bool?,
         headOID: String? = "sha1",
-        conclusion: String = "FAILURE"
+        conclusion: String = "FAILURE",
+        origin: MonitorCheckRun.Origin = .checkRun
     ) -> MonitorCheckRun {
         MonitorCheckRun(
             id: id,
-            origin: .checkRun,
+            origin: origin,
             name: name,
             workflowName: nil,
             runID: nil,
