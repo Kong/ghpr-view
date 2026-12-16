@@ -1365,7 +1365,7 @@ struct ProfilesSettingsWorkspace: View {
                         .fill(accentColor(selected.accent))
                         .frame(width: 10, height: 10)
                         .fixedSize()
-                    Text(selected.name)
+                    Text(model.draft?.basics.name ?? selected.name)
                         .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -1401,7 +1401,7 @@ struct ProfilesSettingsWorkspace: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityLabel("Profile: \(profileSwitcherTitle(selected))")
+            .accessibilityLabel("Profile: \(profileSwitcherTitle(selected, name: model.draft?.basics.name))")
             .accessibilityValue(selected.id)
             .accessibilityIdentifier("settings-profile-switcher")
         } else {
@@ -1446,10 +1446,10 @@ struct ProfilesSettingsWorkspace: View {
         activeSheet = .template
     }
 
-    private func profileSwitcherTitle(_ profile: Profile) -> String {
+    private func profileSwitcherTitle(_ profile: Profile, name: String? = nil) -> String {
         let kind = profile.kind == .team ? "Team" : "Personal"
         let active = profile.id == model.activeProfileID ? " · Active" : ""
-        return "\(profile.name) — \(kind)\(active)"
+        return "\(name ?? profile.name) — \(kind)\(active)"
     }
 
     private func accentColor(_ accent: String?) -> Color {

@@ -1573,6 +1573,11 @@ final class MacOSUIUXTests: XCTestCase {
             XCTAssertTrue(allowed.contains(control.frame),
                 "\(id) is clipped by the minimum-width window: \(control.frame) vs \(windowFrame)")
         }
+        for title in ["Name", "SF Symbol", "Accent"] {
+            let label = app.staticTexts[title].firstMatch
+            XCTAssertTrue(label.waitForExistence(timeout: 3), "Missing visible field label: \(title)")
+            XCTAssertTrue(allowed.contains(label.frame), "The \(title) field label is clipped")
+        }
         for title in ["Basic & Team", "Views & Menu Bar", "Advanced"] {
             let segment = sections.radioButtons.matching(NSPredicate(format: "label == %@", title)).firstMatch
             XCTAssertTrue(segment.waitForExistence(timeout: 3), "Missing section segment: \(title)")
@@ -1581,6 +1586,17 @@ final class MacOSUIUXTests: XCTestCase {
         }
         let name = element(app, "settings-profile-name")
         let save = element(app, "settings-window-save")
+        let cancel = element(app, "settings-window-cancel")
+        let longName = "A very long profile name that must leave room for New and the actions menu"
+        name.click()
+        name.typeKey("a", modifierFlags: .command)
+        name.typeText(longName)
+        XCTAssertEqual(waitForFieldValue(name, toBe: longName), longName)
+        XCTAssertTrue(context.label.contains(longName),
+            "The context menu reflects the name being edited")
+        XCTAssertLessThanOrEqual(context.frame.maxX, element(app, "settings-profiles-new").frame.minX)
+        XCTAssertLessThanOrEqual(element(app, "settings-profiles-new").frame.maxX,
+            element(app, "settings-profiles-actions").frame.minX)
         XCTAssertLessThan(context.frame.minY, sections.frame.minY,
             "The Profile context bar stays above the section picker")
         XCTAssertLessThan(sections.frame.minY, name.frame.minY,
@@ -1589,6 +1605,8 @@ final class MacOSUIUXTests: XCTestCase {
         XCTAssertGreaterThan(topGap, 0)
         XCTAssertLessThanOrEqual(topGap, 120,
             "The section picker must sit just under the context bar, not float mid-window with a blank band above it")
+        XCTAssertGreaterThan(cancel.frame.minY, name.frame.minY,
+            "Cancel stays in the bottom bar")
         XCTAssertGreaterThan(save.frame.minY, name.frame.minY, "Cancel / Save stay in the bottom bar")
     }
 
