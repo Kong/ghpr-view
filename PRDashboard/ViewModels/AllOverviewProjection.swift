@@ -34,8 +34,10 @@ enum AllSectionSource: Equatable, Sendable {
 }
 
 struct AllSection: Equatable, Sendable, Identifiable {
-    /// Stable across renders and slot moves: the underlying view identity, not its position or
-    /// display name. The `My PRs` virtual section uses the authored view's id too.
+    /// Stable across renders and slot moves and unique across sections: always the underlying
+    /// view identity, never a fixed label. A user's own view may legitimately be called `my-prs`,
+    /// so the Personal first section uses the authored view's id rather than inventing a key the
+    /// shared list would collide with.
     let id: String
     /// The view this section renders. The UI's collapse key is `profileID + viewID` — deliberately
     /// not including `id`, so dragging a view to another slot keeps it folded or open as the person
@@ -205,7 +207,7 @@ enum AllOverviewProjection {
         if drawsMyPRs, let authored = byID[BuiltinViews.authoredID] {
             let authoredSection = section(
                 for: authored,
-                id: "my-prs",
+                id: authored.id,
                 source: .myPRs,
                 slot: nil,
                 input: input

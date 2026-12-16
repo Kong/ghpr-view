@@ -93,6 +93,21 @@ final class AllOverviewProjectionTests: XCTestCase {
         XCTAssertNil(unknown.totalCount, "a total that silently drops an unknown section is a wrong number")
     }
 
+    func testACustomViewNamedMyPRsKeepsADistinctSectionIdentity() {
+        // The first section's identity is the authored view's id; a user's own view that happens to
+        // be called `my-prs` must neither collide with it nor replace it.
+        let views = catalog(pinning: ["my-prs"])
+        let overview = project(views: views, kind: .personal, evaluations: [
+            BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 1)]),
+            "my-prs": evaluation("my-prs", [row("kong/gateway", 2)])
+        ])
+
+        XCTAssertEqual(overview.sections.map(\.viewID), [BuiltinViews.authoredID, "my-prs"])
+        XCTAssertEqual(overview.sections.map(\.id), [BuiltinViews.authoredID, "my-prs"])
+        XCTAssertEqual(Set(overview.sections.map(\.id)).count, 2, "shared list keys must stay unique")
+        XCTAssertEqual(overview.totalCount, 2)
+    }
+
     // MARK: - Team
 
     func testTeamDrawsOnlyTheSlotsUnlessMyPRsWasPinnedItself() {
@@ -480,10 +495,10 @@ final class AllOverviewProjectionTests: XCTestCase {
     /// The built-in catalog plus the two custom views these cases pin.
     private func catalog(pinning pattern: [String]) -> [SavedViewDefinition] {
         var views = BuiltinViews.normalized(BuiltinViews.definitions)
-        for id in ["blocked-view", "custom-ready"] where !views.contains(where: { $0.id == id }) {
+        for id in ["my-prs", "blocked-view", "custom-ready"] where !views.contains(where: { $0.id == id }) {
             views.append(SavedViewDefinition(
                 id: id,
-                name: id == "blocked-view" ? "Blocked" : "Ready",
+                name: id == "blocked-view" ? "Blocked" : (id == "custom-ready" ? "Ready" : "Custom My PRs"),
                 icon: "circle",
                 kind: .search,
                 source: SavedViewSource(query: "is:open")
