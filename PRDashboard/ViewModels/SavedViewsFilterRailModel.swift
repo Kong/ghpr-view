@@ -95,12 +95,17 @@ enum SavedViewsRail {
             case .fixed(let viewID):
                 // The fixed cell is a slot, not a definition: no reading is asked for and no
                 // sub-filter is offered, whatever a reading for that id would have said.
+                let fixedReading = reading(viewID)
                 items.append(SavedViewsRailItem(
                     id: viewID,
                     kind: .all,
                     title: title(viewID),
-                    count: reading(viewID)?.count,
-                    countText: reading(viewID)?.count.map(badgeCountText),
+                    count: fixedReading?.count,
+                    countText: fixedReading?.count.map {
+                        // A partial union must not wear the same digits as a complete one; the
+                        // trailing plus is the bar's word for "at least this many".
+                        fixedReading?.coverage == .incomplete ? "\(badgeCountText($0))+" : badgeCountText($0)
+                    },
                     badgeSymbol: Self.badgeSymbol(for: viewID),
                     hasSubFilter: false,
                     isSubFilterOn: false

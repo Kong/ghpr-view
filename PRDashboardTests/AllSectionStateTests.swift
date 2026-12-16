@@ -246,6 +246,52 @@ final class AllSectionStateTests: XCTestCase {
         XCTAssertTrue(unknownReading.countedIdentities.isEmpty)
     }
 
+    /// The rail draws `AllSlotReading`'s coverage too: a partial union reads `2+`, never the same
+    /// digits as a complete `2`, and an unknown one draws no number.
+    func testAllSlotCountTextMarksPartialAndOmitsUnknown() {
+        let slots = PinnedSlots(
+            pinning: ["blocked-view"],
+            fixed: PinnedSlots.allID,
+            resolving: { $0 == "blocked-view" }
+        )
+        func allSlotText(_ overview: AllOverview) -> String? {
+            SavedViewsRail.items(
+                slots: slots,
+                isPreview: false,
+                title: { $0 },
+                reading: { id in id == PinnedSlots.allID ? AllSlotReading.reading(for: overview) : nil },
+                isSubFilterOn: { _ in false }
+            ).first { $0.id == PinnedSlots.allID }?.countText
+        }
+
+        let complete = project(
+            pinning: ["blocked-view"],
+            evaluations: [
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 1)]),
+                "blocked-view": evaluation("blocked-view", [row("kong/gateway", 2)])
+            ]
+        )
+        XCTAssertEqual(allSlotText(complete), "2")
+
+        let partial = project(
+            pinning: ["blocked-view"],
+            evaluations: [
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 1)]),
+                "blocked-view": evaluation("blocked-view", [row("kong/gateway", 2)], incompleteSources: ["search"])
+            ]
+        )
+        XCTAssertEqual(allSlotText(partial), "2+")
+
+        let unknown = project(
+            pinning: ["blocked-view"],
+            evaluations: [
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 1)]),
+                "blocked-view": evaluation("blocked-view", [], membershipKnown: false)
+            ]
+        )
+        XCTAssertNil(allSlotText(unknown), "an unknown union draws no number on the bar; the summary line says so")
+    }
+
     // MARK: - Fixtures
 
     private func project(
