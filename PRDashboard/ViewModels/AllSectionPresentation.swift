@@ -135,23 +135,33 @@ enum AllSlotReading {
 /// to its own identity. Nothing is stored and nothing is fetched: the unfiltered overview remains
 /// the round's answer, so clearing the field restores it unchanged.
 enum AllOverviewSearch {
-    static func isActive(_ query: String) -> Bool {
-        !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    static func isActive(
+        _ query: String,
+        selections: [FacetFieldID: Set<String>] = [:]
+    ) -> Bool {
+        activeSelections(selections) != nil
+            || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     static func filtered(
         _ overview: AllOverview,
         query: String,
+        selections: [FacetFieldID: Set<String>] = [:],
         pullRequest: @escaping (SavedViewRow) -> PullRequest?
     ) -> AllOverview {
-        guard isActive(query) else { return overview }
+        guard isActive(query, selections: selections) else { return overview }
         let parsed = PRSearchScope.parse(query)
+        let narrowedSelections = activeSelections(selections)
         let lookup = pullRequest
         let matches: (SavedViewRow) -> Bool = { row in
             if let pr = lookup(row) {
-                return FacetPredicate.matches(pr, parsedSearch: parsed, selections: [:])
+                return FacetPredicate.matches(pr, parsedSearch: parsed, selections: narrowedSelections ?? [:])
             }
-            return matchesRowWithoutPullRequest(row, parsedSearch: parsed)
+            return matchesRowWithoutPullRequest(
+                row,
+                parsedSearch: parsed,
+                hasSelections: narrowedSelections != nil
+            )
         }
         let sections = overview.sections.compactMap { filtered($0, matches: matches) }
         return AllOverview(
@@ -193,7 +203,9 @@ enum AllOverviewSearch {
             )
         }
         let rows = section.rows.filter(matches)
-        let keepsTheTotalHonest = !section.phase.rowsAreMeaningful
+        // `.incomplete` claims rows and may be missing some: zero matches there is "none in what
+        // was read", not a complete zero, so the section stays and the total stays partial.
+        let keepsTheTotalHonest = section.preventsACompleteTotal || !section.phase.rowsAreMeaningful
         if rows.isEmpty, !keepsTheTotalHonest { return nil }
         return AllSection(
             id: section.id,
@@ -233,8 +245,12 @@ enum AllOverviewSearch {
 
     private static func matchesRowWithoutPullRequest(
         _ row: SavedViewRow,
-        parsedSearch: PRSearchScope.Parsed
+        parsedSearch: PRSearchScope.Parsed,
+        hasSelections: Bool
     ) -> Bool {
+        // A facet selection is answered from a pull request's own fields; a row this round could
+        // not associate cannot be shown to satisfy it.
+        guard !hasSelections else { return false }
         switch parsedSearch.kind {
         case .all:
             guard !parsedSearch.term.isEmpty else { return true }
@@ -249,5 +265,12 @@ enum AllOverviewSearch {
             // associate cannot be shown to satisfy them, so it is not presented as a match.
             return false
         }
+    }
+
+    private static func activeSelections(
+        _ selections: [FacetFieldID: Set<String>]
+    ) -> [FacetFieldID: Set<String>]? {
+        let active = selections.filter { !$0.value.isEmpty }
+        return active.isEmpty ? nil : active
     }
 }

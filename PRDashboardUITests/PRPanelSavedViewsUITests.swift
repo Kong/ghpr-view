@@ -106,7 +106,7 @@ final class PRPanelSavedViewsUITests: XCTestCase {
         search.click()
         search.typeText("1001")
         XCTAssertTrue(element(app, "all-row-builtin-authored-example/project#1001").waitForExistence(timeout: 5))
-        XCTAssertTrue(element(app, "all-row-builtin-review-requested-example/a-very-long-repository-name-for-native-panel-layout#1001").waitForExistence(timeout: 5),
+        XCTAssertTrue(element(app, "all-row-builtin-review-requested-example/project#1001").waitForExistence(timeout: 5),
                       "A row shared with another section matches in both")
         XCTAssertFalse(element(app, "all-row-builtin-review-requested-example/a-very-long-repository-name-for-native-panel-layout#1002").exists,
                        "A row the query does not name is not drawn")

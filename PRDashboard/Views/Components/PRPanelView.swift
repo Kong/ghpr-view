@@ -223,7 +223,8 @@ struct PRPanelView: View {
                 PRPanelSavedViewsArea(
                     context: savedViewsContext,
                     fallback: AnyView(listBody(snapshot)),
-                    query: searchText
+                    query: searchText,
+                    selections: snapshot.activeFacetSelections
                 )
             } else {
                 listBody(snapshot)

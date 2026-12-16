@@ -592,14 +592,23 @@ struct PRPanelSavedViewsArea: View {
     /// The panel's search field. `All` narrows its sections with it, as the ordinary list did
     /// before the sections replaced it; the fallback body reads it through the panel snapshot.
     let query: String
+    /// The panel's active facet selections. The ordinary list applied them through the same
+    /// predicate; `All` sections narrow by them with or without a query.
+    let selections: [FacetFieldID: Set<String>]
     @ObservedObject private var controller: SavedViewUIStateController
     @Environment(\.panelGeometryInteraction) private var interaction
     @State private var priorityViewID: String?
 
-    init(context: PRPanelSavedViewsContext, fallback: AnyView, query: String = "") {
+    init(
+        context: PRPanelSavedViewsContext,
+        fallback: AnyView,
+        query: String = "",
+        selections: [FacetFieldID: Set<String>] = [:]
+    ) {
         self.context = context
         self.fallback = fallback
         self.query = query
+        self.selections = selections
         _controller = ObservedObject(wrappedValue: context.controller)
     }
 
@@ -679,10 +688,11 @@ struct PRPanelSavedViewsArea: View {
                 }
             } else {
                 if let overview = context.allOverview() {
-                    let searching = AllOverviewSearch.isActive(query)
+                    let searching = AllOverviewSearch.isActive(query, selections: selections)
                     let filtered = AllOverviewSearch.filtered(
                         overview,
                         query: query,
+                        selections: selections,
                         pullRequest: { row in context.snapshotRow?(row.ref.repository, row.ref.number) }
                     )
                     ScrollView {

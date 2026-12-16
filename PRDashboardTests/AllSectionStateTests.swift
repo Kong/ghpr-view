@@ -386,6 +386,61 @@ final class AllSectionStateTests: XCTestCase {
         XCTAssertEqual(filtered.total, .unknown)
     }
 
+    /// A facet selection narrows All through the same predicate the list used, with no query at
+    /// all: a selected chip that changed nothing would be a filter the panel did not apply.
+    func testFacetSelectionNarrowsAllWithoutAQuery() {
+        let overview = project(
+            pinning: [],
+            evaluations: [
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [
+                    row("kong/gateway", 7), row("kong/gateway", 8)
+                ])
+            ]
+        )
+        let success = pullRequest(number: 7, title: "Refactor the limiter")
+        let keeping: (SavedViewRow) -> PullRequest? = { row in
+            row.ref.number == 7 ? success : nil
+        }
+
+        XCTAssertTrue(AllOverviewSearch.isActive("", selections: [.ciStatus: [CIStatus.success.rawValue]]))
+        let filtered = AllOverviewSearch.filtered(
+            overview,
+            query: "",
+            selections: [.ciStatus: [CIStatus.success.rawValue]],
+            pullRequest: keeping
+        )
+        XCTAssertEqual(filtered.sections.flatMap(\.rows).map(\.ref.number), [7],
+                       "PR 8 is unassociated, so it cannot satisfy a facet selection")
+
+        let none = AllOverviewSearch.filtered(
+            overview,
+            query: "",
+            selections: [.ciStatus: [CIStatus.failure.rawValue]],
+            pullRequest: keeping
+        )
+        XCTAssertTrue(none.sections.isEmpty)
+        XCTAssertEqual(none.total, .complete(0))
+    }
+
+    /// `.incomplete` had rows and may be missing some: zero matches is "none in what was read",
+    /// so the section stays and the total stays partial instead of reading as a complete zero.
+    func testIncompleteSectionSurvivesAnUnmatchedQuery() {
+        let overview = project(
+            pinning: ["blocked-view"],
+            evaluations: [
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 1)]),
+                "blocked-view": evaluation("blocked-view", [row("kong/other", 9)], incompleteSources: ["search"])
+            ]
+        )
+
+        let filtered = AllOverviewSearch.filtered(overview, query: "gateway") { _ in nil }
+
+        XCTAssertEqual(filtered.sections.map(\.viewID), [BuiltinViews.authoredID, "blocked-view"])
+        XCTAssertEqual(filtered.sections.last?.phase, .incomplete(["search"]))
+        XCTAssertEqual(filtered.sections.last?.count.total, 0)
+        XCTAssertEqual(filtered.total, .incomplete(partial: 1))
+    }
+
     /// Milestones' child rows are searched too, and the aggregate's own heading follows them.
     func testSearchReachesMilestoneChildRows() {
         let overview = project(
