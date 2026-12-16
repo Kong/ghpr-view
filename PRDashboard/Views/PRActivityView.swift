@@ -600,7 +600,9 @@ struct PRActivityContent: View {
                     .padding(.leading, 8)
                 }
             } else if let only = entry.details.first {
-                deliveryRow(only)
+                // The card already shows the moment and the channels that delivered, so this line
+                // carries only what the card cannot: a failure, a rule, or that nothing was sent.
+                deliveryRow(only, showsTime: false)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -884,26 +886,26 @@ struct PRActivityContent: View {
             || standing.isObservationOnly
         if hasStatus {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-            if showsTime {
-                Text(event.triggeredAt.formatted(date: .omitted, time: .shortened))
-                    .monospacedDigit()
-            }
-            if showsTime, !standing.delivered.isEmpty {
-                Text(String(localized: "delivered on \(standing.delivered.map(channelLabel).joined(separator: ", "))"))
-            }
-            ForEach(standing.failed, id: \.channel) { failure in
-                Text(String(localized: "failed on \(channelLabel(failure.channel))")
-                     + (failure.message.isEmpty ? "" : ": \(failure.message)"))
-            }
-            if let reason = standing.heldBack {
-                Text(String(localized: "held back"))
-                Text("· \(suppressionLabel(reason))")
-            } else if standing.isObservationOnly {
-                Text(String(localized: "recorded, nothing sent"))
-            }
-            if let ruleHit = event.ruleHit {
-                Text(ruleHit)
-            }
+                if showsTime {
+                    Text(event.triggeredAt.formatted(date: .omitted, time: .shortened))
+                        .monospacedDigit()
+                }
+                if showsTime, !standing.delivered.isEmpty {
+                    Text(String(localized: "delivered on \(standing.delivered.map(channelLabel).joined(separator: ", "))"))
+                }
+                ForEach(standing.failed, id: \.channel) { failure in
+                    Text(String(localized: "failed on \(channelLabel(failure.channel))")
+                         + (failure.message.isEmpty ? "" : ": \(failure.message)"))
+                }
+                if let reason = standing.heldBack {
+                    Text(String(localized: "held back"))
+                    Text("· \(suppressionLabel(reason))")
+                } else if standing.isObservationOnly {
+                    Text(String(localized: "recorded, nothing sent"))
+                }
+                if let ruleHit = event.ruleHit {
+                    Text(ruleHit)
+                }
             }
         }
     }
