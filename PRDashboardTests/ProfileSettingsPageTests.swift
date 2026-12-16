@@ -231,6 +231,465 @@ final class ProfileSettingsPageTests: XCTestCase {
         XCTAssertNil(model.editingID)
     }
 
+    func testWorkspaceSavesAllProfileSectionsInOneRevision() throws {
+        let store = store()
+        let initial = store.snapshot()
+        _ = try store.createProfile(
+            ProfileDraft(id: "team", name: "Team", kind: .team, members: ["alice"]),
+            expectedRevision: initial.revision
+        )
+        let model = ProfilesSettingsWorkspaceModel(store: store)
+        XCTAssertTrue(model.selectProfile("team"))
+        let before = store.snapshot()
+        let activeBefore = before.document.activeProfileID
+
+        model.updateDraft { draft in
+            draft.basics.name = "Team Renamed"
+            draft.basics.icon = "person.3"
+            draft.basics.notificationMode = .focusMute
+            draft.team?.context.members.append(TeamMemberEntry(login: "bob"))
+            draft.views = RecommendedViews.applying(to: draft.views, preset: .team)
+            draft.advanced.badgePolicy = BadgePolicy(includeViewIds: [BuiltinViews.blockedID])
+            draft.advanced.inactiveBehavior.polling = .continue
+            draft.advanced.defaultBlockerRules.staleHours = 36
+        }
+
+        XCTAssertEqual(model.dirtySections, [.basics, .team, .views, .advanced])
+        var writes: [(UInt64, UInt64)] = []
+        model.onOwnWrite = { before, written in writes.append((before, written)) }
+        XCTAssertTrue(model.save())
+        let after = store.snapshot()
+        let saved = try XCTUnwrap(after.document.profile(id: "team"))
+        XCTAssertNotEqual(after.revision, before.revision)
+        XCTAssertEqual(writes.count, 1, "one Save reports one profile transaction")
+        XCTAssertEqual(writes.first?.0, before.revision)
+        XCTAssertEqual(writes.first?.1, after.revision)
+        XCTAssertEqual(after.document.activeProfileID, activeBefore, "editing never activates another profile")
+        XCTAssertEqual(saved.name, "Team Renamed")
+        XCTAssertEqual(saved.icon, "person.3")
+        XCTAssertEqual(saved.notificationMode, .focusMute)
+        XCTAssertEqual(saved.teamContext?.members.map(\.login), ["alice", "bob"])
+        XCTAssertEqual(saved.views, model.draft?.views)
+        XCTAssertEqual(saved.badgePolicy?.includeViewIds, [BuiltinViews.blockedID])
+        XCTAssertEqual(saved.inactiveBehavior.polling, .continue)
+        XCTAssertEqual(saved.defaultBlockerRules.staleHours, 36)
+        XCTAssertFalse(model.hasUnsavedWork)
+    }
+
+    func testWorkspaceSaveRefusalKeepsDraftWhenTargetWasDeleted() throws {
+        let store = store()
+        let initial = store.snapshot()
+        _ = try store.createProfile(
+            ProfileDraft(id: "team", name: "Team", kind: .team, members: ["alice"]),
+            expectedRevision: initial.revision
+        )
+        let model = ProfilesSettingsWorkspaceModel(store: store)
+        XCTAssertTrue(model.selectProfile("team"))
+        model.updateDraft { $0.basics.name = "Still typed" }
+        let retainedDraft = model.draft
+
+        var document = store.snapshot().document
+        document.profiles.removeAll { $0.id == "team" }
+        _ = try store.applyProfiles(document, expectedRevision: store.snapshot().revision)
+
+        XCTAssertFalse(model.save())
+        XCTAssertEqual(model.draft, retainedDraft)
+        XCTAssertTrue(model.hasUnsavedWork)
+        XCTAssertNil(store.snapshot().document.profile(id: "team"))
+    }
+
+    func testWorkspaceTemplateCreationCommitsOnceWithoutActivatingTheNewProfile() throws {
+        let store = store()
+        let model = ProfilesSettingsWorkspaceModel(store: store)
+        let activeBefore = store.snapshot().document.activeProfileID
+        model.prepareToCreate()
+        let outcome = try XCTUnwrap(
+            ProfileTemplateFactory.make(kind: .focusMode, input: ProfileTemplateInput(name: "Quiet"))
+        )
+        let revisionBefore = store.snapshot().revision
+        var writes: [(UInt64, UInt64)] = []
+        model.onOwnWrite = { before, written in writes.append((before, written)) }
+
+        XCTAssertEqual(try model.create(outcome), outcome.id)
+        let snapshot = store.snapshot()
+        let created = try XCTUnwrap(snapshot.document.profile(id: outcome.id))
+        XCTAssertNotEqual(snapshot.revision, revisionBefore)
+        XCTAssertEqual(writes.count, 1, "creation reports one profile transaction")
+        XCTAssertEqual(writes.first?.0, revisionBefore)
+        XCTAssertEqual(writes.first?.1, snapshot.revision)
+        XCTAssertEqual(snapshot.document.activeProfileID, activeBefore)
+        XCTAssertEqual(model.selectedProfileID, outcome.id)
+        XCTAssertEqual(created.notificationMode, .focusMute)
+        XCTAssertEqual(created.badgePolicy, ProfileTemplateFactory.focusBadgePolicy)
+    }
+
+    // MARK: - Per-view refresh policy edited from Advanced
+
+    func testWorkspaceRefreshPolicyStaysInViewsDraftUntilOneSave() throws {
+        let store = store()
+        let model = ProfilesSettingsWorkspaceModel(store: store)
+        let profileID = try XCTUnwrap(model.selectedProfileID)
+        let views = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { profileID }))
+        let beforeRevision = store.snapshot().revision
+
+        views.updateRefreshPolicy(BuiltinViews.authoredID) { policy in
+            policy.mode = .background
+            policy.intervalSeconds = 600
+            policy.maxItems = 80
+        }
+        model.updateDraft { $0.views = views.draft }
+        XCTAssertNotEqual(
+            store.snapshot().document.profile(id: profileID)?.views
+                .first { $0.id == BuiltinViews.authoredID }?.refreshPolicy,
+            views.draft.first { $0.id == BuiltinViews.authoredID }?.refreshPolicy,
+            "nothing is committed before Save"
+        )
+
+        var writes: [(UInt64, UInt64)] = []
+        var refreshes = 0
+        model.onOwnWrite = { before, written in writes.append((before, written)) }
+        model.onProfileCommitted = { refreshes += 1 }
+        XCTAssertTrue(model.save())
+        let after = store.snapshot()
+        let saved = try XCTUnwrap(
+            after.document.profile(id: profileID)?.views.first { $0.id == BuiltinViews.authoredID }
+        )
+        XCTAssertEqual(saved.refreshPolicy.mode, .background)
+        XCTAssertEqual(saved.refreshPolicy.intervalSeconds, 600)
+        XCTAssertEqual(saved.refreshPolicy.maxItems, 80)
+        XCTAssertNotEqual(after.revision, beforeRevision)
+        XCTAssertEqual(writes.count, 1, "the refresh policy rides the same Save transaction")
+        XCTAssertEqual(writes.first?.1, after.revision)
+        XCTAssertEqual(refreshes, 1, "a committed profile edit starts one local refresh")
+        XCTAssertFalse(model.hasUnsavedWork)
+    }
+
+    func testWorkspaceRefusesRefreshPolicyOutsideExistingLimitsAndKeepsDraft() throws {
+        let store = store()
+        let model = ProfilesSettingsWorkspaceModel(store: store)
+        let profileID = try XCTUnwrap(model.selectedProfileID)
+        let views = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { profileID }))
+        let before = store.snapshot()
+
+        views.updateRefreshPolicy(BuiltinViews.authoredID) { policy in
+            policy.intervalSeconds = ViewRefreshPolicy.minimumIntervalSeconds - 1
+            policy.maxItems = ViewRefreshPolicy.maxItemsRange.upperBound + 1
+        }
+        model.updateDraft { $0.views = views.draft }
+        XCTAssertEqual(views.windowDraft(), .refused)
+        var refreshes = 0
+        model.onProfileCommitted = { refreshes += 1 }
+        XCTAssertFalse(model.save())
+        XCTAssertTrue(model.message?.contains("at least \(ViewRefreshPolicy.minimumIntervalSeconds) seconds") == true)
+        XCTAssertEqual(
+            model.draft?.views.first { $0.id == BuiltinViews.authoredID }?.refreshPolicy.intervalSeconds,
+            ViewRefreshPolicy.minimumIntervalSeconds - 1,
+            "the refused value stays on screen"
+        )
+        XCTAssertEqual(store.snapshot().revision, before.revision, "a refused policy writes nothing")
+        XCTAssertTrue(model.hasUnsavedWork)
+        XCTAssertEqual(refreshes, 0, "a refused edit does not refresh")
+    }
+
+    func testWorkspaceNoOpSaveDoesNotStartALocalRefresh() {
+        let model = ProfilesSettingsWorkspaceModel(store: store())
+        var refreshes = 0
+        model.onProfileCommitted = { refreshes += 1 }
+
+        XCTAssertTrue(model.save())
+        XCTAssertEqual(refreshes, 0)
+    }
+
+    private func writeLegacyRefreshPolicyFixture(to store: ProfileStore) throws -> SavedViewDefinition {
+        var legacy = SavedViewDefinition(
+            id: "legacy-view",
+            name: "Legacy",
+            kind: .search,
+            source: SavedViewSource(query: "is:open")
+        )
+        legacy.refreshPolicy = ViewRefreshPolicy(mode: .background, intervalSeconds: 30, maxItems: 500)
+        let document = ProfilesDocument(
+            activeProfileID: "team-kong",
+            profiles: [
+                Profile(
+                    id: "team-kong",
+                    name: "Kong",
+                    kind: .team,
+                    views: [legacy],
+                    teamContext: TeamContext(
+                        memberSource: .manual,
+                        members: [TeamMemberEntry(login: "alice")]
+                    )
+                )
+            ]
+        )
+        try ProfilesCodec.encode(document).write(to: store.fileURL, options: .atomic)
+        let snapshot = store.snapshot()
+        XCTAssertNil(snapshot.problem)
+        XCTAssertEqual(snapshot.document.schemaVersion, 2)
+        XCTAssertEqual(snapshot.document.profile(id: "team-kong")?.views.first?.refreshPolicy, legacy.refreshPolicy)
+        return legacy
+    }
+
+    func testWorkspaceProfileRenameKeepsUntouchedLegacyRefreshPolicy() throws {
+        let store = store()
+        let legacy = try writeLegacyRefreshPolicyFixture(to: store)
+        let model = ProfilesSettingsWorkspaceModel(store: store)
+        XCTAssertEqual(model.selectedProfileID, "team-kong")
+
+        model.updateDraft { draft in
+            draft.basics.name = "Kong Renamed"
+            draft.team?.context.members.append(TeamMemberEntry(login: "bob"))
+        }
+        XCTAssertTrue(model.save())
+
+        let saved = try XCTUnwrap(store.snapshot().document.profile(id: "team-kong"))
+        XCTAssertEqual(saved.name, "Kong Renamed")
+        XCTAssertEqual(saved.teamContext?.members.map(\.login), ["alice", "bob"])
+        XCTAssertEqual(saved.views.first { $0.id == legacy.id }?.refreshPolicy, legacy.refreshPolicy)
+    }
+
+    func testWindowSaveContinuesPastUntouchedLegacyRefreshPolicy() throws {
+        let store = store()
+        let legacy = try writeLegacyRefreshPolicyFixture(to: store)
+        let views = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
+        let team = SettingsTeamMembersModel(store: store, now: { self.now })
+        team.reload()
+
+        XCTAssertEqual(views.windowDraft(), .nothingToSave)
+        XCTAssertTrue(team.addMember("bob"))
+        XCTAssertNil(SettingsWindowSave(views: views, team: team).run())
+
+        let saved = try XCTUnwrap(store.snapshot().document.profile(id: "team-kong"))
+        XCTAssertEqual(saved.teamContext?.members.map(\.login), ["alice", "bob"])
+        XCTAssertEqual(saved.views.first { $0.id == legacy.id }?.refreshPolicy, legacy.refreshPolicy)
+    }
+
+    func testViewsEditorSavesOtherFieldsWithUntouchedLegacyRefreshPolicy() throws {
+        let store = store()
+        let legacy = try writeLegacyRefreshPolicyFixture(to: store)
+        let views = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
+
+        views.beginEdit(legacy.id)
+        views.editor?.name = "Renamed Legacy"
+        views.commitEditing()
+        XCTAssertNil(views.editor, "\(views.editorIssues)")
+        XCTAssertTrue(views.saveNow())
+
+        let saved = try XCTUnwrap(
+            store.snapshot().document.profile(id: "team-kong")?.views.first { $0.id == legacy.id }
+        )
+        XCTAssertEqual(saved.name, "Renamed Legacy")
+        XCTAssertEqual(saved.refreshPolicy, legacy.refreshPolicy)
+    }
+
+    func testMakeActiveUsesTheSharedProfileActivationReceipt() throws {
+        let store = store()
+        let initial = store.snapshot()
+        let created = try store.createProfile(
+            ProfileDraft(id: "team", name: "Team", kind: .team, members: ["alice"]),
+            expectedRevision: initial.revision
+        )
+        let model = ProfilesSettingsWorkspaceModel(store: store)
+        XCTAssertTrue(model.selectProfile("team"))
+        var activations = 0
+        model.profileActivator = { profileID in
+            do {
+                return try ProfileSwitch.commit(profileID, in: store) { activations += 1 }
+            } catch {
+                return nil
+            }
+        }
+
+        XCTAssertTrue(model.activateSelectedProfile())
+        XCTAssertEqual(activations, 1)
+        XCTAssertEqual(model.activeProfileID, "team")
+        XCTAssertEqual(model.draft?.baseRevision, store.snapshot().revision)
+        XCTAssertNotEqual(created.revision, store.snapshot().revision)
+    }
+
+    // MARK: - Team roster sync in the consolidated workspace
+
+    private func seedSyncableTeam(_ store: ProfileStore, id: String = "team") throws {
+        let snapshot = store.snapshot()
+        let created = try store.createProfile(
+            ProfileDraft(id: id, name: "Team", kind: .team, members: ["alice"]),
+            expectedRevision: snapshot.revision
+        )
+        var document = created.document
+        document.activeProfileID = id
+        guard let index = document.profiles.firstIndex(where: { $0.id == id }) else { return }
+        var context = document.profiles[index].teamContext ?? TeamContext(memberSource: .githubTeam)
+        context.memberSource = .githubTeam
+        context.githubTeam = GitHubTeamCache(org: "Kong", slug: "gateway")
+        document.profiles[index].teamContext = context
+        _ = try store.applyProfiles(document, expectedRevision: created.revision)
+    }
+
+    private func recordingRefresher(
+        store: ProfileStore,
+        requests: @escaping (TeamRosterRequest) -> Void
+    ) -> TeamRosterRefresher {
+        { [now = self.now] request in
+            requests(request)
+            do {
+                let recorded = try TeamMemberSync.record(
+                    logins: ["alice", "bob"],
+                    org: request.org,
+                    slug: request.slug,
+                    at: now,
+                    store: store,
+                    profileID: request.profileID,
+                    expectedRevision: request.revision,
+                    expectedActiveProfileID: request.profileID
+                )
+                switch recorded {
+                case .written(let revision):
+                    return .success(TeamRosterRefreshOutcome(memberCount: 2, revision: revision))
+                case .unchanged:
+                    return .success(TeamRosterRefreshOutcome(memberCount: 2, revision: nil))
+                case .superseded:
+                    return .failure(TeamRosterRefreshFailure("The team configuration changed while the read was out."))
+                }
+            } catch {
+                return .failure(TeamRosterRefreshFailure(error.localizedDescription))
+            }
+        }
+    }
+
+    func testWorkspaceSyncPinsClickTimeTeamAndPreservesDraftWhenAdvancingBase() async throws {
+        let store = store()
+        try seedSyncableTeam(store)
+        let model = ProfilesSettingsWorkspaceModel(store: store)
+        let revisionBefore = store.snapshot().revision
+        model.updateDraft { draft in
+            draft.basics.name = "Typed Name"
+            draft.team?.context.members.append(TeamMemberEntry(login: "carol"))
+        }
+        let draftBefore = model.draft
+        var requests: [TeamRosterRequest] = []
+        var committed = 0
+        model.rosterRefresher = recordingRefresher(store: store) { requests.append($0) }
+        model.onRosterCommitted = { committed += 1 }
+
+        await model.syncTeamRoster()
+
+        XCTAssertEqual(requests, [
+            TeamRosterRequest(profileID: "team", org: "Kong", slug: "gateway", revision: revisionBefore)
+        ])
+        let draft = try XCTUnwrap(model.draft)
+        XCTAssertEqual(draft.basics.name, "Typed Name", "sync must not replace typed edits")
+        XCTAssertEqual(draft.team?.context.members.map(\.login), ["alice", "carol"])
+        XCTAssertEqual(draft.team?.context.githubTeam?.logins, ["alice", "bob"])
+        XCTAssertEqual(draft.baseRevision, store.snapshot().revision,
+                       "the draft base follows the revision the sync wrote")
+        XCTAssertEqual(
+            model.profiles.first { $0.id == "team" }?.teamContext?.githubTeam?.logins,
+            ["alice", "bob"]
+        )
+        XCTAssertTrue(model.hasUnsavedWork, "the typed edits stay unsaved after the roster sync")
+        XCTAssertEqual(committed, 1, "a written sync asks the app to refresh Team Ops")
+        XCTAssertEqual(model.message, "Synced 2 members.")
+        XCTAssertNotEqual(draftBefore, model.draft)
+
+        XCTAssertTrue(model.save())
+        let saved = try XCTUnwrap(store.snapshot().document.profile(id: "team"))
+        XCTAssertEqual(saved.name, "Typed Name")
+        XCTAssertEqual(saved.teamContext?.members.map(\.login), ["alice", "carol"])
+        XCTAssertEqual(saved.teamContext?.githubTeam?.logins, ["alice", "bob"])
+    }
+
+    func testWorkspaceSyncRefusalKeepsCurrentDraftAndDoesNotSignalRefresh() async throws {
+        let store = store()
+        try seedSyncableTeam(store)
+        let model = ProfilesSettingsWorkspaceModel(store: store)
+        let revisionBefore = store.snapshot().revision
+        model.updateDraft { $0.basics.name = "Keep me" }
+        let retainedDraft = model.draft
+        var committed = 0
+        model.rosterRefresher = { _ in .failure(TeamRosterRefreshFailure("GitHub refused the roster read.")) }
+        model.onRosterCommitted = { committed += 1 }
+
+        await model.syncTeamRoster()
+
+        XCTAssertEqual(model.draft, retainedDraft)
+        XCTAssertEqual(store.snapshot().revision, revisionBefore)
+        XCTAssertEqual(model.message, "GitHub refused the roster read.")
+        XCTAssertEqual(committed, 0)
+    }
+
+    func testWorkspaceSyncRequiresSavedOrgAndTeamBeforeAskingTheRefresher() async throws {
+        let store = store()
+        try seedSyncableTeam(store)
+        let model = ProfilesSettingsWorkspaceModel(store: store)
+        model.updateDraft { draft in
+            draft.team?.context.githubTeam?.slug = "other-team"
+        }
+        let retainedDraft = model.draft
+        var calls = 0
+        model.rosterRefresher = { _ in
+            calls += 1
+            return .failure(TeamRosterRefreshFailure("unexpected"))
+        }
+
+        await model.syncTeamRoster()
+
+        XCTAssertEqual(calls, 0)
+        XCTAssertEqual(model.draft, retainedDraft)
+        XCTAssertEqual(
+            model.message,
+            "Save these team settings first: Sync now reads the roster for the team as it is saved."
+        )
+    }
+
+    func testWorkspaceSwitchingProfileDuringSyncDropsTheLateAnswerAndKeepsTheNewDraft() async throws {
+        let store = store()
+        try seedSyncableTeam(store)
+        let model = ProfilesSettingsWorkspaceModel(store: store)
+        var capturedRequest: TeamRosterRequest?
+        var continuation: CheckedContinuation<Result<TeamRosterRefreshOutcome, TeamRosterRefreshFailure>, Never>?
+        model.rosterRefresher = { request in
+            capturedRequest = request
+            return await withCheckedContinuation { continuation = $0 }
+        }
+        var committed = 0
+        model.onRosterCommitted = { committed += 1 }
+
+        let task = Task { await model.syncTeamRoster() }
+        while continuation == nil { await Task.yield() }
+        XCTAssertTrue(model.isRefreshingRoster)
+        XCTAssertTrue(model.selectProfile(ProfilesDocument.defaultProfileID))
+        model.updateDraft { $0.basics.name = "Personal typed" }
+        let personalDraft = model.draft
+        let request = try XCTUnwrap(capturedRequest)
+        let recorded = try TeamMemberSync.record(
+            logins: ["alice", "bob"],
+            org: request.org,
+            slug: request.slug,
+            at: now,
+            store: store,
+            profileID: request.profileID,
+            expectedRevision: request.revision,
+            expectedActiveProfileID: request.profileID
+        )
+        guard case .written(let writtenRevision) = recorded else {
+            return XCTFail("The delayed sync fixture must write the roster")
+        }
+        continuation?.resume(returning: .success(TeamRosterRefreshOutcome(memberCount: 2, revision: writtenRevision)))
+        continuation = nil
+        await task.value
+
+        XCTAssertEqual(model.selectedProfileID, ProfilesDocument.defaultProfileID)
+        XCTAssertEqual(model.draft, personalDraft, "the other profile's draft is untouched")
+        XCTAssertEqual(committed, 1, "the committed roster refreshes Team Ops even after the selected row changes")
+        XCTAssertEqual(
+            store.snapshot().document.profile(id: "team")?.teamContext?.githubTeam?.logins,
+            ["alice", "bob"],
+            "the write belongs to the request even though its UI answer is stale"
+        )
+        XCTAssertFalse(model.isRefreshingRoster)
+    }
+
     // MARK: - Import and export
 
     func testImportAddsANewProfileWithNotificationsOffAndKeepsTheActiveOne() throws {

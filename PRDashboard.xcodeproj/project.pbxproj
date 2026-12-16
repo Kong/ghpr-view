@@ -33,6 +33,10 @@
 		K1151003 /* MilestoneSectionsViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = K1150003 /* MilestoneSectionsViewTests.swift */; };
 		K1161001 /* AllOverviewProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = K1160001 /* AllOverviewProjection.swift */; };
 		K1161002 /* AllOverviewProjectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = K1160002 /* AllOverviewProjectionTests.swift */; };
+		PB740001 /* ProfileTemplates.swift in Sources */ = {isa = PBXBuildFile; fileRef = PP740001 /* ProfileTemplates.swift */; };
+		PB740002 /* ProfileTemplateFormModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = PP740002 /* ProfileTemplateFormModel.swift */; };
+		PB740003 /* NewProfileTemplateSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = PP740003 /* NewProfileTemplateSheet.swift */; };
+		PB740004 /* ProfileTemplatesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PP740004 /* ProfileTemplatesTests.swift */; };
 		A10000E1 /* PRPanelSavedViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000E1 /* PRPanelSavedViews.swift */; };
 		AA110003 /* PanelInteractionCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA220003; };
 		AA110008 /* PanelStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA220008; };
@@ -311,6 +315,10 @@
 		K1150003 /* MilestoneSectionsViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/MilestoneSectionsViewTests.swift; sourceTree = SOURCE_ROOT; };
 		K1160001 /* AllOverviewProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AllOverviewProjection.swift; sourceTree = "<group>"; };
 		K1160002 /* AllOverviewProjectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/AllOverviewProjectionTests.swift; sourceTree = SOURCE_ROOT; };
+		PP740001 /* ProfileTemplates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileTemplates.swift; sourceTree = "<group>"; };
+		PP740002 /* ProfileTemplateFormModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileTemplateFormModel.swift; sourceTree = "<group>"; };
+		PP740003 /* NewProfileTemplateSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewProfileTemplateSheet.swift; sourceTree = "<group>"; };
+		PP740004 /* ProfileTemplatesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/ProfileTemplatesTests.swift; sourceTree = SOURCE_ROOT; };
 		A20000E1 /* PRPanelSavedViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRPanelSavedViews.swift; sourceTree = "<group>"; };
 		AA220003 /* PanelInteractionCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelInteractionCoordinator.swift; sourceTree = "<group>"; };
 		AA220008 /* PanelStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelStyle.swift; sourceTree = "<group>"; };
@@ -686,6 +694,7 @@
 				A20000ED /* ProfileOptions.swift */,
 				A20000D6 /* SavedViewsDecoder.swift */,
 				A20000D7 /* SavedViewDraft.swift */,
+				PP740001 /* ProfileTemplates.swift */,
 			);
 			path = Models;
 			sourceTree = "<group>";
@@ -723,6 +732,7 @@
 				K1150001 /* MilestoneSectionPresentation.swift */,
 				K1160001 /* AllOverviewProjection.swift */,
 				AD7200A1 /* AllSectionPresentation.swift */,
+				PP740002 /* ProfileTemplateFormModel.swift */,
 			);
 			path = ViewModels;
 			sourceTree = "<group>";
@@ -759,6 +769,7 @@
 				K1150002 /* MilestoneSectionsView.swift */,
 				AD7200A2 /* AllSectionGuideView.swift */,
 				AD7200A4 /* AllOverviewSectionsView.swift */,
+				PP740003 /* NewProfileTemplateSheet.swift */,
 				A20000E1 /* PRPanelSavedViews.swift */,
 				AC23C089 /* SavedViewsFilterRail.swift */,
 				AD24DF90 /* PanelSlotGlass.swift */,
@@ -853,6 +864,7 @@
 				K1100003 /* RecommendedViewsTests.swift */,
 				K1150003 /* MilestoneSectionsViewTests.swift */,
 				K1160002 /* AllOverviewProjectionTests.swift */,
+				PP740004 /* ProfileTemplatesTests.swift */,
 				AB2000F3 /* ProfileSwitchMenuTests.swift */,
 				B2000F07 /* ProfileSocketEndToEndTests.swift */,
 				B2000106 /* SavedViewMCPTests.swift */,
@@ -1201,6 +1213,9 @@
 				AE7200A1 /* AllSectionPresentation.swift in Sources */,
 				AE7200A2 /* AllSectionGuideView.swift in Sources */,
 				AE7200A6 /* AllOverviewSectionsView.swift in Sources */,
+				PB740001 /* ProfileTemplates.swift in Sources */,
+				PB740002 /* ProfileTemplateFormModel.swift in Sources */,
+				PB740003 /* NewProfileTemplateSheet.swift in Sources */,
 				A1000140 /* SavedViewDetailJoin.swift in Sources */,
 				A1000097 /* PRActivityMonitor.swift in Sources */,
 				A1000098 /* SlackNotificationClient.swift in Sources */,
@@ -1346,6 +1361,7 @@
 				B1000F0C /* SettingsWindowSaveTests.swift in Sources */,
 				K1151003 /* MilestoneSectionsViewTests.swift in Sources */,
 				K1161002 /* AllOverviewProjectionTests.swift in Sources */,
+				PB740004 /* ProfileTemplatesTests.swift in Sources */,
 				AB1000F3 /* ProfileSwitchMenuTests.swift in Sources */,
 				B1000F07 /* ProfileSocketEndToEndTests.swift in Sources */,
 				B1000106 /* SavedViewMCPTests.swift in Sources */,

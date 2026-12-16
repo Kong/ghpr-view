@@ -7,6 +7,21 @@ struct DraftIssueDescription: Equatable, Sendable {
     var message: String
 }
 
+extension ViewRefreshPolicy {
+    /// The refresh-policy checks every editor shares: the Views editor, the Profiles Advanced
+    /// section and both Save paths read the same rules instead of restating the bounds.
+    var validationIssues: [DraftValidationIssue] {
+        var issues: [DraftValidationIssue] = []
+        if intervalSeconds < ViewRefreshPolicy.minimumIntervalSeconds {
+            issues.append(.intervalTooShort(intervalSeconds))
+        }
+        if !ViewRefreshPolicy.maxItemsRange.contains(maxItems) {
+            issues.append(.maxItemsOutOfRange(maxItems))
+        }
+        return issues
+    }
+}
+
 enum DraftValidationIssue: Equatable, Sendable {
     case missingName
     case nameTooLong(Int)
@@ -441,11 +456,11 @@ enum SavedViewsDraftValidator {
             break
         }
 
-        if draft.refreshPolicy.intervalSeconds < ViewRefreshPolicy.minimumIntervalSeconds {
-            issues.append(.intervalTooShort(draft.refreshPolicy.intervalSeconds))
-        }
-        if !ViewRefreshPolicy.maxItemsRange.contains(draft.refreshPolicy.maxItems) {
-            issues.append(.maxItemsOutOfRange(draft.refreshPolicy.maxItems))
+        // A file written by an older build may carry an out-of-bounds policy. Leave an untouched
+        // legacy value alone; a new view or a policy edited in this draft still has to pass.
+        let existingPolicy = draft.existingID.flatMap { document?.view(id: $0)?.refreshPolicy }
+        if existingPolicy != draft.refreshPolicy {
+            issues.append(contentsOf: draft.refreshPolicy.validationIssues)
         }
 
         guard issues.isEmpty else { return .invalid(issues) }

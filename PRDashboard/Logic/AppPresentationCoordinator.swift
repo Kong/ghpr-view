@@ -8,10 +8,11 @@ enum ProfileSettingsIntent: Equatable, Sendable {
     case applyRecommendedViews
 }
 
-/// The two sections of one profile in the consolidated Profiles settings page.
-enum ProfileSettingsSection: Equatable, Sendable {
+/// The sections of one profile in the consolidated Profiles settings page.
+enum ProfileSettingsSection: Equatable, Hashable, Sendable {
     case basicAndTeam
     case viewsAndMenuBar
+    case advanced
 }
 
 /// A resolved request: the profile is the one active when the person clicked, never one that
@@ -34,6 +35,17 @@ struct ProfileSettingsRoute: Equatable, Sendable {
             return .team
         case .manageProfiles, .editViews, .applyRecommendedViews:
             return section.legacyTab
+        }
+    }
+
+    var settingsTab: SettingsTab { .profiles }
+
+    var workspaceSection: ProfileSettingsSection {
+        switch intent {
+        case .manageProfiles, .editTeam:
+            return .basicAndTeam
+        case .editViews, .applyRecommendedViews:
+            return .viewsAndMenuBar
         }
     }
 }

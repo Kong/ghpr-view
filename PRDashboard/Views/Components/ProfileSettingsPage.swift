@@ -283,16 +283,20 @@ final class ProfileSettingsModel: ObservableObject {
         form != nil && violations.isEmpty
     }
 
-    func saveForm() {
-        guard let form else { return }
+    @discardableResult
+    func saveForm() -> String? {
+        guard let form else { return nil }
         let draft = form.asProfileDraft()
         let isEditing = editingID != nil
         do {
             let snapshot: ProfilesSnapshot
+            let committedID: String
             if let editingID {
                 snapshot = try store.updateProfile(id: editingID, draft: draft, expectedRevision: formRevision)
+                committedID = editingID
             } else {
                 snapshot = try store.createProfile(draft, expectedRevision: formRevision)
+                committedID = draft.id
             }
             // Adopt the bytes that were just committed: the panel's bar and the status menu show
             // what the store actually wrote, not a second read that could have moved on.
@@ -307,15 +311,18 @@ final class ProfileSettingsModel: ObservableObject {
                 ? String(localized: "Saved “\(draft.name)”.")
                 : String(localized: "Created “\(draft.name)”.")
             reload()
+            return committedID
         } catch {
             handleFailure(error, keepingDraft: true)
+            return nil
         }
     }
 
     // MARK: - Import and export
 
-    func importFromFile() {
-        guard let url = (chooseImportFile ?? Self.openImportPanel)() else { return }
+    @discardableResult
+    func importFromFile() -> String? {
+        guard let url = (chooseImportFile ?? Self.openImportPanel)() else { return nil }
         do {
             let data = try Data(contentsOf: url)
             let result = try store.importProfile(data)
@@ -331,8 +338,10 @@ final class ProfileSettingsModel: ObservableObject {
             adoptCommittedProfiles?(result.snapshot.document)
             message = String(localized: "Imported “\(result.importedID)” as a new profile. Notifications are off for it.")
             reload()
+            return result.importedID
         } catch {
             handleFailure(error, keepingDraft: false)
+            return nil
         }
     }
 
@@ -402,6 +411,497 @@ final class ProfileSettingsModel: ObservableObject {
         panel.nameFieldStringValue = "\(id).ghpr-profile.json"
         panel.message = String(localized: "Export this profile as a package.")
         return panel.runModal() == .OK ? panel.url : nil
+    }
+}
+
+@MainActor
+final class ProfilesSettingsWorkspaceModel: ObservableObject {
+    @Published private(set) var profiles: [Profile] = []
+    @Published private(set) var activeProfileID = ""
+    @Published private(set) var selectedProfileID: String?
+    @Published private(set) var draft: ProfileEditDraft?
+    @Published private(set) var diagnostics: [String] = []
+    @Published private(set) var problem: String?
+    @Published private(set) var message: String?
+    @Published private(set) var isReadOnly = false
+    @Published private(set) var isRefreshingRoster = false
+
+    private let store: ProfileStore
+    private var savedProfile: Profile?
+    private var currentRevision: UInt64 = 0
+    private var createRevision: UInt64 = 0
+    private var selectionEpoch = 0
+    private var activeRefreshToken: UUID?
+
+    var onOwnWrite: ((_ before: UInt64, _ written: UInt64) -> Void)?
+    var onProfileCommitted: (() -> Void)?
+    var adoptCommittedProfiles: ((ProfilesDocument) -> Void)?
+    var onCreated: ((String) -> Void)?
+    var onRosterCommitted: (() -> Void)?
+    var profileActivator: ((String) -> ProfileSwitch.Receipt?)?
+    /// The app's GitHub roster reader. Injected by Settings; the page never reaches GitHub itself.
+    var rosterRefresher: TeamRosterRefresher?
+
+    init(store: ProfileStore? = nil) {
+        if let store {
+            self.store = store
+        } else {
+            #if DEBUG
+            if let path = ProcessInfo.processInfo.environment["GHPR_PROFILES_DIR"], !path.isEmpty {
+                self.store = ProfileStore(directory: URL(fileURLWithPath: path, isDirectory: true))
+            } else {
+                self.store = ProfileStore()
+            }
+            #else
+            self.store = ProfileStore()
+            #endif
+        }
+        reload()
+    }
+
+    var profilesFileURL: URL { store.fileURL }
+
+    var selectedProfile: Profile? {
+        guard let selectedProfileID else { return nil }
+        return profiles.first { $0.id == selectedProfileID }
+    }
+
+    var hasUnsavedWork: Bool {
+        guard let draft, let savedProfile else { return false }
+        if case .dirty = ProfileEditTransaction.dirty(draft, against: savedProfile) { return true }
+        return false
+    }
+
+    var dirtySections: Set<ProfileEditSection> {
+        guard let draft, let savedProfile else { return [] }
+        if case .dirty(let sections) = ProfileEditTransaction.dirty(draft, against: savedProfile) {
+            return sections
+        }
+        return []
+    }
+
+    var createExpectedRevision: UInt64 { createRevision }
+
+    func reload(selecting requestedID: String? = nil) {
+        cancelRosterRefresh()
+        let snapshot = store.snapshot()
+        profiles = snapshot.document.profiles
+        activeProfileID = snapshot.document.activeProfileID
+        currentRevision = snapshot.revision
+        createRevision = snapshot.revision
+        isReadOnly = snapshot.isReadOnly
+        diagnostics = snapshot.diagnostics.map(\.message)
+        problem = snapshot.problem.map(Self.describe(problem:))
+
+        let nextID = requestedID
+            ?? selectedProfileID.flatMap { id in snapshot.document.profile(id: id) == nil ? nil : id }
+            ?? snapshot.document.resolvedActiveProfile?.id
+            ?? snapshot.document.profiles.first?.id
+        guard let nextID, let profile = snapshot.document.profile(id: nextID) else {
+            selectionEpoch += 1
+            selectedProfileID = nil
+            savedProfile = nil
+            draft = nil
+            return
+        }
+        selectionEpoch += 1
+        selectedProfileID = nextID
+        savedProfile = profile
+        draft = ProfileEditTransaction.draft(for: profile, revision: snapshot.revision)
+        message = nil
+    }
+
+    func refreshListKeepingDraft() {
+        let snapshot = store.snapshot()
+        profiles = snapshot.document.profiles
+        activeProfileID = snapshot.document.activeProfileID
+        diagnostics = snapshot.diagnostics.map(\.message)
+        problem = snapshot.problem.map(Self.describe(problem:))
+        isReadOnly = snapshot.isReadOnly
+        createRevision = snapshot.revision
+    }
+
+    func show() {
+        if hasUnsavedWork {
+            refreshListKeepingDraft()
+        } else {
+            reload(selecting: selectedProfileID)
+        }
+    }
+
+    @discardableResult
+    func selectProfile(_ id: String) -> Bool {
+        let snapshot = store.snapshot()
+        guard let profile = snapshot.document.profile(id: id) else {
+            refreshListKeepingDraft()
+            message = "That profile is no longer available. The current draft is unchanged."
+            return false
+        }
+        cancelRosterRefresh()
+        profiles = snapshot.document.profiles
+        activeProfileID = snapshot.document.activeProfileID
+        currentRevision = snapshot.revision
+        createRevision = snapshot.revision
+        isReadOnly = snapshot.isReadOnly
+        selectionEpoch += 1
+        selectedProfileID = id
+        savedProfile = profile
+        draft = ProfileEditTransaction.draft(for: profile, revision: snapshot.revision)
+        message = nil
+        return true
+    }
+
+    func updateDraft(_ change: (inout ProfileEditDraft) -> Void) {
+        guard var draft else { return }
+        change(&draft)
+        self.draft = draft
+        message = nil
+    }
+
+    func applyRecommendedViews() -> Bool {
+        guard var draft, let profile = selectedProfile, !isReadOnly else { return false }
+        let context = RecommendedViews.Context(
+            kind: profile.kind,
+            defaultBlockerRules: draft.advanced.defaultBlockerRules,
+            team: draft.team?.context
+        )
+        let next = RecommendedViews.applying(
+            to: draft.views,
+            preset: context.preset,
+            defaults: context.defaultBlockerRules,
+            teamScope: context.teamScope
+        )
+        guard next != draft.views else { return false }
+        draft.views = next
+        self.draft = draft
+        message = nil
+        return true
+    }
+
+    func save() -> Bool {
+        guard let draft, let savedProfile else { return true }
+        guard hasUnsavedWork else { return true }
+        guard !isReadOnly else {
+            message = "The profiles file is read-only in this version."
+            return false
+        }
+        let basic = ProfileDraft(
+            id: savedProfile.id,
+            name: draft.basics.name.trimmingCharacters(in: .whitespacesAndNewlines),
+            kind: savedProfile.kind
+        )
+        let violations = basic.editViolations(against: profiles, current: savedProfile)
+        guard violations.isEmpty else {
+            message = "Cannot save: " + ProfilesService.describe(violations) + "."
+            return false
+        }
+        if let refusal = SettingsViewsModel.refreshPolicyRefusal(
+            for: draft.views,
+            against: savedProfile.views
+        ) {
+            message = refusal
+            return false
+        }
+        do {
+            let outcome = try ProfileEditTransaction.save(draft, store: store)
+            onOwnWrite?(outcome.before, outcome.after)
+            adoptCommittedProfiles?(outcome.written.document)
+            profiles = outcome.written.document.profiles
+            activeProfileID = outcome.written.document.activeProfileID
+            currentRevision = outcome.after
+            createRevision = outcome.after
+            guard let writtenProfile = outcome.written.document.profile(id: draft.profileID) else {
+                message = "The profile was removed before the save completed."
+                return false
+            }
+            self.savedProfile = writtenProfile
+            self.draft = ProfileEditTransaction.draft(for: writtenProfile, revision: outcome.after)
+            message = "Saved “\(writtenProfile.name)”."
+            onProfileCommitted?()
+            return true
+        } catch {
+            message = Self.describe(error)
+            refreshListKeepingDraft()
+            return false
+        }
+    }
+
+    func discard() {
+        reload(selecting: selectedProfileID)
+    }
+
+    func prepareToCreate() {
+        createRevision = store.snapshot().revision
+        message = nil
+    }
+
+    @discardableResult
+    func create(_ outcome: ProfileTemplateOutcome) throws -> String {
+        let configuration = ProfileCreationConfiguration(
+            id: outcome.id,
+            name: outcome.name,
+            kind: outcome.kind,
+            icon: outcome.icon,
+            accent: outcome.accent,
+            views: outcome.views,
+            badgePolicy: outcome.badgePolicy,
+            defaultBlockerRules: outcome.defaultBlockerRules,
+            notificationMode: outcome.notificationMode,
+            inactiveBehavior: outcome.inactiveBehavior,
+            teamContext: outcome.teamContext
+        )
+        let snapshot = try store.createProfile(configuration, expectedRevision: createRevision)
+        onOwnWrite?(createRevision, snapshot.revision)
+        adoptCommittedProfiles?(snapshot.document)
+        profiles = snapshot.document.profiles
+        activeProfileID = snapshot.document.activeProfileID
+        currentRevision = snapshot.revision
+        createRevision = snapshot.revision
+        selectionEpoch += 1
+        selectedProfileID = outcome.id
+        if let profile = snapshot.document.profile(id: outcome.id) {
+            savedProfile = profile
+            draft = ProfileEditTransaction.draft(for: profile, revision: snapshot.revision)
+        }
+        message = "Created “\(outcome.name)”."
+        onCreated?(outcome.id)
+        return outcome.id
+    }
+
+    @discardableResult
+    func activateSelectedProfile() -> Bool {
+        guard let selectedProfileID, !hasUnsavedWork else { return false }
+        if let profileActivator {
+            guard let receipt = profileActivator(selectedProfileID) else {
+                message = "The profile could not be activated. Your current selection and drafts are unchanged."
+                refreshListKeepingDraft()
+                return false
+            }
+            adoptActivation(receipt.written, previousRevision: receipt.before)
+            return true
+        }
+        do {
+            let snapshot = try store.use(profileID: selectedProfileID, expectedRevision: currentRevision)
+            adoptActivation(snapshot, previousRevision: currentRevision)
+            return true
+        } catch {
+            message = Self.describe(error)
+            reload(selecting: selectedProfileID)
+            return false
+        }
+    }
+
+    private func adoptActivation(_ snapshot: ProfilesSnapshot, previousRevision: UInt64) {
+        if previousRevision != snapshot.revision {
+            onOwnWrite?(previousRevision, snapshot.revision)
+        }
+        adoptCommittedProfiles?(snapshot.document)
+        profiles = snapshot.document.profiles
+        activeProfileID = snapshot.document.activeProfileID
+        currentRevision = snapshot.revision
+        createRevision = snapshot.revision
+        if let profile = snapshot.document.profile(id: selectedProfileID ?? "") {
+            savedProfile = profile
+            draft = ProfileEditTransaction.draft(for: profile, revision: snapshot.revision)
+        }
+        message = "“\(selectedProfile?.name ?? selectedProfileID ?? "")” is active."
+    }
+
+    // MARK: - Team roster sync
+
+    /// Reads the selected team's roster through the app's injected refresher and records the
+    /// answer against the profile, org/team and revision captured at click time.
+    ///
+    /// The draft on screen is never replaced: an in-flight answer belongs to the selection and
+    /// revision that asked for it. If either moved while the read was out, the answer is dropped
+    /// and the current draft stays exactly where the person left it. A written answer advances
+    /// the draft's base without discarding edits, so the next Save stays live; a refusal keeps
+    /// the draft and reports why.
+    func syncTeamRoster() async {
+        guard !isRefreshingRoster else { return }
+        guard let draft, let profile = selectedProfile, let context = draft.team?.context else { return }
+        guard context.memberSource != .manual else { return }
+        guard let rosterRefresher else {
+            message = "This build cannot read GitHub teams."
+            return
+        }
+        let issues = SettingsTeamMembersModel.issues(in: TeamRosterDraft(context: context))
+        if let firstIssue = issues.first {
+            message = firstIssue
+            return
+        }
+        await performRosterSync(draft: draft, profile: profile, context: context, refresher: rosterRefresher)
+    }
+
+    /// A selection change orphans any answer still on its way: it belonged to the profile that
+    /// was on screen when the read started, so the new selection must not show "Syncing…" for it.
+    private func cancelRosterRefresh() {
+        activeRefreshToken = nil
+        isRefreshingRoster = false
+    }
+
+    private func performRosterSync(
+        draft: ProfileEditDraft,
+        profile: Profile,
+        context: TeamContext,
+        refresher: TeamRosterRefresher
+    ) async {
+        guard let savedTeam = savedProfile?.teamContext else {
+            message = "The profile this page edits no longer exists."
+            return
+        }
+        let org = (context.githubTeam?.org ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let slug = (context.githubTeam?.slug ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let savedOrg = (savedTeam.githubTeam?.org ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let savedSlug = (savedTeam.githubTeam?.slug ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard context.memberSource == savedTeam.memberSource,
+              org == savedOrg,
+              slug == savedSlug else {
+            message = "Save these team settings first: Sync now reads the roster for the team as it is saved."
+            return
+        }
+        let snapshot = store.snapshot()
+        guard snapshot.document.profile(id: profile.id) != nil else {
+            message = "The profile this page edits no longer exists."
+            return
+        }
+        guard snapshot.document.activeProfileID == profile.id else {
+            message = "Activate this profile before syncing its team roster."
+            return
+        }
+        guard snapshot.revision == draft.baseRevision else {
+            message = "The team configuration was updated elsewhere while this page was open. Your edits are still here; Discard drops them and loads the latest configuration."
+            return
+        }
+        let request = TeamRosterRequest(
+            profileID: profile.id,
+            org: org,
+            slug: slug,
+            revision: draft.baseRevision
+        )
+        let token = UUID()
+        let epoch = selectionEpoch
+        activeRefreshToken = token
+        isRefreshingRoster = true
+        defer {
+            if activeRefreshToken == token {
+                activeRefreshToken = nil
+                isRefreshingRoster = false
+            }
+        }
+        let result = await refresher(request)
+        let writtenRevision: UInt64?
+        switch result {
+        case .success(let answer): writtenRevision = answer.revision
+        case .failure(let reason): writtenRevision = reason.revision
+        }
+        if writtenRevision != nil {
+            onRosterCommitted?()
+        }
+        guard activeRefreshToken == token,
+              selectionEpoch == epoch,
+              selectedProfileID == request.profileID,
+              let currentDraft = self.draft,
+              currentDraft.profileID == request.profileID,
+              currentDraft.baseRevision == request.revision else { return }
+
+        let delivered = store.snapshot()
+        profiles = delivered.document.profiles
+        activeProfileID = delivered.document.activeProfileID
+        diagnostics = delivered.diagnostics.map(\.message)
+        problem = delivered.problem.map(Self.describe(problem:))
+        isReadOnly = delivered.isReadOnly
+
+        switch result {
+        case .success(let answer):
+            message = answer.memberCount == 0
+                ? "The team returned no members; the previous roster and its failure were kept."
+                : "Synced \(answer.memberCount) member\(answer.memberCount == 1 ? "" : "s")."
+            adoptRosterSync(
+                answerRevision: answer.revision,
+                previousRevision: request.revision,
+                delivered: delivered,
+                profileID: request.profileID,
+                requestedOrg: request.org,
+                requestedSlug: request.slug
+            )
+        case .failure(let reason):
+            message = reason.message
+            adoptRosterSync(
+                answerRevision: reason.revision,
+                previousRevision: request.revision,
+                delivered: delivered,
+                profileID: request.profileID,
+                requestedOrg: request.org,
+                requestedSlug: request.slug
+            )
+        }
+    }
+
+    /// Moves this profile's committed side onto the revision the sync wrote, keeping every edit
+    /// the draft already carries. Only a delivered file at exactly the answered revision is
+    /// adopted: a later write this page never saw stays refused as stale on the next Save.
+    private func adoptRosterSync(
+        answerRevision: UInt64?,
+        previousRevision: UInt64,
+        delivered: ProfilesSnapshot,
+        profileID: String,
+        requestedOrg: String,
+        requestedSlug: String
+    ) {
+        guard let answerRevision, delivered.revision == answerRevision,
+              let writtenProfile = delivered.document.profile(id: profileID) else { return }
+        savedProfile = writtenProfile
+        currentRevision = answerRevision
+        createRevision = answerRevision
+        onOwnWrite?(previousRevision, answerRevision)
+        adoptCommittedProfiles?(delivered.document)
+        if let current = draft, current.profileID == profileID {
+            var team = current.team
+            let currentContext = current.team?.context
+            let sourceIncludesTeam = currentContext?.memberSource == .githubTeam
+                || currentContext?.memberSource == .hybrid
+            let sameRequestedTeam = sourceIncludesTeam
+                && currentContext?.githubTeam?.org == requestedOrg
+                && currentContext?.githubTeam?.slug == requestedSlug
+            if sameRequestedTeam {
+                team?.context.githubTeam = writtenProfile.teamContext?.githubTeam
+            }
+            draft = ProfileEditDraft(
+                profileID: current.profileID,
+                basics: current.basics,
+                team: team,
+                views: current.views,
+                advanced: current.advanced,
+                baseRevision: answerRevision
+            )
+        }
+    }
+
+    private static func describe(problem: ProfilesProblem) -> String {
+        switch problem {
+        case .unreadable:
+            return "The profiles file could not be read; fix it before editing profiles."
+        case .unsupportedVersion(let found):
+            return "The profiles file is schema \(found), newer than this build supports; it is read-only."
+        }
+    }
+
+    private static func describe(_ error: Error) -> String {
+        switch error {
+        case ProfilesStoreError.revisionConflict(_, let actual):
+            return "The profiles file changed elsewhere (revision \(actual)). Your edits are still here; discard and reopen to use the newer version."
+        case ProfilesStoreError.unknownProfile(let id):
+            return "Profile “\(id)” is no longer available. Your edits are still here."
+        case ProfilesStoreError.invalidProfile(let violations):
+            return "Cannot save: " + ProfilesService.describe(violations) + "."
+        case ProfilesStoreError.readOnly:
+            return "The profiles file is newer than this build and is read-only."
+        case ProfilesStoreError.fileUnreadable:
+            return "The profiles file could not be read."
+        default:
+            return error.localizedDescription
+        }
     }
 }
 
@@ -576,5 +1076,852 @@ struct ProfilesSettingsPage: View {
             .frame(width: 400)
             .accessibilityIdentifier("settings-profiles-preview")
         }
+    }
+}
+
+@MainActor
+private struct BlankCustomProfileSheet: View {
+    @ObservedObject var model: ProfileSettingsModel
+    var onCancel: () -> Void
+    var onCommitted: (String) -> Void
+
+    private func binding<Value>(_ path: WritableKeyPath<ProfileFormDraft, Value>) -> Binding<Value> {
+        Binding(
+            get: { model.form?[keyPath: path] ?? ProfileFormDraft()[keyPath: path] },
+            set: { value in model.updateForm { $0[keyPath: path] = value } }
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Blank Custom Profile")
+                .font(.headline)
+            TextField("Identifier", text: binding(\.id), prompt: Text("lower-case, no spaces"))
+                .accessibilityIdentifier("settings-profile-blank-id")
+            Picker("Kind", selection: binding(\.kind)) {
+                Text("Personal").tag(ProfileKind.personal)
+                Text("Team").tag(ProfileKind.team)
+            }
+            .pickerStyle(.segmented)
+            TextField("Name", text: binding(\.name), prompt: Text("Profile name"))
+            TextField("Icon (optional)", text: binding(\.icon), prompt: Text("SF Symbol"))
+            TextField("Accent (optional)", text: binding(\.accent), prompt: Text("colour name or #RRGGBB"))
+            Toggle("Silence notifications (focus mute)", isOn: Binding(
+                get: { model.form?.notificationMode == .focusMute },
+                set: { enabled in
+                    model.updateForm { $0.notificationMode = enabled ? .focusMute : .normal }
+                }
+            ))
+            if model.form?.kind == .team {
+                TextField("Members", text: binding(\.members), prompt: Text("comma-separated GitHub logins"))
+            }
+            Button("Apply Recommended Views") { model.applyRecommendedViews() }
+                .accessibilityIdentifier("settings-profile-blank-recommended")
+            if model.form != nil && !model.violations.isEmpty {
+                ForEach(Array(model.violations.enumerated()), id: \.offset) { _, violation in
+                    Text(ProfilesService.describe([violation]))
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+            if let message = model.message {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            HStack {
+                Button("Cancel", role: .cancel, action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Create") {
+                    guard let profileID = model.saveForm() else { return }
+                    onCommitted(profileID)
+                }
+                .disabled(!model.canSave)
+                .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("settings-profile-blank-create")
+            }
+        }
+        .padding(20)
+        .frame(width: 420, height: 460)
+        .onAppear {
+            if model.form == nil { model.beginCreate() }
+        }
+    }
+}
+
+struct ProfilesSettingsWorkspace: View {
+    @ObservedObject var model: ProfilesSettingsWorkspaceModel
+    @ObservedObject var packageModel: ProfileSettingsModel
+    @ObservedObject var viewsModel: SettingsViewsModel
+    @Binding var section: ProfileSettingsSection
+    var inputCandidates: InputCandidateSource
+    var directory: InputDirectory?
+    var onProfileSelected: (String) -> Void
+
+    @State private var pendingProfileID: String?
+    @State private var showSwitchConfirmation = false
+    @State private var activeSheet: WorkspaceSheet?
+    @State private var templateModel: ProfileTemplateFormModel?
+    @State private var newMember = ""
+    @State private var showCustomThresholds = false
+    @State private var showOtherDefaults = false
+    @State private var showRefreshPolicies = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            profileList
+            Divider()
+            VStack(spacing: 0) {
+                sectionPicker
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let problem = model.problem {
+                            Text(problem).foregroundStyle(.secondary)
+                        }
+                        if !model.diagnostics.isEmpty {
+                            Text(model.diagnostics.joined(separator: "\n"))
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("settings-profiles-diagnostics")
+                        }
+                        if let selected = model.selectedProfile {
+                            switch section {
+                            case .basicAndTeam:
+                                basicAndTeam(selected)
+                            case .viewsAndMenuBar:
+                                SettingsViewsSection(model: viewsModel, isProfileTransaction: true)
+                            case .advanced:
+                                advanced(selected)
+                            }
+                        } else {
+                            VStack(spacing: 6) {
+                                Image(systemName: "person.crop.rectangle.stack")
+                                    .font(.title2)
+                                    .foregroundStyle(.secondary)
+                                Text("No profiles")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        if let message = model.message ?? packageModel.message {
+                            Text(message)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("settings-profile-workspace-message")
+                        }
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .accessibilityIdentifier("settings-profiles-workspace")
+        .onAppear(perform: adoptViewsDraft)
+        .onChange(of: viewsModel.draft) { _ in adoptViewsDraft() }
+        .onChange(of: model.selectedProfileID) { selectedID in
+            guard let selectedID, viewsModel.editingProfileID != selectedID else { return }
+            onProfileSelected(selectedID)
+        }
+        .onChange(of: packageModel.form) { form in
+            if form == nil, activeSheet == .blankCustom {
+                activeSheet = nil
+            }
+        }
+        .confirmationDialog(
+            "This profile has unsaved changes.",
+            isPresented: $showSwitchConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Save") { finishProfileSwitch(.save) }
+            Button("Discard Changes", role: .destructive) { finishProfileSwitch(.discard) }
+            Button("Cancel", role: .cancel) { pendingProfileID = nil }
+        } message: {
+            Text("Save or discard this profile before opening another one.")
+        }
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .template:
+                if let templateModel {
+                    NewProfileTemplateSheet(
+                        model: templateModel,
+                        submit: { outcome in
+                            let createdID = try model.create(outcome)
+                            activeSheet = nil
+                            onProfileSelected(createdID)
+                        },
+                        onCancel: { activeSheet = nil },
+                        onStartFromScratch: {
+                            activeSheet = nil
+                            packageModel.beginCreate()
+                            activeSheet = .blankCustom
+                        },
+                        onImport: {
+                            activeSheet = nil
+                            importPackage()
+                        }
+                    )
+                }
+            case .blankCustom:
+                BlankCustomProfileSheet(
+                    model: packageModel,
+                    onCancel: {
+                        packageModel.cancelForm()
+                        activeSheet = nil
+                    },
+                    onCommitted: { profileID in
+                        activeSheet = nil
+                        model.reload(selecting: profileID)
+                        viewsModel.reload()
+                    }
+                )
+            }
+        }
+    }
+
+    private enum WorkspaceSheet: String, Identifiable {
+        case template
+        case blankCustom
+
+        var id: String { rawValue }
+    }
+
+    private func adoptViewsDraft() {
+        guard viewsModel.editingProfileID == model.selectedProfileID,
+              model.draft?.views != viewsModel.draft else { return }
+        model.updateDraft { $0.views = viewsModel.draft }
+    }
+
+    private func importPackage() {
+        guard let importedID = packageModel.importFromFile() else { return }
+        model.reload(selecting: importedID)
+    }
+
+    private var profileList: some View {
+        VStack(spacing: 0) {
+            List(selection: .constant(model.selectedProfileID)) {
+                ForEach(model.profiles, id: \.id) { profile in
+                    Button {
+                        requestSelect(profile.id)
+                    } label: {
+                        profileRow(profile)
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(
+                        profile.id == model.selectedProfileID
+                            ? Color.accentColor.opacity(0.13)
+                            : Color.clear
+                    )
+                    .accessibilityIdentifier("settings-profile-row-\(profile.id)")
+                }
+            }
+            .listStyle(.sidebar)
+            .accessibilityIdentifier("settings-profile-list")
+
+            VStack(spacing: 6) {
+                Button("New Profile…") {
+                    model.prepareToCreate()
+                    templateModel = ProfileTemplateFormModel(
+                        directory: directory,
+                        candidateSource: { inputCandidates },
+                        blockerRules: model.draft?.advanced.defaultBlockerRules ?? BlockerRules()
+                    )
+                    activeSheet = .template
+                }
+                .disabled(model.hasUnsavedWork || model.isReadOnly)
+                .accessibilityIdentifier("settings-profiles-new")
+                Button("Import Profile…") {
+                    importPackage()
+                }
+                .disabled(model.hasUnsavedWork || model.isReadOnly)
+                .accessibilityIdentifier("settings-profiles-import")
+                if let selected = model.selectedProfileID {
+                    Button("Export Profile…") { packageModel.export(selected) }
+                        .accessibilityIdentifier("settings-profiles-export")
+                }
+                if model.selectedProfileID != nil, model.activeProfileID != model.selectedProfileID {
+                    Button("Make Active") {
+                        model.activateSelectedProfile()
+                    }
+                    .disabled(model.hasUnsavedWork || model.isReadOnly)
+                    .accessibilityIdentifier("settings-profiles-activate")
+                }
+            }
+            .buttonStyle(.bordered)
+            .padding(10)
+        }
+        .frame(width: 190)
+    }
+
+    private func profileRow(_ profile: Profile) -> some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(Color(nsColor: ProfileAccent.color(for: profile.accent) ?? .controlAccentColor))
+                .frame(width: 9, height: 9)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(profile.name)
+                    .lineLimit(1)
+                    .font(.system(size: 12, weight: .medium))
+                HStack(spacing: 4) {
+                    Text(profile.kind == .team ? "Team" : "Personal")
+                    if profile.id == model.activeProfileID {
+                        Text("· Active")
+                    }
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
+    }
+
+    private var sectionPicker: some View {
+        Picker("Profile settings section", selection: $section) {
+            Text("Basic & Team").tag(ProfileSettingsSection.basicAndTeam)
+            Text("Views & Menu Bar").tag(ProfileSettingsSection.viewsAndMenuBar)
+            Text("Advanced").tag(ProfileSettingsSection.advanced)
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("settings-profile-sections")
+        .padding(12)
+    }
+
+    private func basicAndTeam(_ profile: Profile) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            GroupBox("Basic") {
+                VStack(alignment: .leading, spacing: 8) {
+                    LabeledContent("Identifier", value: profile.id)
+                    TextField("Name", text: basicBinding(\.name))
+                        .accessibilityIdentifier("settings-profile-name")
+                    TextField("Icon", text: optionalBinding(\.icon), prompt: Text("SF Symbol"))
+                    TextField("Accent", text: optionalBinding(\.accent), prompt: Text("colour name or #RRGGBB"))
+                    Toggle("Focus mute notifications", isOn: Binding(
+                        get: { model.draft?.basics.notificationMode == .focusMute },
+                        set: { enabled in
+                            model.updateDraft {
+                                $0.basics.notificationMode = enabled ? .focusMute : .normal
+                            }
+                        }
+                    ))
+                }
+                .padding(.vertical, 6)
+            }
+            if profile.kind == .team {
+                teamEditor(profile)
+            }
+        }
+    }
+
+    private func teamEditor(_ profile: Profile) -> some View {
+        let context = model.draft?.team?.context ?? profile.teamContext
+            ?? TeamContext(memberSource: .manual)
+        return VStack(alignment: .leading, spacing: 12) {
+            GroupBox("GitHub team") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Picker("Members come from", selection: teamBinding(\.memberSource, fallback: context.memberSource)) {
+                        Text("Hand-written list").tag(MemberSource.manual)
+                        Text("GitHub team").tag(MemberSource.githubTeam)
+                        Text("Both").tag(MemberSource.hybrid)
+                    }
+                    .pickerStyle(.segmented)
+                    if context.memberSource != .manual {
+                        LabeledContent("Organization") {
+                            CandidateField(
+                                prompt: "e.g. Kong",
+                                text: Binding(
+                                    get: { context.githubTeam?.org ?? "" },
+                                    set: { setTeamOrganization($0, context: context) }
+                                ),
+                                candidates: CandidateMatching.deduplicated(
+                                    inputCandidates.organizations
+                                        + (directory?.current.organizations ?? [])
+                                ),
+                                identifier: "settings-profile-team-org"
+                            )
+                        }
+                        LabeledContent("GitHub team") {
+                            CandidateField(
+                                prompt: "team slug",
+                                text: Binding(
+                                    get: { context.githubTeam?.slug ?? "" },
+                                    set: { setTeamSlug($0, context: context) }
+                                ),
+                                candidates: CandidateMatching.deduplicated(
+                                    inputCandidates.teamSlugs(in: context.githubTeam?.org ?? "")
+                                        + (directory?.current.teams[context.githubTeam?.org.lowercased() ?? ""] ?? [])
+                                ),
+                                identifier: "settings-profile-team-slug"
+                            )
+                        }
+                    }
+                    Text(teamSyncSummary(context.githubTeam))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("settings-profile-team-sync-status")
+                    if context.memberSource != .manual {
+                        Button(model.isRefreshingRoster ? "Syncing…" : "Sync now") {
+                            Task { await model.syncTeamRoster() }
+                        }
+                        .disabled(model.isRefreshingRoster)
+                        .accessibilityIdentifier("settings-profile-team-sync")
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+
+            GroupBox("Members and SLA overrides") {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(context.members, id: \.login) { member in
+                        memberRow(member.login, context: context)
+                    }
+                    HStack {
+                        CandidateField(
+                            prompt: "GitHub login",
+                            text: $newMember,
+                            candidates: inputCandidates.members(
+                                inTeamSlug: context.githubTeam?.slug ?? "",
+                                organization: context.githubTeam?.org ?? "",
+                                draftMembers: context.members.map(\.login)
+                            ),
+                            identifier: "settings-profile-team-new-member"
+                        )
+                        Button("Add") {
+                            addMember(newMember, context: context)
+                        }
+                        .disabled(newMember.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("settings-profile-team-add-member")
+                    }
+                    if context.memberSource == .manual && context.members.isEmpty {
+                        Text("A hand-written roster needs at least one member.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+
+            if let display = resolvedDisplay(model.draft?.team?.context ?? profile.teamContext) {
+                TeamMembersSettingsSection(display: display)
+            }
+        }
+    }
+
+    private func memberRow(_ login: String, context: TeamContext) -> some View {
+        HStack {
+            Text(login)
+            Spacer()
+            TextField("e.g. 24", value: slaBinding(login, context: context), format: .number)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 62)
+                .accessibilityIdentifier("settings-profile-team-sla-\(login)")
+            Text("h SLA").foregroundStyle(.secondary)
+            Button {
+                updateTeam(context) { value in
+                    value.members.removeAll { $0.login.caseInsensitiveCompare(login) == .orderedSame }
+                    if let key = value.memberOverrides.keys.first(where: { $0.caseInsensitiveCompare(login) == .orderedSame }) {
+                        value.memberOverrides[key]?.slaHours = nil
+                    }
+                }
+            } label: {
+                Image(systemName: "minus.circle")
+            }
+            .buttonStyle(.borderless)
+        }
+    }
+
+    private func advanced(_ profile: Profile) -> some View {
+        guard model.draft != nil else { return AnyView(EmptyView()) }
+        return AnyView(VStack(alignment: .leading, spacing: 12) {
+            GroupBox("Blocker defaults") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Picker("Preset", selection: presetBinding) {
+                        Text("Relaxed · 48h").tag(BlockerRulesPreset.relaxed)
+                        Text("Standard · 24h").tag(BlockerRulesPreset.standard)
+                        Text("Release Watch · 12h").tag(BlockerRulesPreset.releaseWatch)
+                    }
+                    DisclosureGroup("Custom Thresholds", isExpanded: $showCustomThresholds) {
+                        blockerRulesEditor
+                    }
+                    .accessibilityIdentifier("settings-profile-custom-thresholds")
+                }
+                .padding(.vertical, 6)
+            }
+
+            DisclosureGroup("Other defaults", isExpanded: $showOtherDefaults) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle("Use a custom badge policy", isOn: Binding(
+                        get: { model.draft?.advanced.badgePolicy != nil },
+                        set: { enabled in
+                            model.updateDraft {
+                                $0.advanced.badgePolicy = enabled
+                                    ? ($0.advanced.badgePolicy ?? BadgePolicy())
+                                    : nil
+                            }
+                        }
+                    ))
+                    if let policy = model.draft?.advanced.badgePolicy {
+                        Picker("Badge count", selection: Binding(
+                            get: { policy.countMode },
+                            set: { mode in
+                                model.updateDraft { $0.advanced.badgePolicy?.countMode = mode }
+                            }
+                        )) {
+                            Text("Action required").tag(BadgeCountMode.actionRequired)
+                            Text("All open").tag(BadgeCountMode.allOpen)
+                            Text("Blocked only").tag(BadgeCountMode.blockedOnly)
+                        }
+                        TextField("Included view IDs", text: badgeIDsBinding)
+                    }
+                    Picker("Inactive polling", selection: inactiveBinding(\.polling, fallback: .suspend)) {
+                        Text("Suspend").tag(InactivePolling.suspend)
+                        Text("Continue").tag(InactivePolling.continue)
+                    }
+                    Picker("Inactive badges", selection: inactiveBinding(\.badge, fallback: .exclude)) {
+                        Text("Exclude").tag(InactiveBadge.exclude)
+                        Text("Include").tag(InactiveBadge.include)
+                    }
+                    Picker("Inactive notifications", selection: inactiveBinding(\.notifications, fallback: .mute)) {
+                        Text("Mute").tag(InactiveNotifications.mute)
+                        Text("Allow").tag(InactiveNotifications.allow)
+                    }
+                    if profile.kind == .team, let team = model.draft?.team?.context {
+                        Text("Team review-load and CI thresholds")
+                            .font(.caption.weight(.medium))
+                        TextField(
+                            "Overdue review hours",
+                            value: teamIntBinding(\.loadThresholds.overdueReviewHours, fallback: team.loadThresholds.overdueReviewHours),
+                            format: .number
+                        )
+                        TextField(
+                            "Busy open reviews",
+                            value: teamIntBinding(\.loadThresholds.busyOpenReviews, fallback: team.loadThresholds.busyOpenReviews),
+                            format: .number
+                        )
+                        TextField(
+                            "Common-cause CI failures",
+                            value: teamIntBinding(\.ciCommonCauseThreshold, fallback: team.ciCommonCauseThreshold),
+                            format: .number
+                        )
+                        TextField("Triage message", text: teamStringBinding(\.nudgeTemplate, fallback: team.nudgeTemplate))
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+            .accessibilityIdentifier("settings-profile-other-defaults")
+
+            DisclosureGroup("Per-view refresh policy", isExpanded: $showRefreshPolicies) {
+                refreshPolicyEditor
+            }
+            .accessibilityIdentifier("settings-profile-refresh-policies")
+        })
+    }
+
+    private var refreshPolicyEditor: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(model.draft?.views ?? [], id: \.id) { view in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(LocalizedStringKey(view.titleKey ?? view.name))
+                        .font(.callout.weight(.medium))
+                    Picker("Refresh mode", selection: refreshModeBinding(for: view.id)) {
+                        Text("On demand").tag(ViewRefreshMode.onDemand)
+                        Text("Background").tag(ViewRefreshMode.background)
+                        Text("Manual").tag(ViewRefreshMode.manual)
+                    }
+                    .accessibilityIdentifier("settings-profile-refresh-mode-\(view.id)")
+                    TextField(
+                        "Interval (seconds)",
+                        value: refreshIntBinding(for: view.id, keyPath: \.intervalSeconds),
+                        format: .number
+                    )
+                    .accessibilityIdentifier("settings-profile-refresh-interval-\(view.id)")
+                    TextField(
+                        "Max items",
+                        value: refreshIntBinding(for: view.id, keyPath: \.maxItems),
+                        format: .number
+                    )
+                    .accessibilityIdentifier("settings-profile-refresh-max-items-\(view.id)")
+                    if let issue = view.refreshPolicy.validationIssues.first {
+                        Text(issue.message)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("settings-profile-refresh-error-\(view.id)")
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        }
+        .padding(.top, 6)
+    }
+
+    /// Every refresh-policy edit lands in the Views draft the page and the window Save share, so
+    /// the same field is saved by the same transaction and validated by the same rules.
+    private func updateRefreshPolicy(_ id: String, _ change: (inout ViewRefreshPolicy) -> Void) {
+        if viewsModel.editingProfileID == model.selectedProfileID {
+            viewsModel.updateRefreshPolicy(id, change)
+        } else {
+            model.updateDraft { draft in
+                guard let index = draft.views.firstIndex(where: { $0.id == id }) else { return }
+                change(&draft.views[index].refreshPolicy)
+            }
+        }
+    }
+
+    private func refreshModeBinding(for id: String) -> Binding<ViewRefreshMode> {
+        Binding(
+            get: {
+                model.draft?.views.first { $0.id == id }?.refreshPolicy.mode
+                    ?? ViewRefreshPolicy().mode
+            },
+            set: { mode in
+                updateRefreshPolicy(id) { $0.mode = mode }
+            }
+        )
+    }
+
+    private func refreshIntBinding(
+        for id: String,
+        keyPath: WritableKeyPath<ViewRefreshPolicy, Int>
+    ) -> Binding<Int> {
+        Binding(
+            get: {
+                model.draft?.views.first { $0.id == id }?.refreshPolicy[keyPath: keyPath]
+                    ?? ViewRefreshPolicy()[keyPath: keyPath]
+            },
+            set: { value in
+                updateRefreshPolicy(id) { $0[keyPath: keyPath] = value }
+            }
+        )
+    }
+
+    private var blockerRulesEditor: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ruleField("Stale after hours", keyPath: \.staleHours)
+            ruleField("Unassigned review hours", keyPath: \.unassignedReviewHours)
+            Toggle("Treat drafts as blocked", isOn: rulesBinding(\.treatDraftAsBlocked))
+            Toggle("Exclude weekends from staleness", isOn: rulesBinding(\.excludeWeekendsForStaleness))
+            Toggle("Ignore bot-only threads", isOn: rulesBinding(\.ignoreBotOnlyThreads))
+            Toggle("Treat optional CI failures as blocked", isOn: rulesBinding(\.treatOptionalCIFailureAsBlocked))
+            Toggle("Allow ready without review", isOn: rulesBinding(\.allowReadyWithoutReview))
+        }
+        .padding(.top, 6)
+    }
+
+    private func ruleField(_ title: String, keyPath: WritableKeyPath<BlockerRules, Int>) -> some View {
+        TextField(
+            title,
+            value: Binding(
+                get: { model.draft?.advanced.defaultBlockerRules[keyPath: keyPath] ?? 0 },
+                set: { value in model.updateDraft { $0.advanced.defaultBlockerRules[keyPath: keyPath] = max(1, value) } }
+            ),
+            format: .number
+        )
+    }
+
+    private var presetBinding: Binding<BlockerRulesPreset> {
+        Binding(
+            get: {
+                guard let rules = model.draft?.advanced.defaultBlockerRules else { return .standard }
+                return BlockerRulesPreset.allCases.first {
+                    ProfileEditTransaction.rules(for: $0, current: rules).staleHours == rules.staleHours
+                        && ProfileEditTransaction.rules(for: $0, current: rules).unassignedReviewHours == rules.unassignedReviewHours
+                } ?? .standard
+            },
+            set: { preset in
+                model.updateDraft {
+                    $0.advanced.defaultBlockerRules = ProfileEditTransaction.rules(
+                        for: preset,
+                        current: $0.advanced.defaultBlockerRules
+                    )
+                }
+            }
+        )
+    }
+
+    private func rulesBinding<Value>(_ keyPath: WritableKeyPath<BlockerRules, Value>) -> Binding<Value> {
+        Binding(
+            get: { model.draft?.advanced.defaultBlockerRules[keyPath: keyPath] ?? BlockerRules()[keyPath: keyPath] },
+            set: { value in model.updateDraft { $0.advanced.defaultBlockerRules[keyPath: keyPath] = value } }
+        )
+    }
+
+    private func basicBinding<Value>(_ keyPath: WritableKeyPath<ProfileBasics, Value>) -> Binding<Value> {
+        Binding(
+            get: { model.draft?.basics[keyPath: keyPath] ?? ProfileEditTransaction.draft(for: model.selectedProfile ?? Profile(id: "", name: "", kind: .personal), revision: 0).basics[keyPath: keyPath] },
+            set: { value in model.updateDraft { $0.basics[keyPath: keyPath] = value } }
+        )
+    }
+
+    private func optionalBinding(_ keyPath: WritableKeyPath<ProfileBasics, String?>) -> Binding<String> {
+        Binding(
+            get: { model.draft?.basics[keyPath: keyPath] ?? "" },
+            set: { value in
+                model.updateDraft { $0.basics[keyPath: keyPath] = value.isEmpty ? nil : value }
+            }
+        )
+    }
+
+    private func teamBinding<Value>(
+        _ keyPath: WritableKeyPath<TeamContext, Value>,
+        fallback: Value
+    ) -> Binding<Value> {
+        Binding(
+            get: { model.draft?.team?.context[keyPath: keyPath] ?? fallback },
+            set: { value in updateTeam(model.draft?.team?.context ?? TeamContext(memberSource: .manual)) { $0[keyPath: keyPath] = value } }
+        )
+    }
+
+    private func inactiveBinding<Value>(
+        _ keyPath: WritableKeyPath<InactiveBehavior, Value>,
+        fallback: Value
+    ) -> Binding<Value> {
+        Binding(
+            get: { model.draft?.advanced.inactiveBehavior[keyPath: keyPath] ?? fallback },
+            set: { value in model.updateDraft { $0.advanced.inactiveBehavior[keyPath: keyPath] = value } }
+        )
+    }
+
+    private func teamIntBinding(
+        _ keyPath: WritableKeyPath<TeamContext, Int>,
+        fallback: Int
+    ) -> Binding<Int> {
+        Binding(
+            get: { model.draft?.team?.context[keyPath: keyPath] ?? fallback },
+            set: { value in updateTeam(model.draft?.team?.context ?? TeamContext(memberSource: .manual)) { $0[keyPath: keyPath] = max(1, value) } }
+        )
+    }
+
+    private func teamStringBinding(
+        _ keyPath: WritableKeyPath<TeamContext, String>,
+        fallback: String
+    ) -> Binding<String> {
+        Binding(
+            get: { model.draft?.team?.context[keyPath: keyPath] ?? fallback },
+            set: { value in updateTeam(model.draft?.team?.context ?? TeamContext(memberSource: .manual)) { $0[keyPath: keyPath] = value } }
+        )
+    }
+
+    private var badgeIDsBinding: Binding<String> {
+        Binding(
+            get: { model.draft?.advanced.badgePolicy?.includeViewIds.joined(separator: ", ") ?? "" },
+            set: { value in
+                model.updateDraft {
+                    var policy = $0.advanced.badgePolicy ?? BadgePolicy()
+                    policy.includeViewIds = value.split(whereSeparator: { ", \n\t".contains($0) }).map(String.init)
+                    $0.advanced.badgePolicy = policy
+                }
+            }
+        )
+    }
+
+    private func slaBinding(_ login: String, context: TeamContext) -> Binding<Int?> {
+        Binding(
+            get: {
+                context.memberOverrides.first { $0.key.caseInsensitiveCompare(login) == .orderedSame }?.value.slaHours
+            },
+            set: { value in
+                updateTeam(context) { team in
+                    let key = team.memberOverrides.keys.first { $0.caseInsensitiveCompare(login) == .orderedSame } ?? login
+                    var override = team.memberOverrides[key] ?? MemberOverride()
+                    override.slaHours = value
+                    team.memberOverrides[key] = override
+                }
+            }
+        )
+    }
+
+    private func updateTeam(_ original: TeamContext, _ change: (inout TeamContext) -> Void) {
+        var context = original
+        change(&context)
+        model.updateDraft { $0.team = TeamDraft(context: context) }
+    }
+
+    private func setTeamOrganization(_ organization: String, context: TeamContext) {
+        updateTeam(context) { team in
+            var cache = team.githubTeam ?? GitHubTeamCache(org: "", slug: "")
+            if cache.org.caseInsensitiveCompare(organization) != .orderedSame {
+                cache = GitHubTeamCache(org: organization, slug: cache.slug)
+            }
+            cache.org = organization
+            team.githubTeam = cache
+        }
+    }
+
+    private func setTeamSlug(_ slug: String, context: TeamContext) {
+        updateTeam(context) { team in
+            var cache = team.githubTeam ?? GitHubTeamCache(org: "", slug: "")
+            if cache.slug.caseInsensitiveCompare(slug) != .orderedSame {
+                cache = GitHubTeamCache(org: cache.org, slug: slug)
+            }
+            cache.slug = slug
+            team.githubTeam = cache
+        }
+    }
+
+    private func addMember(_ raw: String, context: TeamContext) {
+        let login = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !login.isEmpty,
+              !context.members.contains(where: { $0.login.caseInsensitiveCompare(login) == .orderedSame }) else { return }
+        updateTeam(context) { $0.members.append(TeamMemberEntry(login: login)) }
+        newMember = ""
+    }
+
+    private func teamSyncSummary(_ cache: GitHubTeamCache?) -> String {
+        guard let cache else { return "Never synced." }
+        if let failure = cache.lastFailure {
+            return "Last attempt failed: \(failure.reason)"
+        }
+        guard let at = cache.lastSyncedAt else { return "Never synced." }
+        return "Last synced \(at.formatted(date: .abbreviated, time: .shortened)): \(cache.logins.count) members."
+    }
+
+    private func resolvedDisplay(_ context: TeamContext?) -> TeamMembersDisplay? {
+        guard let context else { return nil }
+        return TeamMembersDisplay(resolveTeamMembers(
+            context,
+            sync: TeamSyncOutcome.derive(lastFailure: context.githubTeam?.lastFailure, lastSyncedAt: context.githubTeam?.lastSyncedAt),
+            now: Date()
+        ))
+    }
+
+    private func requestSelect(_ id: String) {
+        guard id != model.selectedProfileID else { return }
+        guard model.hasUnsavedWork || viewsModel.hasUnsavedWork else {
+            model.selectProfile(id)
+            return
+        }
+        pendingProfileID = id
+        showSwitchConfirmation = true
+    }
+
+    private func finishProfileSwitch(_ answer: SettingsViewsLeaveGuard.Answer) {
+        guard let pendingProfileID else { return }
+        self.pendingProfileID = nil
+        switch answer {
+        case .save:
+            guard saveProfileDraft() else { return }
+        case .discard:
+            model.discard()
+            viewsModel.reload()
+        case .cancel:
+            return
+        }
+        if model.selectProfile(pendingProfileID) {
+            viewsModel.reload()
+        }
+    }
+
+    private func saveProfileDraft() -> Bool {
+        viewsModel.commitEditing()
+        guard viewsModel.editor == nil else { return false }
+        adoptViewsDraft()
+        guard model.save() else { return false }
+        viewsModel.reload()
+        return true
     }
 }
