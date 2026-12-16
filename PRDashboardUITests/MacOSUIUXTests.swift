@@ -1417,8 +1417,8 @@ final class MacOSUIUXTests: XCTestCase {
             "Typing a state back into the query has to select it in the form")
     }
 
-    func testSettingsFivePagesAndWindowReuseResetNavigation() {
-        // Point the Team page's roster read at an empty directory: with no `profiles.json` the
+    func testSettingsSixPagesAndWindowReuseResetNavigation() {
+        // Point the Profiles page at an empty directory: with no `profiles.json` the
         // store derives the built-in personal profile, so the page's landmark is the same on
         // any machine (CI included) instead of following a human's real profiles.
         let profilesDir = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -1434,15 +1434,9 @@ final class MacOSUIUXTests: XCTestCase {
         // accessibility element covering the root reads 12pt short on macOS 26 and
         // intercepts hit testing, so it cannot serve as the measurement here.
         let pages: [(String, String)] = [
-            ("general", "settings-launch-at-login"),
-            // Profiles comes straight after General in `SettingsTab.allCases`. It has its own
-            // landmark so the arrow walk below does not skip it and land on Pull Requests' page.
             ("profiles", "settings-profiles-new"),
+            ("general", "settings-launch-at-login"),
             ("pullRequests", "settings-show-drafts"),
-            // The Team tab sits between Views and Alerts in `SettingsTab.allCases`, so it must be
-            // in the walk: the arrow-key section below presses ↓ once per entry and would land on
-            // Team when it expects Alerts without this row.
-            ("views", "settings-views-reload"), ("team", "settings-team-members-profile"),
             ("alerts", "settings-enable-notifications"), ("integrations", "settings-jira"),
             ("advanced", "settings-show-onboarding-again")
         ]
@@ -1459,7 +1453,7 @@ final class MacOSUIUXTests: XCTestCase {
         // The arrow walk below is only load-bearing because the loop above proved each
         // landmark belongs to one page. Delete that guard and these statements fall back
         // to always-true, since any page could satisfy the next landmark.
-        selectSettingsPage(app, rawValue: "general")
+        selectSettingsPage(app, rawValue: "profiles")
         for (_, landmark) in pages.dropFirst() {
             app.typeKey(.downArrow, modifierFlags: [])
             XCTAssertTrue(element(app, landmark).waitForExistence(timeout: 5),

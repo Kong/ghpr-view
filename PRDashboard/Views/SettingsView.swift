@@ -9,14 +9,22 @@ enum SettingsWindowMetrics {
 
 /// Settings pages. Add a preference to an existing page unless it is its own product surface.
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case general
     case profiles
+    case general
     case pullRequests
-    case views
-    case team
     case alerts
     case integrations
     case advanced
+    case views
+    case team
+
+    static var allCases: [SettingsTab] {
+        [.profiles, .general, .pullRequests, .alerts, .integrations, .advanced]
+    }
+
+    static var globalCases: [SettingsTab] {
+        [.general, .pullRequests, .alerts, .integrations, .advanced]
+    }
 
     var id: String { rawValue }
 
@@ -53,6 +61,7 @@ final class SettingsNavigation: ObservableObject {
     /// Created once per Settings window: the Views draft has to survive a tab switch, and the
     /// window's own Save and red button have to reach the very same model.
     private var storedViewsModel: SettingsViewsModel?
+    private var storedViewsProfileID: String?
 
     func viewsModel(
         previewProvider: SettingsViewsModel.PreviewProvider?,
@@ -61,10 +70,13 @@ final class SettingsNavigation: ObservableObject {
         milestoneOrganizations: SettingsViewsModel.OrganizationSuggestionProvider? = nil,
         milestoneRepositories: SettingsViewsModel.RepositorySuggestionProvider? = nil,
         directory: InputDirectory? = nil,
+        profileID: String? = nil,
         onSaved: (() -> Void)?,
         replacingStored: Bool = false
     ) -> SettingsViewsModel {
-        if !replacingStored, let storedViewsModel { return storedViewsModel }
+        if !replacingStored,
+           storedViewsProfileID == profileID,
+           let storedViewsModel { return storedViewsModel }
         let model = SettingsViewsModel(
             previewProvider: previewProvider,
             milestoneResolver: milestoneResolver,
@@ -72,9 +84,11 @@ final class SettingsNavigation: ObservableObject {
             milestoneOrganizations: milestoneOrganizations,
             milestoneRepositories: milestoneRepositories,
             directory: directory,
+            profileID: profileID,
             onSaved: onSaved
         )
         storedViewsModel = model
+        storedViewsProfileID = profileID
         return model
     }
 
@@ -88,7 +102,10 @@ final class SettingsNavigation: ObservableObject {
 
     /// Called when the Settings window goes away: the next visit must read the file again rather
     /// than inherit whatever the last visit's draft happened to be.
-    func releaseViewsModel() { storedViewsModel = nil }
+    func releaseViewsModel() {
+        storedViewsModel = nil
+        storedViewsProfileID = nil
+    }
 
     /// A one-shot request from Team Ops' setup guide to apply the Team recommended preset to a
     /// Team profile's Views draft. It names the profile that asked: the Settings window pins the
@@ -337,10 +354,12 @@ enum ProfileSettingsRouteGuard {
 }
 
 extension ProfileSettingsSection {
-    /// The old page each profile section stands in for until Settings is consolidated.
+    /// The old page each profile section used to live on. The consolidated Settings window
+    /// decides where a route lands from `ProfileSettingsRoute.settingsTab`; this mapping keeps
+    /// the legacy route-receipt assertions honest.
     var legacyTab: SettingsTab {
         switch self {
-        case .basicAndTeam: return .profiles
+        case .basicAndTeam, .advanced: return .profiles
         case .viewsAndMenuBar: return .views
         }
     }
@@ -887,6 +906,8 @@ struct SettingsContent: View {
     /// The Profiles page. Its list is re-read whenever the page is selected, so a profile created by
     /// the CLI or another window shows up without reopening Settings.
     @StateObject private var profileSettings = ProfileSettingsModel()
+    @StateObject private var profilesWorkspace = ProfilesSettingsWorkspaceModel()
+    @State private var profileSection: ProfileSettingsSection = .basicAndTeam
     @State private var pendingProfileRouteConfirmation: ProfileSettingsRouteRequest?
     @State private var profileRouteDraftOwner: ProfileSettingsRouteGuard.DraftOwner?
     @State private var showProfileRouteConfirmation = false
@@ -925,10 +946,19 @@ struct SettingsContent: View {
     var body: some View {
         HStack(spacing: 0) {
             List(selection: sidebarSelection) {
-                ForEach(SettingsTab.allCases) { tab in
-                    Label(tab.title, systemImage: tab.symbol)
-                        .tag(tab)
-                        .accessibilityIdentifier("settings-page-\(tab.rawValue)")
+                Section {
+                    ForEach([SettingsTab.profiles]) { tab in
+                        Label(tab.title, systemImage: tab.symbol)
+                            .tag(tab)
+                            .accessibilityIdentifier("settings-page-\(tab.rawValue)")
+                    }
+                }
+                Section("Global") {
+                    ForEach(SettingsTab.globalCases) { tab in
+                        Label(tab.title, systemImage: tab.symbol)
+                            .tag(tab)
+                            .accessibilityIdentifier("settings-page-\(tab.rawValue)")
+                    }
                 }
             }
             .listStyle(.sidebar)
@@ -953,26 +983,19 @@ struct SettingsContent: View {
                             showLeaveConfirmation = true
                         } else {
                             navigation.discardViews()
+                            profilesWorkspace.discard()
+                            viewsModel?.reload()
                             actions.cancel()
                         }
                     }
                         .keyboardShortcut(.cancelAction)
                     Spacer()
                     Button("Save") {
-                        // One Save for the whole window, and it is synchronous: the Views catalog
-                        // and the team roster live in the same file, so they are written by one
-                        // transaction, and a refusal keeps the person on the page that refused it
-                        // with the drafts still in hand.
-                        if let refused = SettingsWindowSave(views: viewsModel, team: teamMembers).run() {
-                            navigation.tab = refused
-                            return
-                        }
+                        guard saveAllProfileSettingsWork() else { return }
                         actions.save(draft)
                     }
                         .keyboardShortcut(.defaultAction)
                         .buttonStyle(.borderedProminent)
-                        // An open profile form owns Return: the window Save waits until the form is
-                        // finished, so it can never close the window over unsaved profile input.
                         .disabled(showPATSwitchSheet || profileSettings.form != nil)
                         .accessibilityIdentifier("settings-window-save")
                 }
@@ -987,6 +1010,15 @@ struct SettingsContent: View {
             // entering loads the list (or keeps the form already being filled), leaving drops it.
             if tab == .profiles {
                 profileSettings.show()
+                let hadWorkspaceDraft = profilesWorkspace.hasUnsavedWork
+                profilesWorkspace.show()
+                if viewsModel?.editingProfileID != profilesWorkspace.selectedProfileID {
+                    if let selectedProfileID = profilesWorkspace.selectedProfileID {
+                        selectWorkspaceProfile(selectedProfileID)
+                    }
+                } else if !hadWorkspaceDraft {
+                    viewsModel?.reload()
+                }
             } else {
                 profileSettings.leavePage()
             }
@@ -998,10 +1030,12 @@ struct SettingsContent: View {
             handlePendingProfileSettingsRoute()
         }
         .onAppear {
-            let model = makeViewsModel()
+            let model = makeViewsModel(profileID: profilesWorkspace.selectedProfileID)
             // The Team page reads and writes the same profiles file, so its fetch entry point is
             // handed over here rather than found by the page itself.
             teamMembers.refresher = teamRosterRefresher
+            profilesWorkspace.rosterRefresher = teamRosterRefresher
+            profilesWorkspace.onRosterCommitted = onSavedViewsChanged
             // Its Organization and Team fields read the same account directories the milestone
             // editor does — one session cache, not a second one per page.
             teamMembers.directory = directory
@@ -1009,16 +1043,29 @@ struct SettingsContent: View {
             // Same reasoning for its text fields: one read of local state per window, not a
             // request per keystroke.
             teamMembers.candidateSource = inputCandidates?() ?? InputCandidateSource()
-            navigation.hasUnsavedProfileWork = { profileSettings.hasUnsavedWork }
-            navigation.saveProfileWork = {
-                guard profileSettings.form != nil else { return true }
-                profileSettings.saveForm()
-                return profileSettings.form == nil
+            navigation.hasUnsavedProfileWork = {
+                profileSettings.form != nil
+                    || profileSettings.hasUnsavedWork
+                    || (profileSettings.form == nil && profilesWorkspace.hasUnsavedWork)
             }
-            navigation.discardProfileWork = { profileSettings.cancelForm() }
+            navigation.saveProfileWork = {
+                if profileSettings.form != nil {
+                    guard let profileID = profileSettings.saveForm() else { return false }
+                    profilesWorkspace.reload(selecting: profileID)
+                    selectWorkspaceProfile(profileID)
+                    return true
+                }
+                return saveAllProfileSettingsWork()
+            }
+            navigation.discardProfileWork = {
+                profileSettings.cancelForm()
+                profilesWorkspace.discard()
+                viewsModel?.reload()
+            }
             // The Profiles page writes the same file; the app is told so its accent bar and status
             // menu follow a create, edit or import without waiting for a restart.
             profileSettings.adoptCommittedProfiles = adoptCommittedProfiles
+            profilesWorkspace.adoptCommittedProfiles = adoptCommittedProfiles
             if navigation.tab == .profiles { profileSettings.show() }
             installViewsModel(model)
             RecommendedViewsApplyHandler.handle(navigation, model: viewsModel)
@@ -1058,7 +1105,10 @@ struct SettingsContent: View {
         })
     }
 
-    private func makeViewsModel(replacingStored: Bool = false) -> SettingsViewsModel {
+    private func makeViewsModel(
+        replacingStored: Bool = false,
+        profileID: String? = nil
+    ) -> SettingsViewsModel {
         navigation.viewsModel(
             previewProvider: savedViewsPreview,
             milestoneResolver: milestoneResolver,
@@ -1066,6 +1116,7 @@ struct SettingsContent: View {
             milestoneOrganizations: milestoneOrganizations,
             milestoneRepositories: milestoneRepositories,
             directory: directory,
+            profileID: profileID ?? profilesWorkspace.selectedProfileID,
             onSaved: onSavedViewsChanged,
             replacingStored: replacingStored
         )
@@ -1075,12 +1126,17 @@ struct SettingsContent: View {
         viewsModel = model
         viewsLeave.isDirty = { navigation.hasUnsavedWindowWork }
         navigation.hasUnsavedWorkspaceWork = {
-            model.hasUnsavedWork || teamMembers.hasChanges
+            profilesWorkspace.hasUnsavedWork || model.hasUnsavedWork || teamMembers.hasChanges
         }
         navigation.saveWorkspaceWork = {
-            SettingsWindowSave(views: model, team: teamMembers).run()
+            if profilesWorkspace.hasUnsavedWork || model.hasUnsavedWork {
+                guard !teamMembers.hasChanges, saveProfileWorkspaceDraft() else { return .profiles }
+                return nil
+            }
+            return SettingsWindowSave(views: model, team: teamMembers).run()
         }
         navigation.discardWorkspaceWork = {
+            profilesWorkspace.discard()
             model.discardEverything()
             teamMembers.discard()
         }
@@ -1089,6 +1145,63 @@ struct SettingsContent: View {
         // still does. Reinstall when a profile switch replaces the Views draft owner.
         SettingsWindowSave.installReceipts(views: model, team: teamMembers, profiles: profileSettings)
         SettingsWindowSave.installRosterRefresh(team: teamMembers, onSavedViewsChanged: onSavedViewsChanged)
+        let viewsURL = model.profilesFileURL
+        let teamURL = teamMembers.profilesFileURL
+        let profilesURL = profilesWorkspace.profilesFileURL
+        profilesWorkspace.onOwnWrite = { [weak model, weak teamMembers, weak profileSettings] before, written in
+            if SettingsViewsModel.sameProfilesFile(profilesURL, teamURL) {
+                teamMembers?.adoptOwnWrite(from: before, to: written)
+            }
+            if SettingsViewsModel.sameProfilesFile(profilesURL, viewsURL) {
+                model?.adoptOwnWrite(from: before, to: written)
+            }
+            if SettingsViewsModel.sameProfilesFile(profilesURL, profileSettings?.profilesFileURL) {
+                profileSettings?.adoptOwnWrite(from: before, to: written)
+            }
+        }
+    }
+
+    private func saveProfileWorkspaceDraft() -> Bool {
+        guard let viewsModel else { return profilesWorkspace.save() }
+        if viewsModel.editingProfileID == profilesWorkspace.selectedProfileID {
+            viewsModel.commitEditing()
+            guard viewsModel.editor == nil else { return false }
+            profilesWorkspace.updateDraft { $0.views = viewsModel.draft }
+        }
+        guard !teamMembers.hasChanges else { return false }
+        guard profilesWorkspace.save() else { return false }
+        viewsModel.reload()
+        return true
+    }
+
+    private func saveAllProfileSettingsWork() -> Bool {
+        if profileSettings.form != nil {
+            guard let profileID = profileSettings.saveForm() else { return false }
+            profilesWorkspace.reload(selecting: profileID)
+            selectWorkspaceProfile(profileID)
+            return true
+        }
+        let profileDraftIsDirty = profilesWorkspace.hasUnsavedWork || viewsModel?.hasUnsavedWork == true
+        if profileDraftIsDirty {
+            guard !teamMembers.hasChanges else {
+                showProfileSettingsRouteNotice(
+                    "The Profiles workspace and older Team page have separate drafts. Save or discard them separately."
+                )
+                return false
+            }
+            guard saveProfileWorkspaceDraft() else { return false }
+        }
+        guard let refused = SettingsWindowSave(
+            views: profileDraftIsDirty ? nil : viewsModel,
+            team: teamMembers
+        ).run() else { return true }
+        navigation.tab = refused
+        return false
+    }
+
+    private func selectWorkspaceProfile(_ profileID: String) {
+        let model = makeViewsModel(replacingStored: true, profileID: profileID)
+        installViewsModel(model)
     }
 
     private func handlePendingProfileSettingsRoute(using draftModel: SettingsViewsModel? = nil) {
@@ -1113,28 +1226,26 @@ struct SettingsContent: View {
         case .manageProfilesWithoutTarget:
             break
         }
-        guard let viewsModel = draftModel ?? self.viewsModel else { return }
-        if case .profile(let profileID) = target,
-           route.section == .viewsAndMenuBar,
-           (route.intent == .applyRecommendedViews || viewsModel.editingProfileID != nil),
-           viewsModel.editingProfileID != profileID {
+        guard (draftModel ?? self.viewsModel) != nil else { return }
+        let decision = ProfileSettingsRouteGuard.decision(
+            profileFormIsDirty: profileSettings.form != nil,
+            viewsAreDirty: profilesWorkspace.hasUnsavedWork
+                || (draftModel ?? viewsModel)?.hasUnsavedWork == true,
+            teamIsDirty: teamMembers.hasChanges
+        )
+        if (profilesWorkspace.hasUnsavedWork || (draftModel ?? viewsModel)?.hasUnsavedWork == true)
+            && teamMembers.hasChanges {
             cancelProfileSettingsRoute(
                 request,
-                notice: "The Views draft belongs to another profile. It was left unchanged; reopen Settings for the requested profile and try again."
+                notice: "The Profiles workspace and older Team page have separate drafts. Save or discard them before trying this shortcut again."
             )
             return
         }
-
-        let decision = ProfileSettingsRouteGuard.decision(
-            profileFormIsDirty: profileSettings.hasUnsavedWork,
-            viewsAreDirty: viewsModel.hasUnsavedWork,
-            teamIsDirty: teamMembers.hasChanges
-        )
         switch decision {
         case .multipleDrafts:
             cancelProfileSettingsRoute(
                 request,
-                notice: "These older Settings pages cannot save all of these drafts together. Save or discard each page, then try again."
+                notice: "The profile form and Profiles workspace have separate drafts. Save or discard them before trying this shortcut again."
             )
         case .confirm(let owner):
             pendingProfileRouteConfirmation = request
@@ -1181,68 +1292,61 @@ struct SettingsContent: View {
         case .manageProfilesWithoutTarget:
             navigation.consumeProfileSettingsRoute(request)
             profileSettings.show()
-            navigation.tab = .profiles
+            profileSection = route.workspaceSection
+            navigation.tab = route.settingsTab
             return
         case .profile(let profileID):
-            landProfileSettingsRoute(request, profileID: profileID, viewsModel: viewsModel)
+            landProfileSettingsRoute(request, profileID: profileID)
         }
     }
 
     private func landProfileSettingsRoute(
         _ request: ProfileSettingsRouteRequest,
-        profileID: String,
-        viewsModel: SettingsViewsModel?
+        profileID: String
     ) {
         let route = request.route
-        guard navigation.activeProfileID() == profileID else {
+        guard navigation.profileExists(profileID),
+              navigation.activeProfileID() == profileID else {
             cancelProfileSettingsRoute(
                 request,
-                notice: "The active profile changed before Settings opened. Nothing was changed; try again."
+                notice: ProfileSettingsRouting.unavailableMessage(for: route)
             )
             return
         }
-        guard let viewsModel else { return }
-
-        if profileSettings.form != nil,
-           route.section != .basicAndTeam || profileSettings.editingID != profileID {
-            profileSettings.cancelForm()
+        if profilesWorkspace.selectedProfileID != profileID {
+            guard profilesWorkspace.selectProfile(profileID) else {
+                cancelProfileSettingsRoute(request, notice: ProfileSettingsRouting.unavailableMessage(for: route))
+                return
+            }
+            selectWorkspaceProfile(profileID)
+        } else if viewsModel?.editingProfileID != profileID {
+            selectWorkspaceProfile(profileID)
         }
-
-        if route.section == .viewsAndMenuBar,
-           let editingProfileID = viewsModel.editingProfileID,
-           editingProfileID != profileID {
+        guard let targetViewsModel = viewsModel,
+              targetViewsModel.editingProfileID == profileID else {
             cancelProfileSettingsRoute(
                 request,
-                notice: "The Views draft belongs to another profile. It was left unchanged; reopen Settings for the requested profile and try again."
+                notice: "The requested profile's draft is unavailable. Nothing was changed; try again."
             )
             return
         }
 
         if route.intent == .applyRecommendedViews {
-            guard viewsModel.editingProfileID == profileID,
-                  let preset = route.recommendedPreset else {
-                cancelProfileSettingsRoute(
-                    request,
-                    notice: "The requested profile's Views draft is unavailable. Nothing was changed; try again."
-                )
-                return
-            }
-            navigation.requestApplyRecommendedViews(profileID: profileID, preset: preset)
-            guard case .applied = RecommendedViewsApplyHandler.handle(navigation, model: viewsModel) else {
+            guard let preset = route.recommendedPreset,
+                  targetViewsModel.applyRecommendedViews(preset: preset) else {
                 cancelProfileSettingsRoute(
                     request,
                     notice: "Recommended views could not be applied to the requested profile."
                 )
                 return
             }
+            profilesWorkspace.updateDraft { $0.views = targetViewsModel.draft }
         }
 
+        profileSection = route.workspaceSection
         navigation.consumeProfileSettingsRoute(request)
-        if route.section == .basicAndTeam {
-            profileSettings.show()
-            if route.intent == .editTeam { teamMembers.revisit() }
-        }
-        navigation.tab = route.legacyTab
+        profileSettings.show()
+        navigation.tab = route.settingsTab
     }
 
     private func cancelProfileSettingsRoute(
@@ -1266,19 +1370,27 @@ struct SettingsContent: View {
         let destination = viewsLeave.answer(answer)
         guard let destination else { return }
 
+        let workspaceIsDirty = profilesWorkspace.hasUnsavedWork || viewsModel?.hasUnsavedWork == true
         let decision = ProfileSettingsRouteGuard.decision(
-            profileFormIsDirty: profileSettings.hasUnsavedWork,
-            viewsAreDirty: viewsModel?.hasUnsavedWork == true,
+            profileFormIsDirty: profileSettings.form != nil,
+            viewsAreDirty: workspaceIsDirty,
             teamIsDirty: teamMembers.hasChanges
         )
+        if (profileSettings.form != nil && (workspaceIsDirty || teamMembers.hasChanges))
+            || (workspaceIsDirty && teamMembers.hasChanges) {
+            showProfileSettingsRouteNotice(
+                "These Settings drafts cannot be committed as one change. Save or discard them separately, then try again."
+            )
+            return
+        }
         switch answer {
         case .save:
             switch decision {
             case .proceed:
                 break
             case .confirm(let owner):
-                if let refused = saveLegacyDraft(owner) {
-                    navigation.tab = refused
+                if !saveLegacyDraft(owner) {
+                    if owner == .workspacePages { navigation.tab = .profiles }
                     return
                 }
             case .multipleDrafts:
@@ -1312,12 +1424,12 @@ struct SettingsContent: View {
         }
     }
 
-    private func saveLegacyDraft(_ owner: ProfileSettingsRouteGuard.DraftOwner) -> SettingsTab? {
+    private func saveLegacyDraft(_ owner: ProfileSettingsRouteGuard.DraftOwner) -> Bool {
         switch owner {
         case .profileForm:
-            return navigation.saveProfileWork() ? nil : .profiles
+            return navigation.saveProfileWork()
         case .workspacePages:
-            return navigation.saveWorkspaceWork()
+            return navigation.saveWorkspaceWork() == nil
         }
     }
 
@@ -1330,30 +1442,47 @@ struct SettingsContent: View {
         }
     }
 
+    @ViewBuilder
     private var settingsForm: some View {
-        Form {
-            switch navigation.tab {
-            case .general:
-                generalSettings
-            case .pullRequests:
-                pullRequestSettings
-            case .views:
-                if let viewsModel {
-                    SettingsViewsSection(model: viewsModel)
-                }
-            case .team:
-                TeamMembersSettingsPage(model: teamMembers)
-            case .profiles:
-                ProfilesSettingsPage(model: profileSettings)
-            case .alerts:
-                alertSettings
-            case .integrations:
-                integrationSettings
-            case .advanced:
-                advancedSettings
+        if navigation.tab == .profiles {
+            if let viewsModel {
+                ProfilesSettingsWorkspace(
+                    model: profilesWorkspace,
+                    packageModel: profileSettings,
+                    viewsModel: viewsModel,
+                    section: $profileSection,
+                    inputCandidates: inputCandidates?() ?? InputCandidateSource(),
+                    directory: directory,
+                    onProfileSelected: selectWorkspaceProfile
+                )
+            } else {
+                ProgressView()
             }
+        } else {
+            Form {
+                switch navigation.tab {
+                case .general:
+                    generalSettings
+                case .pullRequests:
+                    pullRequestSettings
+                case .views:
+                    if let viewsModel {
+                        SettingsViewsSection(model: viewsModel)
+                    }
+                case .team:
+                    TeamMembersSettingsPage(model: teamMembers)
+                case .profiles:
+                    EmptyView()
+                case .alerts:
+                    alertSettings
+                case .integrations:
+                    integrationSettings
+                case .advanced:
+                    advancedSettings
+                }
+            }
+            .formStyle(.grouped)
         }
-        .formStyle(.grouped)
     }
     @ViewBuilder
     private var generalSettings: some View {
@@ -2485,9 +2614,10 @@ final class SettingsViewsModel: ObservableObject {
         milestoneOrganizations: OrganizationSuggestionProvider? = nil,
         milestoneRepositories: RepositorySuggestionProvider? = nil,
         directory: InputDirectory? = nil,
+        profileID: String? = nil,
         onSaved: (() -> Void)? = nil
     ) {
-        self.store = store ?? Self.defaultStore()
+        self.store = store ?? Self.defaultStore(profileID: profileID)
         // An explicitly requested Debug fixture takes precedence over the wired app provider.
         self.previewProvider = Self.fixturePreviewProvider() ?? previewProvider
         self.milestoneResolver = milestoneResolver
@@ -2572,14 +2702,14 @@ final class SettingsViewsModel: ObservableObject {
     /// The shipped editor writes the profile's `views[]` in `profiles.json`. The profile the
     /// editor was opened for is pinned here, at open time, so a Save after switching to another
     /// profile still writes the profile the draft was edited under, not the one active at Save.
-    private static func defaultStore() -> any ViewsCatalogStore {
+    private static func defaultStore(profileID: String?) -> any ViewsCatalogStore {
         #if DEBUG
         if let path = ProcessInfo.processInfo.environment["GHPR_VIEWS_DIR"], !path.isEmpty {
             return SavedViewsStore(directory: URL(fileURLWithPath: path, isDirectory: true))
         }
         #endif
         let profileStore = ProfileStore()
-        let pinned = profileStore.snapshot().document.activeProfileID
+        let pinned = profileID ?? profileStore.snapshot().document.activeProfileID
         return ProfileViewsStore(store: profileStore, profileID: { pinned })
     }
 
@@ -3392,6 +3522,7 @@ struct SettingsViewsSection: View {
     /// Owned by the Settings window, not by this page: a draft has to outlive a tab switch, and the
     /// window's own Save and close button have to reach the same model.
     @ObservedObject var model: SettingsViewsModel
+    var isProfileTransaction = false
 
     var body: some View {
         Section("Saved Views") {
@@ -3411,11 +3542,13 @@ struct SettingsViewsSection: View {
                 Text("Started with the built-in views: \(problem)")
                     .foregroundStyle(.secondary)
             }
-            HStack {
-                Button("Apply Recommended Views") { model.applyRecommendedViews() }
-                    .disabled(model.isReadOnly)
-                    .help("Pin the recommended views for this profile in the menu bar")
-                    .accessibilityIdentifier("settings-views-apply-recommended")
+            if !isProfileTransaction {
+                HStack {
+                    Button("Apply Recommended Views") { model.applyRecommendedViews() }
+                        .disabled(model.isReadOnly)
+                        .help("Pin the recommended views for this profile in the menu bar")
+                        .accessibilityIdentifier("settings-views-apply-recommended")
+                }
             }
             pinnedPreview
             // Templates are not views: dropping one on a slot opens the editor, and the slot
@@ -3464,18 +3597,18 @@ struct SettingsViewsSection: View {
             ForEach(model.draft.filter { !$0.isBuiltin }, id: \.id) { view in
                 row(view)
             }
-            HStack {
-                Button("Save") { model.save() }
-                    .accessibilityIdentifier("settings-views-save")
-                    .disabled(!model.hasChanges || model.isReadOnly)
-                Button("Cancel") { model.cancel() }
-                    .accessibilityIdentifier("settings-views-cancel")
-                    .disabled(!model.hasChanges)
-                // The stale-save message asks the user to reload, so the page has to offer it:
-                // only this button throws the draft away, never the failure that reported it.
-                Button("Reload") { model.reload() }
-                    .help("Read the saved views again and discard the draft")
-                    .accessibilityIdentifier("settings-views-reload")
+            if !isProfileTransaction {
+                HStack {
+                    Button("Save") { model.save() }
+                        .accessibilityIdentifier("settings-views-save")
+                        .disabled(!model.hasChanges || model.isReadOnly)
+                    Button("Cancel") { model.cancel() }
+                        .accessibilityIdentifier("settings-views-cancel")
+                        .disabled(!model.hasChanges)
+                    Button("Reload") { model.reload() }
+                        .help("Read the saved views again and discard the draft")
+                        .accessibilityIdentifier("settings-views-reload")
+                }
             }
             HStack {
                 Button("New Search View") { model.beginNewView(kind: .search) }

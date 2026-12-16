@@ -360,6 +360,24 @@ final class RecommendedViewsTests: XCTestCase {
         )
     }
 
+    func testAllProfileSettingsEntrypointsLandInTheConsolidatedWorkspace() {
+        let profile = Profile(id: "team", name: "Team", kind: .team)
+        let document = ProfilesDocument(activeProfileID: profile.id, profiles: [profile])
+        let expected: [(ProfileSettingsIntent, ProfileSettingsSection)] = [
+            (.manageProfiles, .basicAndTeam),
+            (.editTeam, .basicAndTeam),
+            (.editViews, .viewsAndMenuBar),
+            (.applyRecommendedViews, .viewsAndMenuBar)
+        ]
+
+        for (intent, section) in expected {
+            let route = ProfileSettingsRouting.resolve(intent, in: document)
+            XCTAssertEqual(route.settingsTab, .profiles, "\(intent) opens the consolidated Profiles page")
+            XCTAssertEqual(route.workspaceSection, section, "\(intent) lands on its final section")
+            XCTAssertEqual(route.profileID, profile.id, "\(intent) keeps the click-time profile")
+        }
+    }
+
     func testProfileSettingsRouteGuardGroupsOldWorkspaceDraftsAndRefusesMixedDrafts() {
         XCTAssertEqual(
             ProfileSettingsRouteGuard.decision(
