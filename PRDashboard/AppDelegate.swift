@@ -778,13 +778,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             self?.profileStore.snapshot().document.activeProfileID
         }
         settingsNavigation.requestProfileSettingsRoute(route)
-        // A dangling active id still opens Settings: Manage Profiles lands on the management page
-        // with the diagnostic, and the profile-specific intents show a visible unavailable state
-        // instead of silently doing nothing.
-        openSettingsWindow(
-            viewModel: viewModel,
-            tab: route.hasTargetProfile ? settingsNavigation.tab : .profiles
-        )
+        // Routed navigation happens inside the window's own dirty-draft guard: an unavailable
+        // target shows its message on the page the person is already on, and Manage Profiles
+        // still reaches the management page through Save/Discard/Cancel when a draft is dirty.
+        openSettingsWindow(viewModel: viewModel, tab: settingsNavigation.tab)
     }
 
     private func openWorkspaceForActivity() {

@@ -184,11 +184,13 @@ final class SettingsNavigation: ObservableObject {
             cancelProfileSettingsRoute(request)
             return .cancelled
         }
-        guard let profileID = request.route.profileID, profileExists(profileID) else {
+        let route = request.route
+        let targetIsAvailable = route.profileID.map(profileExists) ?? false
+        if !targetIsAvailable, route.intent != .manageProfiles {
             cancelProfileSettingsRoute(request)
             return .profileUnavailable
         }
-        guard activeProfileID() == profileID else {
+        if targetIsAvailable, activeProfileID() != route.profileID {
             cancelProfileSettingsRoute(request)
             return .activeProfileChanged
         }
@@ -214,11 +216,12 @@ final class SettingsNavigation: ObservableObject {
         }
 
         guard pendingProfileSettingsRoute == request else { return .superseded }
-        guard let currentProfileID = request.route.profileID, profileExists(currentProfileID) else {
+        let targetStillAvailable = route.profileID.map(profileExists) ?? false
+        if !targetStillAvailable, route.intent != .manageProfiles {
             cancelProfileSettingsRoute(request)
             return .profileUnavailable
         }
-        guard activeProfileID() == currentProfileID else {
+        if targetStillAvailable, activeProfileID() != route.profileID {
             cancelProfileSettingsRoute(request)
             return .activeProfileChanged
         }
@@ -1091,28 +1094,28 @@ struct SettingsContent: View {
     private func handlePendingProfileSettingsRoute(using draftModel: SettingsViewsModel? = nil) {
         guard let request = navigation.pendingProfileSettingsRoute else { return }
         let route = request.route
-        guard case .profile(let profileID) = ProfileSettingsRouteGuard.target(
+        let target = ProfileSettingsRouteGuard.target(
             of: route,
             profileExists: navigation.profileExists
-        ) else {
-            if route.intent == .manageProfiles {
-                navigation.consumeProfileSettingsRoute(request)
-                navigation.tab = .profiles
-                profileSettings.show()
-            } else {
-                cancelProfileSettingsRoute(request, notice: ProfileSettingsRouting.targetUnavailableMessage)
-            }
+        )
+        switch target {
+        case .targetUnavailable:
+            cancelProfileSettingsRoute(request, notice: ProfileSettingsRouting.unavailableMessage(for: route))
             return
+        case .profile(let profileID):
+            guard navigation.activeProfileID() == profileID else {
+                cancelProfileSettingsRoute(
+                    request,
+                    notice: "The active profile changed before Settings opened. Nothing was changed; try again."
+                )
+                return
+            }
+        case .manageProfilesWithoutTarget:
+            break
         }
         guard let viewsModel = draftModel ?? self.viewsModel else { return }
-        guard navigation.activeProfileID() == profileID else {
-            cancelProfileSettingsRoute(
-                request,
-                notice: "The active profile changed before Settings opened. Nothing was changed; try again."
-            )
-            return
-        }
-        if route.section == .viewsAndMenuBar,
+        if case .profile(let profileID) = target,
+           route.section == .viewsAndMenuBar,
            (route.intent == .applyRecommendedViews || viewsModel.editingProfileID != nil),
            viewsModel.editingProfileID != profileID {
             cancelProfileSettingsRoute(
@@ -1153,7 +1156,7 @@ struct SettingsContent: View {
         case .proceed:
             finishProfileSettingsRoute(request)
         case .profileUnavailable:
-            showProfileSettingsRouteNotice(RecommendedViewsApplyHandler.removedMessage)
+            showProfileSettingsRouteNotice(ProfileSettingsRouting.unavailableMessage(for: request.route))
         case .activeProfileChanged:
             showProfileSettingsRouteNotice(
                 "The requested profile is no longer active. The current draft was left unchanged."
@@ -1168,19 +1171,29 @@ struct SettingsContent: View {
     private func finishProfileSettingsRoute(_ request: ProfileSettingsRouteRequest) {
         guard navigation.pendingProfileSettingsRoute == request else { return }
         let route = request.route
-        guard case .profile(let profileID) = ProfileSettingsRouteGuard.target(
+        switch ProfileSettingsRouteGuard.target(
             of: route,
             profileExists: navigation.profileExists
-        ) else {
-            if route.intent == .manageProfiles {
-                navigation.consumeProfileSettingsRoute(request)
-                navigation.tab = .profiles
-                profileSettings.show()
-            } else {
-                cancelProfileSettingsRoute(request, notice: ProfileSettingsRouting.targetUnavailableMessage)
-            }
+        ) {
+        case .targetUnavailable:
+            cancelProfileSettingsRoute(request, notice: ProfileSettingsRouting.unavailableMessage(for: route))
             return
+        case .manageProfilesWithoutTarget:
+            navigation.consumeProfileSettingsRoute(request)
+            profileSettings.show()
+            navigation.tab = .profiles
+            return
+        case .profile(let profileID):
+            landProfileSettingsRoute(request, profileID: profileID, viewsModel: viewsModel)
         }
+    }
+
+    private func landProfileSettingsRoute(
+        _ request: ProfileSettingsRouteRequest,
+        profileID: String,
+        viewsModel: SettingsViewsModel?
+    ) {
+        let route = request.route
         guard navigation.activeProfileID() == profileID else {
             cancelProfileSettingsRoute(
                 request,

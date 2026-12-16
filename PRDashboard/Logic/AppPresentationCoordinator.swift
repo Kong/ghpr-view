@@ -79,10 +79,19 @@ enum ProfileSettingsRouting {
         }
     }
 
-    /// Shown when a profile-specific entry is asked to open a target that no longer exists, so
-    /// the attempt ends visibly instead of doing nothing.
+    /// Shown when a profile-specific entry is asked to open a target while the document's active
+    /// id names no profile, so the attempt ends visibly instead of doing nothing.
     static let targetUnavailableMessage =
         "The active profile named in profiles.json no longer exists, so that profile section could not be opened. Open Manage Profiles to choose an active profile."
+
+    /// Shown when the profile captured at click time disappears before the route can land. Unlike
+    /// the dangling-active case, the document's active id may have become valid in the meantime.
+    static let requestedProfileUnavailableMessage =
+        "The requested profile is no longer available, so that profile section could not be opened. The active profile may have changed since you clicked; open Manage Profiles to choose a profile."
+
+    static func unavailableMessage(for route: ProfileSettingsRoute) -> String {
+        route.profileID == nil ? targetUnavailableMessage : requestedProfileUnavailableMessage
+    }
 
     static func legacyTab(for section: ProfileSettingsSection) -> SettingsTab {
         section.legacyTab

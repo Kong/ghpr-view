@@ -341,6 +341,23 @@ final class RecommendedViewsTests: XCTestCase {
             ProfileSettingsRouting.targetUnavailableMessage,
             "The active profile named in profiles.json no longer exists, so that profile section could not be opened. Open Manage Profiles to choose an active profile."
         )
+        XCTAssertEqual(
+            ProfileSettingsRouting.unavailableMessage(
+                for: ProfileSettingsRouting.resolve(.editViews, in: decodedDangling)
+            ),
+            ProfileSettingsRouting.targetUnavailableMessage
+        )
+        let deletedAfterClick = ProfileSettingsRoute(
+            intent: .editViews,
+            profileID: "team",
+            section: .viewsAndMenuBar,
+            recommendedPreset: nil
+        )
+        XCTAssertEqual(
+            ProfileSettingsRouting.unavailableMessage(for: deletedAfterClick),
+            ProfileSettingsRouting.requestedProfileUnavailableMessage,
+            "a target deleted after the click must not claim the active id is dangling"
+        )
     }
 
     func testProfileSettingsRouteGuardGroupsOldWorkspaceDraftsAndRefusesMixedDrafts() {
@@ -557,6 +574,45 @@ final class RecommendedViewsTests: XCTestCase {
         XCTAssertEqual(navigation.pendingProfileSettingsRoute, second)
         navigation.cancelProfileSettingsRoute(second)
         XCTAssertNil(navigation.pendingProfileSettingsRoute)
+    }
+
+    @MainActor
+    func testManageProfilesWithoutTargetStillSavesOrDiscardsADirtyDraftBeforeLanding() {
+        let navigation = SettingsNavigation()
+        navigation.profileExists = { _ in false }
+        var saves = 0
+        navigation.saveProfileWork = {
+            saves += 1
+            return true
+        }
+        let route = ProfileSettingsRoute(
+            intent: .manageProfiles,
+            profileID: nil,
+            section: .basicAndTeam,
+            recommendedPreset: nil
+        )
+        let request = navigation.requestProfileSettingsRoute(route)
+        XCTAssertEqual(
+            navigation.answerProfileSettingsRoute(request, owner: .profileForm, answer: .save),
+            .proceed,
+            "Manage Profiles may still reach its page after saving the open draft"
+        )
+        XCTAssertEqual(saves, 1)
+        XCTAssertEqual(navigation.pendingProfileSettingsRoute, request)
+
+        let specific = ProfileSettingsRoute(
+            intent: .applyRecommendedViews,
+            profileID: "team",
+            section: .viewsAndMenuBar,
+            recommendedPreset: .team
+        )
+        let deleted = navigation.requestProfileSettingsRoute(specific)
+        XCTAssertEqual(
+            navigation.answerProfileSettingsRoute(deleted, owner: .profileForm, answer: .discard),
+            .profileUnavailable
+        )
+        XCTAssertNil(navigation.pendingProfileSettingsRoute)
+        XCTAssertNil(navigation.pendingRecommendedViewsApply, "an unavailable target never queues a replay")
     }
 
     @MainActor
