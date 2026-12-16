@@ -275,6 +275,20 @@ final class NotificationTimelineTests: XCTestCase {
         XCTAssertFalse(event.wasSent)
     }
 
+    func testAFailureOnOneChannelAndASuppressionOnAnotherShowBoth() {
+        // The ledger keeps one row per channel and collapses a same-channel failure-plus-mute to the
+        // failure, so in production this shape means two different channels. The card must not drop
+        // either half: the one that failed, and the one a rule kept quiet.
+        let event = delivering([
+            (.macOS, .failed(message: "the notification centre refused the request")),
+            (.sound, .suppressed(.focusMute))
+        ])
+        XCTAssertEqual(event.deliveryStanding.failed.map(\.channel), [.macOS])
+        XCTAssertEqual(event.deliveryStanding.heldBack, .focusMute)
+        XCTAssertFalse(event.deliveryStanding.isObservationOnly)
+        XCTAssertFalse(event.wasSent)
+    }
+
     // MARK: - Filters
 
     func testBotsAndSelfAreHiddenByDefaultAndKeptOnRequest() {
