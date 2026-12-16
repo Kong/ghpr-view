@@ -429,6 +429,26 @@ final class ProfileStore {
         }
     }
 
+    func createProfile(
+        _ configuration: ProfileCreationConfiguration,
+        expectedRevision: UInt64
+    ) throws -> ProfilesSnapshot {
+        try mutate(expectedRevision: expectedRevision, materialiseWithoutChange: true) { current, _ in
+            let draft = ProfileDraft(
+                id: configuration.id,
+                name: configuration.name,
+                kind: configuration.kind,
+                members: configuration.teamContext?.members.map(\.login) ?? [],
+                views: configuration.views
+            )
+            let violations = draft.creationViolations(against: current.profiles)
+            guard violations.isEmpty else { throw ProfilesStoreError.invalidProfile(violations) }
+            var next = current
+            next.profiles.append(configuration.makeProfile())
+            return next
+        }
+    }
+
     /// Edit the fields a draft owns. Everything a draft does not carry — the identifier, the
     /// kind, the views, the roster, the badge policy — stays exactly as it is on disk, so editing
     /// a name cannot drop somebody's curated views.
@@ -456,6 +476,12 @@ final class ProfileStore {
             profile.notificationMode = draft.notificationMode
             next.profiles[index] = profile
             return next
+        }
+    }
+
+    func updateProfile(_ draft: ProfileEditDraft) throws -> ProfilesSnapshot {
+        try mutate(expectedRevision: draft.baseRevision, materialiseWithoutChange: true) { current, _ in
+            try ProfileEditTransaction.document(applying: draft, to: current)
         }
     }
 

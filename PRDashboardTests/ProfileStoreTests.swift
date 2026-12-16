@@ -1103,6 +1103,192 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertEqual(store.snapshot(), before)
     }
 
+    func testCreateProfileConfigurationPersistsCompleteViewsAndUnconfiguredTeam() throws {
+        let store = try seededStore()
+        let before = store.snapshot()
+        let releaseView = SavedViewDefinition(
+            id: "release-watch",
+            name: "Release Watch",
+            icon: "tag",
+            kind: .milestone,
+            source: SavedViewSource(milestone: MilestoneBinding(repo: "Kong/kong", title: "Next", number: 42)),
+            refreshPolicy: ViewRefreshPolicy(mode: .background, intervalSeconds: 600, maxItems: 80)
+        )
+        let configuration = ProfileCreationConfiguration(
+            id: "team-delivery",
+            name: "Team Delivery",
+            kind: .team,
+            icon: "person.3",
+            accent: "#0f0",
+            views: [releaseView],
+            badgePolicy: BadgePolicy(includeViewIds: ["release-watch"], countMode: .blockedOnly),
+            defaultBlockerRules: BlockerRules(staleHours: 72, unassignedReviewHours: 36),
+            notificationMode: .focusMute,
+            inactiveBehavior: InactiveBehavior(
+                polling: .continue,
+                badge: .include,
+                notifications: .allow
+            ),
+            teamContext: TeamContext(memberSource: .githubTeam)
+        )
+
+        let written = try store.createProfile(configuration, expectedRevision: before.revision)
+        let created = try XCTUnwrap(store.snapshot().document.profile(id: "team-delivery"))
+        XCTAssertEqual(created, written.document.profile(id: "team-delivery"))
+        XCTAssertEqual(created.kind, .team)
+        XCTAssertEqual(created.teamContext, TeamContext(memberSource: .githubTeam))
+        XCTAssertEqual(created.badgePolicy, configuration.badgePolicy)
+        XCTAssertEqual(created.defaultBlockerRules, configuration.defaultBlockerRules)
+        XCTAssertEqual(created.notificationMode, .focusMute)
+        XCTAssertEqual(created.inactiveBehavior, configuration.inactiveBehavior)
+        XCTAssertEqual(created.views.first { $0.id == "release-watch" }, releaseView)
+
+        var edit = ProfileEditTransaction.draft(for: created, revision: written.revision)
+        edit.basics.name = "Team Delivery Updated"
+        let outcome = try ProfileEditTransaction.save(edit, store: store)
+        let reread = try XCTUnwrap(outcome.written.document.profile(id: "team-delivery"))
+        XCTAssertEqual(outcome.before, written.revision)
+        XCTAssertEqual(outcome.after, outcome.written.revision)
+        XCTAssertEqual(reread.name, "Team Delivery Updated")
+        XCTAssertEqual(reread.teamContext, TeamContext(memberSource: .githubTeam))
+    }
+
+    func testUnifiedProfileEditCommitsEverySectionAndPreservesTeamOverrides() throws {
+        let store = try seededStore()
+        var document = store.snapshot().document
+        let view = SavedViewDefinition(
+            id: "release",
+            name: "Release",
+            kind: .search,
+            refreshPolicy: ViewRefreshPolicy(mode: .background, intervalSeconds: 300, maxItems: 40)
+        )
+        var context = try XCTUnwrap(document.profile(id: "kong-team")).teamContext
+        context?.memberOverrides["octocat"] = MemberOverride(displayName: "Octo", slaHours: 36)
+        document.profiles[1].views = [view]
+        document.profiles[1].teamContext = context
+        document.profiles[1].badgePolicy = BadgePolicy(includeViewIds: ["release"], countMode: .allOpen)
+        let seeded = try store.applyProfiles(document, expectedRevision: store.revision())
+        let target = try XCTUnwrap(seeded.document.profile(id: "kong-team"))
+        let other = try XCTUnwrap(seeded.document.profile(id: "personal-default"))
+        var draft = ProfileEditTransaction.draft(for: target, revision: seeded.revision)
+        XCTAssertEqual(ProfileEditTransaction.dirty(draft, against: target), .clean)
+
+        draft.basics.name = "Gateway Team"
+        draft.basics.accent = "#123456"
+        draft.team?.context.members.append(TeamMemberEntry(login: "new-member"))
+        draft.views[0].refreshPolicy = ViewRefreshPolicy(mode: .background, intervalSeconds: 900, maxItems: 90)
+        draft.advanced.badgePolicy = BadgePolicy(includeViewIds: ["release"], countMode: .blockedOnly)
+        draft.advanced.inactiveBehavior = InactiveBehavior(polling: .continue, badge: .include, notifications: .allow)
+        draft.advanced.defaultBlockerRules = BlockerRules(staleHours: 96, allowReadyWithoutReview: true)
+
+        XCTAssertEqual(
+            ProfileEditTransaction.dirty(draft, against: target),
+            .dirty([.basics, .team, .views, .advanced])
+        )
+        let outcome = try ProfileEditTransaction.save(draft, store: store)
+        let updated = try XCTUnwrap(outcome.written.document.profile(id: "kong-team"))
+
+        XCTAssertEqual(updated.name, "Gateway Team")
+        XCTAssertEqual(updated.accent, "#123456")
+        XCTAssertEqual(updated.views[0].refreshPolicy.intervalSeconds, 900)
+        XCTAssertEqual(updated.badgePolicy?.countMode, .blockedOnly)
+        XCTAssertEqual(updated.inactiveBehavior, draft.advanced.inactiveBehavior)
+        XCTAssertEqual(updated.defaultBlockerRules, draft.advanced.defaultBlockerRules)
+        XCTAssertEqual(updated.teamContext?.members.map(\.login), ["octocat", "hubot", "new-member"])
+        XCTAssertEqual(updated.teamContext?.memberOverrides["octocat"], MemberOverride(displayName: "Octo", slaHours: 36))
+        XCTAssertEqual(outcome.written.document.profile(id: "personal-default"), other)
+    }
+
+    func testUnifiedEditConflictAndDeletedTargetLeaveDraftAndFileUntouched() throws {
+        let store = try seededStore()
+        let original = try XCTUnwrap(store.snapshot().document.profile(id: "kong-team"))
+        var draft = ProfileEditTransaction.draft(for: original, revision: store.revision())
+        draft.basics.name = "Draft name"
+        draft.views.append(SavedViewDefinition(id: "draft-view", name: "Draft", kind: .search))
+        draft.advanced.defaultBlockerRules.staleHours = 72
+        let retainedDraft = draft
+
+        _ = try store.updateProfile(
+            id: "kong-team",
+            draft: ProfileDraft(id: "kong-team", name: "External name", kind: .team),
+            expectedRevision: store.revision()
+        )
+        let bytesAfterExternalWrite = try XCTUnwrap(fileBytes())
+        XCTAssertThrowsError(try ProfileEditTransaction.save(draft, store: store)) { error in
+            guard case ProfilesStoreError.revisionConflict = error else {
+                return XCTFail("expected a revision conflict, got \(error)")
+            }
+        }
+        XCTAssertEqual(draft, retainedDraft)
+        XCTAssertEqual(try XCTUnwrap(fileBytes()), bytesAfterExternalWrite)
+
+        let latest = store.snapshot()
+        let deletedTarget = try XCTUnwrap(latest.document.profile(id: "kong-team"))
+        var withoutTarget = latest.document
+        withoutTarget.profiles.removeAll { $0.id == "kong-team" }
+        withoutTarget.activeProfileID = "personal-default"
+        _ = try store.applyProfiles(withoutTarget, expectedRevision: latest.revision)
+        let bytesAfterDeletion = try XCTUnwrap(fileBytes())
+        // A form opened before the deletion still holds the revision from before it: the store's
+        // CAS refuses it first, and the file stays exactly as the deletion left it.
+        var staleAfterDeletion = ProfileEditTransaction.draft(for: deletedTarget, revision: latest.revision)
+        staleAfterDeletion.basics.accent = "#abcdef"
+        let retainedStaleDraft = staleAfterDeletion
+        XCTAssertThrowsError(try ProfileEditTransaction.save(staleAfterDeletion, store: store)) { error in
+            guard case ProfilesStoreError.revisionConflict = error else {
+                return XCTFail("expected a revision conflict, got \(error)")
+            }
+        }
+        XCTAssertEqual(staleAfterDeletion, retainedStaleDraft)
+        XCTAssertEqual(try XCTUnwrap(fileBytes()), bytesAfterDeletion)
+
+        // The deletion moved the revision, so a form holding the old one is refused as a conflict
+        // before its draft is even read. A save that carries the current revision but still names
+        // the deleted profile is the store's own unknown-target refusal.
+        var deletedDraft = ProfileEditTransaction.draft(for: deletedTarget, revision: store.revision())
+        deletedDraft.basics.accent = "#abcdef"
+        let retainedDeletedDraft = deletedDraft
+
+        XCTAssertThrowsError(try ProfileEditTransaction.save(deletedDraft, store: store)) { error in
+            guard case ProfilesStoreError.unknownProfile("kong-team") = error else {
+                return XCTFail("expected the target deletion, got \(error)")
+            }
+        }
+        XCTAssertEqual(deletedDraft, retainedDeletedDraft)
+        XCTAssertEqual(try XCTUnwrap(fileBytes()), bytesAfterDeletion)
+    }
+
+    func testBlockerRulePresetsOnlyReplaceTheTwoHoursFields() {
+        let custom = BlockerRules(
+            staleHours: 100,
+            unassignedReviewHours: 80,
+            treatDraftAsBlocked: true,
+            excludeWeekendsForStaleness: false,
+            ignoreBotOnlyThreads: false,
+            treatOptionalCIFailureAsBlocked: true,
+            allowReadyWithoutReview: true
+        )
+
+        XCTAssertEqual(ProfileEditTransaction.rules(for: .relaxed, current: custom), BlockerRules(
+            staleHours: 48,
+            unassignedReviewHours: 48,
+            treatDraftAsBlocked: true,
+            excludeWeekendsForStaleness: false,
+            ignoreBotOnlyThreads: false,
+            treatOptionalCIFailureAsBlocked: true,
+            allowReadyWithoutReview: true
+        ))
+        XCTAssertEqual(ProfileEditTransaction.rules(for: .standard, current: custom).staleHours, 24)
+        XCTAssertEqual(ProfileEditTransaction.rules(for: .standard, current: custom).unassignedReviewHours, 24)
+        XCTAssertEqual(ProfileEditTransaction.rules(for: .releaseWatch, current: custom).staleHours, 12)
+        XCTAssertEqual(ProfileEditTransaction.rules(for: .releaseWatch, current: custom).unassignedReviewHours, 12)
+        XCTAssertTrue(ProfileEditTransaction.rules(for: .releaseWatch, current: custom).treatOptionalCIFailureAsBlocked)
+        XCTAssertTrue(ProfileEditTransaction.rules(for: .releaseWatch, current: custom).allowReadyWithoutReview)
+        XCTAssertFalse(ProfileEditTransaction.rules(for: .releaseWatch, current: custom).excludeWeekendsForStaleness)
+        XCTAssertFalse(ProfileEditTransaction.rules(for: .releaseWatch, current: custom).ignoreBotOnlyThreads)
+        XCTAssertTrue(ProfileEditTransaction.rules(for: .releaseWatch, current: custom).treatDraftAsBlocked)
+    }
+
     /// An edit changes the fields a draft owns and nothing else: views, roster, kind and badge
     /// policy stay as they were, so renaming a team profile cannot drop its curated setup.
     func testUpdateKeepsEverythingTheDraftDoesNotOwn() throws {
