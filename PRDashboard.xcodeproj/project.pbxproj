@@ -27,6 +27,8 @@
 		K1151001 /* MilestoneSectionPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = K1150001 /* MilestoneSectionPresentation.swift */; };
 		K1151002 /* MilestoneSectionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = K1150002 /* MilestoneSectionsView.swift */; };
 		K1151003 /* MilestoneSectionsViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = K1150003 /* MilestoneSectionsViewTests.swift */; };
+		K1161001 /* AllOverviewProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = K1160001 /* AllOverviewProjection.swift */; };
+		K1161002 /* AllOverviewProjectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = K1160002 /* AllOverviewProjectionTests.swift */; };
 		A10000E1 /* PRPanelSavedViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000E1 /* PRPanelSavedViews.swift */; };
 		AA110003 /* PanelInteractionCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA220003; };
 		AA110008 /* PanelStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA220008; };
@@ -299,6 +301,8 @@
 		K1150001 /* MilestoneSectionPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MilestoneSectionPresentation.swift; sourceTree = "<group>"; };
 		K1150002 /* MilestoneSectionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MilestoneSectionsView.swift; sourceTree = "<group>"; };
 		K1150003 /* MilestoneSectionsViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/MilestoneSectionsViewTests.swift; sourceTree = SOURCE_ROOT; };
+		K1160001 /* AllOverviewProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AllOverviewProjection.swift; sourceTree = "<group>"; };
+		K1160002 /* AllOverviewProjectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/AllOverviewProjectionTests.swift; sourceTree = SOURCE_ROOT; };
 		A20000E1 /* PRPanelSavedViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRPanelSavedViews.swift; sourceTree = "<group>"; };
 		AA220003 /* PanelInteractionCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelInteractionCoordinator.swift; sourceTree = "<group>"; };
 		AA220008 /* PanelStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelStyle.swift; sourceTree = "<group>"; };
@@ -709,6 +713,7 @@
 				AE24D065 /* SavedViewsPanelInput.swift */,
 				AA22000B /* ActivityNavigation.swift */,
 				K1150001 /* MilestoneSectionPresentation.swift */,
+				K1160001 /* AllOverviewProjection.swift */,
 			);
 			path = ViewModels;
 			sourceTree = "<group>";
@@ -835,6 +840,7 @@
 				B2000F0C /* SettingsWindowSaveTests.swift */,
 				K1100003 /* RecommendedViewsTests.swift */,
 				K1150003 /* MilestoneSectionsViewTests.swift */,
+				K1160002 /* AllOverviewProjectionTests.swift */,
 				AB2000F3 /* ProfileSwitchMenuTests.swift */,
 				B2000F07 /* ProfileSocketEndToEndTests.swift */,
 				B2000106 /* SavedViewMCPTests.swift */,
@@ -1179,6 +1185,7 @@
 				K1110002 /* SavedViewTeamScopeMatcher.swift in Sources */,
 				K1151001 /* MilestoneSectionPresentation.swift in Sources */,
 				K1151002 /* MilestoneSectionsView.swift in Sources */,
+				K1161001 /* AllOverviewProjection.swift in Sources */,
 				A1000140 /* SavedViewDetailJoin.swift in Sources */,
 				A1000097 /* PRActivityMonitor.swift in Sources */,
 				A1000098 /* SlackNotificationClient.swift in Sources */,
@@ -1322,6 +1329,7 @@
 				B1000F0A /* TeamMemberSyncTests.swift in Sources */,
 				B1000F0C /* SettingsWindowSaveTests.swift in Sources */,
 				K1151003 /* MilestoneSectionsViewTests.swift in Sources */,
+				K1161002 /* AllOverviewProjectionTests.swift in Sources */,
 				AB1000F3 /* ProfileSwitchMenuTests.swift in Sources */,
 				B1000F07 /* ProfileSocketEndToEndTests.swift in Sources */,
 				B1000106 /* SavedViewMCPTests.swift in Sources */,
