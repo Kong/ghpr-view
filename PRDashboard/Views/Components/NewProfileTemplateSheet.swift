@@ -9,8 +9,11 @@ struct NewProfileTemplateSheet: View {
     @ObservedObject var model: ProfileTemplateFormModel
     /// Commits the profile. A thrown error is shown in place, and the sheet stays open.
     var submit: (ProfileTemplateOutcome) async throws -> Void
-    /// Import and "start from scratch" stay where they were; the sheet only offers the templates.
     var onCancel: () -> Void
+    /// Hands the existing blank custom-profile flow back to the host.
+    var onStartFromScratch: () -> Void = {}
+    /// Hands the existing import flow back to the host.
+    var onImport: () -> Void = {}
 
     @State private var isSubmitting = false
     @State private var submitError: String?
@@ -199,9 +202,24 @@ struct NewProfileTemplateSheet: View {
                 )
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("new-profile-milestone-organization")
-                TextField("Repository", text: $model.milestoneRepositoryName, prompt: Text("e.g. kong"))
+                TextField(
+                    "Repository",
+                    text: Binding(
+                        get: { model.milestoneRepositoryName },
+                        set: { model.setMilestoneRepositoryName($0) }
+                    ),
+                    prompt: Text("e.g. kong")
+                )
                     .textFieldStyle(.roundedBorder)
                     .accessibilityIdentifier("new-profile-milestone-repository")
+            }
+            if !model.repositorySuggestions.isEmpty {
+                suggestionRow(
+                    model.repositorySuggestions,
+                    identifier: "new-profile-milestone-repository-suggestions"
+                ) { repository in
+                    model.chooseMilestoneRepository(repository)
+                }
             }
             HStack(spacing: 6) {
                 TextField(
@@ -279,6 +297,10 @@ struct NewProfileTemplateSheet: View {
 
     private var footer: some View {
         HStack {
+            Button("From Blank Custom", action: onStartFromScratch)
+                .accessibilityIdentifier("new-profile-start-blank")
+            Button("Import…", action: onImport)
+                .accessibilityIdentifier("new-profile-import")
             if let notice = model.directoryNotice {
                 Text(notice)
                     .font(.caption)

@@ -31,10 +31,19 @@ final class ProfileTemplateFormModel: ObservableObject {
 
     /// Nil means this build cannot read GitHub directories: every field stays free text.
     let directory: InputDirectory?
+    /// The same cache-only repository candidates used by the Saved View editor.
+    let candidateSource: () -> InputCandidateSource
+    private var selectedMilestoneRepository: String?
+    private var selectedMilestoneTitle: String?
 
     /// A fixture-friendly seam: tests inject a model without a store or a network.
-    init(directory: InputDirectory? = nil, blockerRules: BlockerRules = BlockerRules()) {
+    init(
+        directory: InputDirectory? = nil,
+        candidateSource: @escaping () -> InputCandidateSource = { InputCandidateSource() },
+        blockerRules: BlockerRules = BlockerRules()
+    ) {
         self.directory = directory
+        self.candidateSource = candidateSource
         self.blockerRules = blockerRules
     }
 
@@ -87,7 +96,9 @@ final class ProfileTemplateFormModel: ObservableObject {
     }
 
     var organizationSuggestions: [String] {
-        directory?.current.organizations ?? []
+        CandidateMatching.deduplicated(
+            candidateSource().organizations + (directory?.current.organizations ?? [])
+        )
     }
 
     /// Team slugs for the organization named right now, when the session already knows them.
@@ -104,33 +115,58 @@ final class ProfileTemplateFormModel: ObservableObject {
         return directory?.current.milestones[repo] ?? []
     }
 
+    /// Repositories under the organization currently entered, from the shared candidate cache.
+    var repositorySuggestions: [String] {
+        let org = milestoneOrganization.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !org.isEmpty else { return [] }
+        return candidateSource().repositories(in: org)
+    }
+
+    func chooseMilestoneRepository(_ repository: String) {
+        let organization = RepositoryName.organization(of: repository)
+        let name = RepositoryName.name(of: repository)
+        guard !organization.isEmpty, !name.isEmpty else { return }
+        setMilestoneOrganization(organization)
+        setMilestoneRepositoryName(name)
+    }
+
+    func setMilestoneRepositoryName(_ value: String) {
+        milestoneRepositoryName = value
+        if let selectedMilestoneRepository,
+           selectedMilestoneRepository != normalizedRepository(milestoneRepository) {
+            clearMilestoneSelection(clearTitle: true)
+        }
+    }
+
     /// Picking a suggested milestone records its number with its title: the number is the only
     /// stable identity a milestone has, and re-typing the title does not produce it.
     func chooseMilestone(_ milestone: OpenMilestone) {
         milestoneTitle = milestone.title
+        selectedMilestoneRepository = normalizedRepository(milestoneRepository)
+        selectedMilestoneTitle = normalizedTitle(milestone.title)
         milestoneNumber = milestone.number
     }
 
     func setMilestoneTitle(_ value: String) {
         milestoneTitle = value
-        // A typed title is a different milestone until it is picked again: keeping the number of
-        // the previous pick would save a binding that names one milestone's title and another's
-        // number.
-        if milestoneNumber != nil,
-           milestoneSuggestions.first(where: { $0.title == value.trimmingCharacters(in: .whitespacesAndNewlines) }) == nil {
-            milestoneNumber = nil
+        // A typed title remains title-only even when it happens to match another cached suggestion:
+        // the selected number belongs to the title that was actually clicked.
+        if let selectedMilestoneTitle,
+           selectedMilestoneTitle != normalizedTitle(value) {
+            clearMilestoneSelection(clearTitle: false)
         }
     }
 
-    /// Clears the repository and everything read for it. A milestone title belongs to the
-    /// repository it was read in.
+    /// Changes the repository owner. A selected milestone belongs to the repository it was read in.
     func setMilestoneOrganization(_ value: String) {
         milestoneOrganization = value
         if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             milestoneRepositoryName = ""
         }
-        milestoneTitle = ""
-        milestoneNumber = nil
+        if let selectedMilestoneRepository,
+           selectedMilestoneRepository != normalizedRepository(milestoneRepository) {
+            clearMilestoneSelection(clearTitle: true)
+        }
     }
 
     // MARK: - Reads
@@ -207,5 +243,22 @@ final class ProfileTemplateFormModel: ObservableObject {
         text.split(whereSeparator: { ", \n\t".contains($0) })
             .map { String($0).trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
+    }
+
+    private func clearMilestoneSelection(clearTitle: Bool) {
+        selectedMilestoneRepository = nil
+        selectedMilestoneTitle = nil
+        milestoneNumber = nil
+        if clearTitle {
+            milestoneTitle = ""
+        }
+    }
+
+    private func normalizedRepository(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private func normalizedTitle(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 }

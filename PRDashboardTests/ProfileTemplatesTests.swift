@@ -156,6 +156,53 @@ final class ProfileTemplatesTests: XCTestCase {
         XCTAssertNil(ProfileTemplateFactory.make(kind: .releaseWatch, input: input))
     }
 
+    @MainActor
+    func testChangingReleaseRepositoryInvalidatesTheSelectedMilestoneIdentity() async throws {
+        let directory = milestoneDirectory()
+        _ = await directory.openMilestones(in: "kong/repo-a")
+        let candidates = InputCandidateSource(repositories: ["kong/repo-a", "kong/repo-b"])
+        let model = ProfileTemplateFormModel(directory: directory, candidateSource: { candidates })
+        model.setMilestoneOrganization("kong")
+        model.setMilestoneRepositoryName("repo-a")
+
+        XCTAssertEqual(model.repositorySuggestions, ["kong/repo-a", "kong/repo-b"])
+        let selected = try XCTUnwrap(model.milestoneSuggestions.first)
+        model.chooseMilestone(selected)
+        XCTAssertEqual(model.input.milestoneNumber, 42)
+
+        model.setMilestoneRepositoryName("repo-b")
+
+        XCTAssertNil(model.milestoneNumber)
+        XCTAssertNil(model.input.milestoneNumber, "repo B must not inherit a number selected from repo A")
+        XCTAssertEqual(model.milestoneTitle, "", "a picked title belongs to the repository it was read from")
+    }
+
+    @MainActor
+    func testTypingAnotherCachedMilestoneTitleInvalidatesTheSelectedNumber() async {
+        let directory = milestoneDirectory()
+        _ = await directory.openMilestones(in: "kong/repo-a")
+        let model = ProfileTemplateFormModel(directory: directory)
+        model.setMilestoneOrganization("kong")
+        model.setMilestoneRepositoryName("repo-a")
+        model.chooseMilestone(OpenMilestone(title: "3.10.0", number: 42))
+
+        XCTAssertTrue(model.milestoneSuggestions.contains { $0.title == "3.11.0" })
+        model.setMilestoneTitle("3.11.0")
+
+        XCTAssertNil(model.milestoneNumber, "matching another cached title does not transfer the picked number")
+        XCTAssertNil(model.input.milestoneNumber)
+        XCTAssertEqual(model.milestoneTitle, "3.11.0", "typing a replacement title keeps the person's text")
+    }
+
+    @MainActor
+    func testOrganizationSuggestionsIncludeRepositoriesAlreadyKnownToTheApp() {
+        let candidates = InputCandidateSource(repositories: ["Kong/kong", "example/project"])
+        let model = ProfileTemplateFormModel(candidateSource: { candidates })
+
+        XCTAssertEqual(model.organizationSuggestions, ["example", "Kong"])
+        XCTAssertEqual(model.repositorySuggestions, [])
+    }
+
     func testTwoReleasesInOneRepositoryGetDistinctViewIDs() {
         let first = MilestoneBinding(repo: "Kong/kong", title: "3.10.0")
         let second = MilestoneBinding(repo: "Kong/kong", title: "3.11.0")
@@ -203,5 +250,23 @@ final class ProfileTemplatesTests: XCTestCase {
     func testAnOverlongNameIsRefused() {
         let input = ProfileTemplateInput(name: String(repeating: "x", count: 60))
         XCTAssertFalse(ProfileTemplateFactory.issues(for: .personalDaily, input: input).isEmpty)
+    }
+
+    private func milestoneDirectory() -> InputDirectory {
+        InputDirectory(
+            readers: .init(
+                organizations: { ["Kong"] },
+                teams: { _ in [] },
+                milestones: { repository in
+                    repository == "kong/repo-a"
+                        ? [
+                            OpenMilestone(title: "3.10.0", number: 42),
+                            OpenMilestone(title: "3.11.0", number: 43)
+                        ]
+                        : []
+                }
+            ),
+            scope: { "test-account" }
+        )
     }
 }
