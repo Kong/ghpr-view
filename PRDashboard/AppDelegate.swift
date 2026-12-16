@@ -1201,7 +1201,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let switched = savedViewsContext.activateProfile(
             document.activeProfileID,
             profileCount: document.profiles.count,
-            behaviors: behaviors
+            behaviors: behaviors,
+            profileKind: document.profile(id: document.activeProfileID)?.kind ?? .personal
         )
         if switched {
             // The badge counts the round on screen, and the activation just cleared that round: it

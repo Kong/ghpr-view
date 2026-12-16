@@ -55,6 +55,36 @@ final class PRPanelSavedViewsUITests: XCTestCase {
         option.click()
     }
 
+    // MARK: - All overview (not yet executed on this machine)
+
+    /// The `All` tab draws the projection's sections, folds one, and reopens it from the persisted
+    /// state. A row shared by two sections stays in both; a view nothing pinned stays out.
+    func testAllOverviewDrawsSectionsAndFoldsOne() {
+        let app = UIUXPanelLaunch.open(fixture: "allSections", centeredWindow: true)
+        XCTAssertTrue(element(app, "all-overview").waitForExistence(timeout: 5),
+                      "All draws the projection rather than the ordinary list")
+
+        let reviewsToggle = element(app, "all-section-toggle-builtin-review-requested")
+        XCTAssertTrue(reviewsToggle.waitForExistence(timeout: 5), "The pinned view is one section")
+        XCTAssertEqual(text(reviewsToggle), "expanded")
+
+        // PR 1001 sits in My PRs and Reviews; PR 1002 only in Reviews; 9999 is in no section.
+        XCTAssertTrue(element(app, "all-row-builtin-authored-example/project#1001").exists)
+        let reviewsOnlyRow = element(app, "all-row-builtin-review-requested-example/a-very-long-repository-name-for-native-panel-layout#1002")
+        XCTAssertTrue(reviewsOnlyRow.exists)
+        XCTAssertFalse(
+            element(app, "all-section-builtin-mentions").exists,
+            "A view the profile did not pin must not become a section"
+        )
+
+        reviewsToggle.click()
+        XCTAssertEqual(text(reviewsToggle), "collapsed")
+        XCTAssertFalse(reviewsOnlyRow.exists, "A folded section draws no rows")
+        reviewsToggle.click()
+        XCTAssertEqual(text(reviewsToggle), "expanded")
+        XCTAssertTrue(reviewsOnlyRow.exists)
+    }
+
     func testPriorityCountAndInboxBothChangeTheSelectedList() {
         // Keep the header reachable while the priority banner changes the available height.
         // The native status-item presentation is exercised by the other rail smoke cases.

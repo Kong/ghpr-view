@@ -275,7 +275,7 @@ struct SavedViewWorkspaceView: View {
 
     private var detailColumn: some View {
         let detail = showingAll ? model.allDetail : (columns?.detail ?? model.milestoneDetail(for: currentViewID))
-        Group {
+        return Group {
             if let detail {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {

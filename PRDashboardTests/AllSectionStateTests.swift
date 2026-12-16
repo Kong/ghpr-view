@@ -173,4 +173,142 @@ final class AllSectionStateTests: XCTestCase {
         XCTAssertEqual(AllGuideAction.editViews.accessibilityIdentifier, "all-guide-edit-views")
         XCTAssertEqual(AllGuideAction.applyRecommendedViews.accessibilityIdentifier, "all-guide-recommended-views")
     }
+
+    // MARK: - The bar's fixed All slot
+
+    /// The cached round holds more than the sections draw: a filtered-out row and a view nobody
+    /// pinned. The bar's All number is the union of what is on screen, not the cache's open count.
+    func testAllSlotReadingCountsOnlyTheSectionsUnion() {
+        let overview = project(
+            pinning: ["blocked-view"],
+            evaluations: [
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [
+                    row("kong/gateway", 1), row("kong/gateway", 2)
+                ]),
+                "blocked-view": evaluation("blocked-view", [row("kong/gateway", 2), row("kong/gateway", 3)]),
+                // In the cache this round, in no All section.
+                "custom-ready": evaluation("custom-ready", [row("kong/gateway", 99)])
+            ]
+        )
+
+        let reading = AllSlotReading.reading(for: overview)
+
+        XCTAssertEqual(reading.count, 3)
+        XCTAssertEqual(reading.coverage, .known)
+        XCTAssertFalse(reading.hasSubFilter, "All has no sub-filter, so clicking its number cannot narrow anything")
+        XCTAssertEqual(
+            reading.countedIdentities,
+            [PullRequestIdentity(repository: "kong/gateway", number: 1),
+             PullRequestIdentity(repository: "kong/gateway", number: 2),
+             PullRequestIdentity(repository: "kong/gateway", number: 3)]
+        )
+    }
+
+    /// One pull request in two sections is one pull request in the All number.
+    func testAllSlotReadingCountsASharedPullRequestOnce() {
+        let overview = project(
+            pinning: ["blocked-view"],
+            evaluations: [
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 7)]),
+                "blocked-view": evaluation("blocked-view", [row("Kong/Gateway", 7), row("kong/gateway", 8)])
+            ]
+        )
+
+        XCTAssertEqual(overview.sections.map { $0.count.total }, [1, 2])
+        XCTAssertEqual(AllSlotReading.reading(for: overview).count, 2)
+    }
+
+    /// Partial stays a partial number with incomplete coverage; unknown is no number at all.
+    func testAllSlotReadingKeepsPartialAndUnknownApart() {
+        let partial = project(
+            pinning: ["blocked-view"],
+            evaluations: [
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 1)]),
+                "blocked-view": evaluation("blocked-view", [row("kong/gateway", 2)], incompleteSources: ["search"])
+            ]
+        )
+        let partialReading = AllSlotReading.reading(for: partial)
+        XCTAssertEqual(partial.total, .incomplete(partial: 2))
+        XCTAssertEqual(partialReading.count, 2)
+        XCTAssertEqual(partialReading.coverage, .incomplete)
+
+        let unknown = project(
+            pinning: ["blocked-view"],
+            evaluations: [
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 1)]),
+                "blocked-view": evaluation("blocked-view", [], membershipKnown: false)
+            ]
+        )
+        let unknownReading = AllSlotReading.reading(for: unknown)
+        XCTAssertEqual(unknown.total, .unknown)
+        XCTAssertNil(unknownReading.count, "not knowing a section's PRs must not draw a smaller, final-looking number")
+        XCTAssertEqual(unknownReading.coverage, .incomplete)
+        XCTAssertTrue(unknownReading.countedIdentities.isEmpty)
+    }
+
+    // MARK: - Fixtures
+
+    private func project(
+        pinning pattern: [String],
+        kind: ProfileKind = .personal,
+        evaluations: [String: SavedViewEvaluation]
+    ) -> AllOverview {
+        var views = BuiltinViews.normalized(BuiltinViews.definitions)
+        for id in ["blocked-view", "custom-ready"] where !views.contains(where: { $0.id == id }) {
+            views.append(SavedViewDefinition(
+                id: id,
+                name: id == "blocked-view" ? "Blocked" : "Ready",
+                icon: "circle",
+                kind: .search,
+                source: SavedViewSource(query: "is:open")
+            ))
+        }
+        let slots = PinnedSlots(
+            pinning: pattern,
+            fixed: PinnedSlots.allID,
+            resolving: { id in views.contains { $0.id == id } }
+        )
+        return AllOverviewProjection.project(AllOverviewInput(
+            profileID: profile,
+            profileKind: kind,
+            views: PinnedSlotsAdapter.applying(slots, to: views),
+            evaluations: evaluations
+        ))
+    }
+
+    private func evaluation(
+        _ id: String,
+        _ prs: [SavedViewEvaluationPR],
+        membershipKnown: Bool = true,
+        incompleteSources: [String] = []
+    ) -> SavedViewEvaluation {
+        SavedViewEvaluation(
+            id: id,
+            name: id,
+            kind: "builtin",
+            scope: "personal",
+            isPinned: false,
+            isHidden: false,
+            lastSyncedAt: nil,
+            prs: prs,
+            membershipKnown: membershipKnown,
+            progress: nil,
+            incompleteSources: incompleteSources
+        )
+    }
+
+    private func row(_ repository: String, _ number: Int) -> SavedViewEvaluationPR {
+        SavedViewEvaluationPR(
+            repository: repository,
+            number: number,
+            title: "\(repository)#\(number)",
+            authorLogin: "octocat",
+            url: URL(string: "https://github.com/\(repository)/pull/\(number)")!,
+            stageRaw: PRStage.inReview.rawValue,
+            actorRaw: NextActor.me.rawValue,
+            blockers: [],
+            updatedAt: Date(timeIntervalSince1970: 1_000),
+            mergedAt: nil
+        )
+    }
 }

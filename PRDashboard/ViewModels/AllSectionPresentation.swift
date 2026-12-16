@@ -70,3 +70,48 @@ struct AllGuidePresentation: Equatable, Sendable {
         }
     }
 }
+
+// MARK: - The bar's fixed `All` slot
+
+/// What the menu bar draws on its fixed `All` slot.
+///
+/// The slot used to read "every open pull request this round", which is not what `All` now shows: its
+/// sections are views, a view's rows are filtered, and one pull request can sit in two sections. The
+/// number here is the projection's de-duplicated union, tagged with the projection's own completeness,
+/// so the bar and the sections under it cannot disagree. Other slots, the status item and the
+/// CLI/MCP readings keep their own values.
+enum AllSlotReading {
+    static func reading(for overview: AllOverview) -> SlotReading {
+        let identities = overview.sections.reduce(into: Set<PullRequestIdentity>()) { union, section in
+            union.formUnion(section.identities)
+        }
+        switch overview.total {
+        case .complete(let count):
+            return SlotReading(
+                count: count,
+                coverage: .known,
+                countedIdentities: identities,
+                filterIdentities: [],
+                hasSubFilter: false
+            )
+        case .incomplete(let partial):
+            // The rows that were read stay useful, but the number must not read as final.
+            return SlotReading(
+                count: partial,
+                coverage: .incomplete,
+                countedIdentities: identities,
+                filterIdentities: [],
+                hasSubFilter: false
+            )
+        case .unknown:
+            // No number rather than a smaller one that looks complete.
+            return SlotReading(
+                count: nil,
+                coverage: .incomplete,
+                countedIdentities: [],
+                filterIdentities: [],
+                hasSubFilter: false
+            )
+        }
+    }
+}

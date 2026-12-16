@@ -118,6 +118,9 @@ final class SavedViewsAppContext {
         let coordinator = SavedViewsUICoordinator(controller: controller)
         self.coordinator = coordinator
         self.workspace = SavedViewWorkspaceModel(coordinator: coordinator)
+        // Both surfaces draw the same projection; the workspace reads it through the same context
+        // the panel's `allOverview` closure asks, so a filter or profile change lands in both.
+        workspace.allOverviewProvider = { [weak self] in self?.allOverview }
     }
 
     /// Re-read `views.json` and hand the same views to both surfaces. No network, no evaluation.
@@ -205,6 +208,7 @@ final class SavedViewsAppContext {
         let before = profileActivation.generation
         profileActivation.activate(profileID)
         let switched = profileActivation.generation != before
+        let kindChanged = activeProfileKind != profileKind
         activeProfileKind = profileKind
         if switched {
             // Everything the surfaces hold — the evaluation, the row table, the slot readings and the
@@ -238,6 +242,11 @@ final class SavedViewsAppContext {
             // evaluation. `reloadViews` is also what decides which catalog is authoritative for the
             // profile on screen, so the previous profile's catalog cannot prune the new profile's
             // filters, pins and scroll anchors.
+            reloadViews()
+        } else if kindChanged {
+            // Same profile, new kind (an edit from personal to team or back): the All projection's
+            // sections and guide are derived from the kind, so the surfaces must redraw. A local
+            // re-read is enough; nothing about the round on screen changed.
             reloadViews()
         }
         return switched
@@ -375,7 +384,7 @@ final class FixtureViewsCatalogStore: ViewsCatalogStore {
 #endif
 
 #if DEBUG
-/// The four UI-test modes, named by `GHPR_SAVED_VIEWS_FIXTURE`.
+/// The five UI-test modes, named by `GHPR_SAVED_VIEWS_FIXTURE`.
 ///
 /// There is no fifth mode for "evaluated but empty": `0of0` already means exactly that once
 /// membership is known and the row list is empty, and a second name for the same state would invite
@@ -385,6 +394,8 @@ enum SavedViewsFixtureMode: String, CaseIterable {
     case twoOfOne = "2of1"
     case membershipUnknown
     case filterRows
+    /// More than one `All` section, one PR shared by two of them, and one view only in the cache.
+    case allSections
 
     /// The identifier a UI case clicks; spelled once so a case cannot point at a view nothing seeds.
     static let viewID = "fixture-milestone"
@@ -403,7 +414,7 @@ enum SavedViewsFixtureMode: String, CaseIterable {
 
     /// The decision, with no trap in it, so a test can ask what a name means.
     ///
-    /// Four valid values are the whole set: a misspelling must not become a fifth mode that seeds
+    /// Five valid values are the whole set: a misspelling must not become a sixth mode that seeds
     /// nothing, because a UI case would then fail on a missing element and look like broken UI.
     static func mode(for raw: String?) -> SavedViewsFixtureMode? {
         guard let raw, !raw.isEmpty else { return nil }
@@ -433,6 +444,9 @@ enum SavedViewsFixtureMode: String, CaseIterable {
     /// Every mode carries an evaluation — a mode with none would exercise "no answer this round",
     /// which is a different question from any of these four.
     func seed() -> SavedViewsFixtureSeed {
+        if self == .allSections {
+            return Self.allSectionsSeed()
+        }
         let fetchedAt = Date(timeIntervalSince1970: 1_700_000_000)
         let unknown = self == .membershipUnknown
         let counts: (merged: Int, open: Int) = self == .zeroOfZero ? (0, 0) : (2, 1)
@@ -491,6 +505,61 @@ enum SavedViewsFixtureMode: String, CaseIterable {
             )
         }
         return SavedViewsFixtureSeed(views: views, evaluations: evaluations, load: .received)
+    }
+
+    /// `All` with real sections: `My PRs` first, a pinned `Reviews` section after it, and a view
+    /// nothing pinned. PR 1001 is in both drawn sections, so the union — not the sum — is what the
+    /// bar and the overview must show; PR 9999 is cached but in no section.
+    private static func allSectionsSeed() -> SavedViewsFixtureSeed {
+        let fetchedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let authored = SavedViewDefinition(
+            id: BuiltinViews.authoredID,
+            name: "My PRs",
+            icon: "person.crop.circle",
+            kind: .builtin,
+            display: ViewDisplay(pinned: false)
+        )
+        let reviews = SavedViewDefinition(
+            id: BuiltinViews.reviewRequestedID,
+            name: "Reviews",
+            icon: "eye",
+            kind: .builtin,
+            display: ViewDisplay(pinned: true)
+        )
+        let mentions = SavedViewDefinition(
+            id: BuiltinViews.mentionsID,
+            name: "Mentions",
+            icon: "at",
+            kind: .builtin,
+            display: ViewDisplay(pinned: false)
+        )
+        func evaluation(_ definition: SavedViewDefinition, _ prs: [SavedViewEvaluationPR]) -> SavedViewEvaluation {
+            SavedViewEvaluation(
+                id: definition.id,
+                name: definition.name,
+                kind: definition.kind.rawValue,
+                scope: definition.scope.rawValue,
+                isPinned: definition.display.pinned,
+                isHidden: false,
+                lastSyncedAt: fetchedAt,
+                prs: prs,
+                membershipKnown: true,
+                progress: nil,
+                incompleteSources: []
+            )
+        }
+        return SavedViewsFixtureSeed(
+            views: [authored, reviews, mentions],
+            evaluations: [
+                authored.id: evaluation(authored, [Self.row(number: 1001)]),
+                reviews.id: evaluation(reviews, [
+                    Self.row(number: 1001),
+                    Self.row(number: 1002, repository: "example/a-very-long-repository-name-for-native-panel-layout")
+                ]),
+                mentions.id: evaluation(mentions, [Self.row(number: 9999)])
+            ],
+            load: .received
+        )
     }
 
     private static func row(

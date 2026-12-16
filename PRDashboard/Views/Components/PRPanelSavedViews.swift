@@ -151,6 +151,13 @@ struct PRPanelSavedViewsBar: View {
     /// appearances for one arrangement. Reads are `nil` here on purpose — a number the panel has
     /// not been given is not drawn as a zero.
     private var switcher: some View {
+        // The fixed `All` slot draws the projection's union, not the round's whole open list: a view's
+        // rows are filtered, and one pull request can be in two sections. Every other slot reads the
+        // round's own value, unchanged.
+        let allReading = context.allOverview().map(AllSlotReading.reading(for:))
+        let reading: (String) -> SlotReading? = { id in
+            id == PinnedSlots.allID ? allReading : context.readings(id)
+        }
         let items = SavedViewsRail.items(
             slots: context.slots(),
             isPreview: false,
@@ -158,7 +165,7 @@ struct PRPanelSavedViewsBar: View {
                 if id == PinnedSlots.allID { return "All" }
                 return tabs.first { $0.id == id }?.name ?? id
             },
-            reading: context.readings,
+            reading: reading,
             isSubFilterOn: { $0 == activePriorityViewID }
         )
         return SavedViewsRailTrack(
