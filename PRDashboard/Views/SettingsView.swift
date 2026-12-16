@@ -184,11 +184,11 @@ final class SettingsNavigation: ObservableObject {
             cancelProfileSettingsRoute(request)
             return .cancelled
         }
-        guard profileExists(request.route.profileID) else {
+        guard let profileID = request.route.profileID, profileExists(profileID) else {
             cancelProfileSettingsRoute(request)
             return .profileUnavailable
         }
-        guard activeProfileID() == request.route.profileID else {
+        guard activeProfileID() == profileID else {
             cancelProfileSettingsRoute(request)
             return .activeProfileChanged
         }
@@ -214,11 +214,11 @@ final class SettingsNavigation: ObservableObject {
         }
 
         guard pendingProfileSettingsRoute == request else { return .superseded }
-        guard profileExists(request.route.profileID) else {
+        guard let currentProfileID = request.route.profileID, profileExists(currentProfileID) else {
             cancelProfileSettingsRoute(request)
             return .profileUnavailable
         }
-        guard activeProfileID() == request.route.profileID else {
+        guard activeProfileID() == currentProfileID else {
             cancelProfileSettingsRoute(request)
             return .activeProfileChanged
         }
@@ -294,10 +294,30 @@ enum ProfileSettingsRouteGuard {
         case workspacePages
     }
 
+    /// Where a route can actually land, judged against the profile that exists right now.
+    enum Target: Equatable {
+        case profile(String)
+        /// Manage Profiles still opens the management page when the active id names no profile.
+        case manageProfilesWithoutTarget
+        /// A profile-specific entry whose captured target is gone: a visible unavailable state,
+        /// never a fallback to another profile.
+        case targetUnavailable
+    }
+
     enum Decision: Equatable {
         case proceed
         case confirm(DraftOwner)
         case multipleDrafts
+    }
+
+    static func target(
+        of route: ProfileSettingsRoute,
+        profileExists: (String) -> Bool
+    ) -> Target {
+        if let profileID = route.profileID, profileExists(profileID) {
+            return .profile(profileID)
+        }
+        return route.intent == .manageProfiles ? .manageProfilesWithoutTarget : .targetUnavailable
     }
 
     static func decision(
@@ -1069,14 +1089,23 @@ struct SettingsContent: View {
     }
 
     private func handlePendingProfileSettingsRoute(using draftModel: SettingsViewsModel? = nil) {
-        guard let request = navigation.pendingProfileSettingsRoute,
-              let viewsModel = draftModel ?? self.viewsModel else { return }
+        guard let request = navigation.pendingProfileSettingsRoute else { return }
         let route = request.route
-        guard navigation.profileExists(route.profileID) else {
-            cancelProfileSettingsRoute(request, notice: RecommendedViewsApplyHandler.removedMessage)
+        guard case .profile(let profileID) = ProfileSettingsRouteGuard.target(
+            of: route,
+            profileExists: navigation.profileExists
+        ) else {
+            if route.intent == .manageProfiles {
+                navigation.consumeProfileSettingsRoute(request)
+                navigation.tab = .profiles
+                profileSettings.show()
+            } else {
+                cancelProfileSettingsRoute(request, notice: ProfileSettingsRouting.targetUnavailableMessage)
+            }
             return
         }
-        guard navigation.activeProfileID() == route.profileID else {
+        guard let viewsModel = draftModel ?? self.viewsModel else { return }
+        guard navigation.activeProfileID() == profileID else {
             cancelProfileSettingsRoute(
                 request,
                 notice: "The active profile changed before Settings opened. Nothing was changed; try again."
@@ -1085,7 +1114,7 @@ struct SettingsContent: View {
         }
         if route.section == .viewsAndMenuBar,
            (route.intent == .applyRecommendedViews || viewsModel.editingProfileID != nil),
-           viewsModel.editingProfileID != route.profileID {
+           viewsModel.editingProfileID != profileID {
             cancelProfileSettingsRoute(
                 request,
                 notice: "The Views draft belongs to another profile. It was left unchanged; reopen Settings for the requested profile and try again."
@@ -1139,11 +1168,20 @@ struct SettingsContent: View {
     private func finishProfileSettingsRoute(_ request: ProfileSettingsRouteRequest) {
         guard navigation.pendingProfileSettingsRoute == request else { return }
         let route = request.route
-        guard navigation.profileExists(route.profileID) else {
-            cancelProfileSettingsRoute(request, notice: RecommendedViewsApplyHandler.removedMessage)
+        guard case .profile(let profileID) = ProfileSettingsRouteGuard.target(
+            of: route,
+            profileExists: navigation.profileExists
+        ) else {
+            if route.intent == .manageProfiles {
+                navigation.consumeProfileSettingsRoute(request)
+                navigation.tab = .profiles
+                profileSettings.show()
+            } else {
+                cancelProfileSettingsRoute(request, notice: ProfileSettingsRouting.targetUnavailableMessage)
+            }
             return
         }
-        guard navigation.activeProfileID() == route.profileID else {
+        guard navigation.activeProfileID() == profileID else {
             cancelProfileSettingsRoute(
                 request,
                 notice: "The active profile changed before Settings opened. Nothing was changed; try again."
@@ -1153,13 +1191,13 @@ struct SettingsContent: View {
         guard let viewsModel else { return }
 
         if profileSettings.form != nil,
-           route.section != .basicAndTeam || profileSettings.editingID != route.profileID {
+           route.section != .basicAndTeam || profileSettings.editingID != profileID {
             profileSettings.cancelForm()
         }
 
         if route.section == .viewsAndMenuBar,
            let editingProfileID = viewsModel.editingProfileID,
-           editingProfileID != route.profileID {
+           editingProfileID != profileID {
             cancelProfileSettingsRoute(
                 request,
                 notice: "The Views draft belongs to another profile. It was left unchanged; reopen Settings for the requested profile and try again."
@@ -1168,7 +1206,7 @@ struct SettingsContent: View {
         }
 
         if route.intent == .applyRecommendedViews {
-            guard viewsModel.editingProfileID == route.profileID,
+            guard viewsModel.editingProfileID == profileID,
                   let preset = route.recommendedPreset else {
                 cancelProfileSettingsRoute(
                     request,
@@ -1176,7 +1214,7 @@ struct SettingsContent: View {
                 )
                 return
             }
-            navigation.requestApplyRecommendedViews(profileID: route.profileID, preset: preset)
+            navigation.requestApplyRecommendedViews(profileID: profileID, preset: preset)
             guard case .applied = RecommendedViewsApplyHandler.handle(navigation, model: viewsModel) else {
                 cancelProfileSettingsRoute(
                     request,

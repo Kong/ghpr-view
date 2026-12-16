@@ -769,7 +769,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         intent: ProfileSettingsIntent
     ) {
         let snapshot = profileStore.snapshot()
-        guard let route = ProfileSettingsRouting.resolve(intent, in: snapshot.document) else { return }
+        let route = ProfileSettingsRouting.resolve(intent, in: snapshot.document)
         settingsNavigation.profileExists = { [weak self] profileID in
             guard let self else { return false }
             return self.profileStore.snapshot().document.profile(id: profileID) != nil
@@ -778,7 +778,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             self?.profileStore.snapshot().document.activeProfileID
         }
         settingsNavigation.requestProfileSettingsRoute(route)
-        openSettingsWindow(viewModel: viewModel, tab: settingsNavigation.tab)
+        // A dangling active id still opens Settings: Manage Profiles lands on the management page
+        // with the diagnostic, and the profile-specific intents show a visible unavailable state
+        // instead of silently doing nothing.
+        openSettingsWindow(
+            viewModel: viewModel,
+            tab: route.hasTargetProfile ? settingsNavigation.tab : .profiles
+        )
     }
 
     private func openWorkspaceForActivity() {

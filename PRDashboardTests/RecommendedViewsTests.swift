@@ -270,7 +270,7 @@ final class RecommendedViewsTests: XCTestCase {
         XCTAssertFalse(model.applyRecommendedViews())
     }
 
-    func testProfileSettingsRoutingCapturesTheActiveProfileAndSection() {
+    func testProfileSettingsRoutingCapturesTheActiveProfileAndSection() throws {
         let personal = Profile(id: "personal", name: "Personal", kind: .personal)
         let team = Profile(id: "team", name: "Team", kind: .team)
         let document = ProfilesDocument(activeProfileID: team.id, profiles: [personal, team])
@@ -285,11 +285,11 @@ final class RecommendedViewsTests: XCTestCase {
             )
         )
         XCTAssertEqual(
-            ProfileSettingsRouting.resolve(.manageProfiles, in: document)?.legacyTab,
+            ProfileSettingsRouting.resolve(.manageProfiles, in: document).legacyTab,
             .profiles
         )
         XCTAssertEqual(
-            ProfileSettingsRouting.resolve(.editTeam, in: document)?.legacyTab,
+            ProfileSettingsRouting.resolve(.editTeam, in: document).legacyTab,
             .team
         )
         XCTAssertEqual(
@@ -302,7 +302,7 @@ final class RecommendedViewsTests: XCTestCase {
             )
         )
         XCTAssertEqual(
-            ProfileSettingsRouting.resolve(.editViews, in: document)?.legacyTab,
+            ProfileSettingsRouting.resolve(.editViews, in: document).legacyTab,
             .views
         )
         XCTAssertEqual(
@@ -315,15 +315,31 @@ final class RecommendedViewsTests: XCTestCase {
             )
         )
         XCTAssertEqual(
-            ProfileSettingsRouting.resolve(.applyRecommendedViews, in: document)?.legacyTab,
+            ProfileSettingsRouting.resolve(.applyRecommendedViews, in: document).legacyTab,
             .views
         )
-        XCTAssertNil(
-            ProfileSettingsRouting.resolve(
-                .editViews,
-                in: ProfilesDocument(activeProfileID: "deleted", profiles: [personal, team])
-            ),
-            "a stale active id must not route to another profile"
+
+        let dangling = ProfilesDocument(activeProfileID: "deleted", profiles: [personal, team])
+        let decodedDangling = try ProfilesCodec.decode(ProfilesCodec.encode(dangling))
+        let manageRoute = ProfileSettingsRouting.resolve(.manageProfiles, in: decodedDangling)
+        XCTAssertNil(manageRoute.profileID)
+        XCTAssertEqual(
+            ProfileSettingsRouteGuard.target(of: manageRoute, profileExists: { _ in true }),
+            .manageProfilesWithoutTarget
+        )
+
+        for intent in [ProfileSettingsIntent.editTeam, .editViews, .applyRecommendedViews] {
+            let route = ProfileSettingsRouting.resolve(intent, in: decodedDangling)
+            XCTAssertNil(route.profileID)
+            XCTAssertEqual(
+                ProfileSettingsRouteGuard.target(of: route, profileExists: { _ in true }),
+                .targetUnavailable,
+                "\(intent) must not fall back to the first decodable profile"
+            )
+        }
+        XCTAssertEqual(
+            ProfileSettingsRouting.targetUnavailableMessage,
+            "The active profile named in profiles.json no longer exists, so that profile section could not be opened. Open Manage Profiles to choose an active profile."
         )
     }
 

@@ -18,9 +18,15 @@ enum ProfileSettingsSection: Equatable, Sendable {
 /// happened to become active while Settings was opening.
 struct ProfileSettingsRoute: Equatable, Sendable {
     let intent: ProfileSettingsIntent
-    let profileID: String
+    /// The profile that was active when the action was taken. Nil when the document's
+    /// active id names no profile: Manage Profiles can still open the management page so the
+    /// person sees the diagnostic and chooses one, while the profile-specific intents have no
+    /// target and must never fall back to another profile.
+    let profileID: String?
     let section: ProfileSettingsSection
     let recommendedPreset: RecommendedViews.Preset?
+
+    var hasTargetProfile: Bool { profileID != nil }
 
     var legacyTab: SettingsTab {
         switch intent {
@@ -38,37 +44,45 @@ struct ProfileSettingsRouteRequest: Equatable, Sendable {
 }
 
 enum ProfileSettingsRouting {
-    /// Resolves an intent from one document snapshot. A missing captured profile ends the request
-    /// rather than falling back to another profile.
+    /// Resolves an intent from one document snapshot. A dangling active id keeps the route
+    /// deliberately target-less: Manage Profiles still opens the management page, while the
+    /// profile-specific intents surface a visible unavailable state instead of picking another
+    /// profile.
     static func resolve(
         _ intent: ProfileSettingsIntent,
         in document: ProfilesDocument
-    ) -> ProfileSettingsRoute? {
-        guard let profile = document.profile(id: document.activeProfileID) else { return nil }
+    ) -> ProfileSettingsRoute {
+        let profile = document.profile(id: document.activeProfileID)
+        let profileID = profile?.id
         switch intent {
         case .manageProfiles, .editTeam:
             return ProfileSettingsRoute(
                 intent: intent,
-                profileID: profile.id,
+                profileID: profileID,
                 section: .basicAndTeam,
                 recommendedPreset: nil
             )
         case .editViews:
             return ProfileSettingsRoute(
                 intent: intent,
-                profileID: profile.id,
+                profileID: profileID,
                 section: .viewsAndMenuBar,
                 recommendedPreset: nil
             )
         case .applyRecommendedViews:
             return ProfileSettingsRoute(
                 intent: intent,
-                profileID: profile.id,
+                profileID: profileID,
                 section: .viewsAndMenuBar,
-                recommendedPreset: RecommendedViews.Context(kind: profile.kind).preset
+                recommendedPreset: profile.map { RecommendedViews.Context(kind: $0.kind).preset }
             )
         }
     }
+
+    /// Shown when a profile-specific entry is asked to open a target that no longer exists, so
+    /// the attempt ends visibly instead of doing nothing.
+    static let targetUnavailableMessage =
+        "The active profile named in profiles.json no longer exists, so that profile section could not be opened. Open Manage Profiles to choose an active profile."
 
     static func legacyTab(for section: ProfileSettingsSection) -> SettingsTab {
         section.legacyTab

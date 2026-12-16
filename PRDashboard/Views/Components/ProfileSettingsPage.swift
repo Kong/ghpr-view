@@ -68,6 +68,10 @@ final class ProfileSettingsModel: ObservableObject {
     @Published private(set) var activeProfileID: String = ""
     /// Why the profiles file could not be read cleanly, when it could not.
     @Published private(set) var problem: String?
+    /// Safe repairs and recoveries the store applied in memory, such as a dangling active id
+    /// falling back to the first profile. Shown so the person can see why Settings opened oddly
+    /// and choose an active profile.
+    @Published private(set) var diagnostics: [String] = []
     /// The outcome of the last save, import or export.
     @Published private(set) var message: String?
     /// The open form, or `nil` for the list.
@@ -131,6 +135,7 @@ final class ProfileSettingsModel: ObservableObject {
         activeProfileID = snapshot.document.activeProfileID
         currentRevision = snapshot.revision
         problem = snapshot.problem.map(Self.describe(problem:))
+        diagnostics = snapshot.diagnostics.map(\.message)
     }
 
     /// Called when the page is entered. The list is re-read so a profile created elsewhere shows up;
@@ -409,6 +414,13 @@ struct ProfilesSettingsPage: View {
             if let problem = model.problem {
                 Text(problem)
                     .foregroundColor(.secondary)
+            }
+            if !model.diagnostics.isEmpty {
+                Text(model.diagnostics.joined(separator: "\n"))
+                    .font(.caption)
+                    .foregroundColor(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("settings-profiles-diagnostics")
             }
 
             ForEach(model.profiles, id: \.id) { profile in
