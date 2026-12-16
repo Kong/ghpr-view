@@ -669,6 +669,33 @@ final class ProfileSettingsPageTests: XCTestCase {
         XCTAssertEqual(model.selectedProfileID, activeBefore)
     }
 
+    func testWorkspaceDeletingWithDanglingActivePointerRefreshesTheRepairedProfile() throws {
+        let store = store()
+        let dangling = ProfilesDocument(
+            activeProfileID: "removed-profile",
+            profiles: [
+                Profile(id: ProfilesDocument.defaultProfileID, name: "Personal", kind: .personal),
+                Profile(id: "team", name: "Team", kind: .team, teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")]))
+            ]
+        )
+        let written = try store.applyProfiles(dangling, expectedRevision: store.snapshot().revision)
+        let model = ProfilesSettingsWorkspaceModel(store: store)
+        XCTAssertTrue(model.selectProfile("team"))
+        var activated: [ProfilesDocument] = []
+        model.activateDeletedProfile = { activated.append($0) }
+
+        XCTAssertTrue(model.deleteProfile(
+            id: "team",
+            expectedRevision: written.revision,
+            confirmedActiveID: "removed-profile"
+        ))
+
+        let committed = store.snapshot().document
+        XCTAssertEqual(committed.activeProfileID, ProfilesDocument.defaultProfileID)
+        XCTAssertEqual(activated, [committed], "the repaired active profile starts a fresh views round")
+        XCTAssertEqual(model.selectedProfileID, ProfilesDocument.defaultProfileID)
+    }
+
     // MARK: - Team roster sync in the consolidated workspace
 
     private func seedSyncableTeam(_ store: ProfileStore, id: String = "team") throws {
