@@ -458,6 +458,7 @@ final class ProfileStoreTests: XCTestCase {
         object["futureTopLevel"] = ["a": 1]
         var profiles = try XCTUnwrap(object["profiles"] as? [Any])
         var profile = try XCTUnwrap(profiles[0] as? [String: Any])
+        profile["futureProfileField"] = "kept"
         var teamContext = try XCTUnwrap(profile["teamContext"] as? [String: Any])
         teamContext["futureMemberField"] = 7
         profile["teamContext"] = teamContext
@@ -625,6 +626,7 @@ final class ProfileStoreTests: XCTestCase {
         _ = try store.applyProfiles(replaced, expectedRevision: snapshot.revision)
 
         let json = try XCTUnwrap(String(data: try XCTUnwrap(fileBytes()), encoding: .utf8))
+        XCTAssertFalse(json.contains("futureProfileField"), "a deleted profile's direct unknown keys go with it")
         XCTAssertFalse(json.contains("futureMemberField"), "a deleted profile's nested keys go with it")
         XCTAssertTrue(json.contains("futureTopLevel"), "the document-level key is not tied to one profile")
     }
@@ -1480,5 +1482,287 @@ final class ProfileStoreTests: XCTestCase {
             "Kong team",
             "the existing profile keeps its name"
         )
+    }
+
+    // MARK: - Duplicate and delete transactions
+
+    private func richProfile(id: String, name: String) -> Profile {
+        Profile(
+            id: id,
+            name: name,
+            kind: .team,
+            icon: "flag.fill",
+            accent: "#34c759",
+            views: [
+                SavedViewDefinition(
+                    id: "triaged",
+                    name: "Triaged",
+                    icon: "tray",
+                    kind: .search,
+                    scope: .teamImported,
+                    source: SavedViewSource(query: "is:open org:kong"),
+                    display: ViewDisplay(pinned: true),
+                    refreshPolicy: ViewRefreshPolicy(mode: .background, intervalSeconds: 900, maxItems: 20)
+                ),
+                SavedViewDefinition(id: "later", name: "Later", kind: .search),
+            ],
+            badgePolicy: BadgePolicy(includeViewIds: ["triaged"], countMode: .blockedOnly),
+            defaultBlockerRules: BlockerRules(staleHours: 72, allowReadyWithoutReview: true),
+            notificationMode: .focusMute,
+            inactiveBehavior: InactiveBehavior(polling: .continue, badge: .include, notifications: .allow),
+            teamContext: TeamContext(
+                memberSource: .hybrid,
+                members: [TeamMemberEntry(login: "octocat"), TeamMemberEntry(login: "hubot")],
+                memberOverrides: ["octocat": MemberOverride(displayName: "Octo", slaHours: 8)],
+                githubTeam: GitHubTeamCache(
+                    org: "kong",
+                    slug: "core",
+                    lastSyncedAt: now.addingTimeInterval(-600),
+                    logins: ["octocat", "hubot"]
+                ),
+                loadThresholds: LoadThresholds(overdueReviewHours: 12, busyOpenReviews: 4),
+                ciCommonCauseThreshold: 5,
+                nudgeTemplate: "hey @{login} ({repo}#{number})"
+            )
+        )
+    }
+
+    private func seededTransactionStore(active: String = "kong-team") throws -> ProfileStore {
+        let store = store()
+        let document = ProfilesDocument(
+            activeProfileID: active,
+            profiles: [
+                Profile(id: ProfilesDocument.defaultProfileID, name: "Personal", kind: .personal),
+                richProfile(id: "kong-team", name: "Kong team"),
+                Profile(id: "spare", name: "Spare", kind: .personal),
+            ]
+        )
+        _ = try store.applyProfiles(document, expectedRevision: 0)
+        return store
+    }
+
+    func testDuplicateCopiesEveryConfiguredFieldAndLeavesTheActivePointerAlone() throws {
+        let store = try seededTransactionStore(active: "kong-team")
+        let before = store.snapshot()
+        let source = try XCTUnwrap(before.document.profile(id: "kong-team"))
+
+        let result = try store.duplicateProfile(id: "kong-team", expectedRevision: before.revision)
+
+        XCTAssertEqual(result.duplicatedID, "kong-team-copy")
+        XCTAssertEqual(result.snapshot.activeProfileID, "kong-team", "a copy is never activated unasked")
+        XCTAssertEqual(store.snapshot().activeProfileID, "kong-team")
+        XCTAssertEqual(result.snapshot.document.profiles.map(\.id), ["personal-default", "kong-team", "spare", "kong-team-copy"])
+        XCTAssertEqual(result.snapshot.document.profile(id: "kong-team"), source, "the source is untouched")
+
+        var landedSource = source
+        landedSource.createdAt = nil
+        landedSource.updatedAt = nil
+        var copy = try XCTUnwrap(result.snapshot.document.profile(id: "kong-team-copy"))
+        XCTAssertEqual(copy.name, "Kong team copy")
+        XCTAssertEqual(copy.createdAt, now)
+        XCTAssertEqual(copy.updatedAt, now)
+        copy.id = source.id
+        copy.name = source.name
+        copy.createdAt = nil
+        copy.updatedAt = nil
+        XCTAssertEqual(copy, landedSource, "every configured field survives the copy")
+        XCTAssertEqual(ProfileStore(directory: directory, clock: { self.now }).snapshot(), result.snapshot)
+    }
+
+    func testDuplicateCarriesUnknownFieldsWithTheCopiedProfile() throws {
+        try writeFileWithUnknownFieldsNested()
+        let store = store()
+        let before = store.snapshot()
+        XCTAssertFalse(before.extras.isEmpty)
+
+        let result = try store.duplicateProfile(id: "kept", expectedRevision: before.revision)
+        let object = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: XCTUnwrap(fileBytes())) as? [String: Any]
+        )
+        let profiles = try XCTUnwrap(object["profiles"] as? [[String: Any]])
+        let source = try XCTUnwrap(profiles.first { $0["id"] as? String == "kept" })
+        let copy = try XCTUnwrap(profiles.first { $0["id"] as? String == result.duplicatedID })
+
+        XCTAssertEqual(source["futureProfileField"] as? String, "kept")
+        XCTAssertEqual(copy["futureProfileField"] as? String, "kept")
+        XCTAssertEqual((source["teamContext"] as? [String: Any])?["futureMemberField"] as? Int, 7)
+        XCTAssertEqual((copy["teamContext"] as? [String: Any])?["futureMemberField"] as? Int, 7)
+        XCTAssertNotNil(object["futureTopLevel"], "document-level unknown data remains single and unchanged")
+    }
+
+    func testRepeatedDuplicatesKeepBothIdentifierAndNameUnique() throws {
+        let store = try seededTransactionStore()
+        let firstSnapshot = store.snapshot()
+        let first = try store.duplicateProfile(id: "kong-team", expectedRevision: firstSnapshot.revision)
+        let second = try store.duplicateProfile(id: "kong-team", expectedRevision: first.snapshot.revision)
+        let fromCopy = try store.duplicateProfile(id: "kong-team-copy", expectedRevision: second.snapshot.revision)
+
+        XCTAssertEqual(first.duplicatedID, "kong-team-copy")
+        XCTAssertEqual(second.duplicatedID, "kong-team-copy-2")
+        XCTAssertEqual(second.snapshot.document.profile(id: "kong-team-copy-2")?.name, "Kong team copy (2)")
+        XCTAssertEqual(fromCopy.duplicatedID, "kong-team-copy-copy")
+        XCTAssertEqual(fromCopy.snapshot.document.profile(id: "kong-team-copy-copy")?.name, "Kong team copy copy")
+        let ids = fromCopy.snapshot.document.profiles.map(\.id)
+        let names = fromCopy.snapshot.document.profiles.map(\.name)
+        XCTAssertEqual(Set(ids).count, ids.count)
+        XCTAssertEqual(Set(names).count, names.count)
+    }
+
+    func testDuplicatesOfMaximumLengthProfilesStayValidAndUnique() throws {
+        let store = store()
+        let longID = "a" + String(repeating: "b", count: Profile.maxIdentifierLength - 1)
+        let longName = "Team " + String(repeating: "x", count: Profile.nameLengthRange.upperBound - 5)
+        XCTAssertTrue(Profile(id: longID, name: longName, kind: .personal).isValidIdentifier)
+        XCTAssertTrue(Profile(id: longID, name: longName, kind: .personal).isValidName)
+        _ = try store.applyProfiles(
+            ProfilesDocument(activeProfileID: longID, profiles: [
+                Profile(id: longID, name: longName, kind: .personal)
+            ]),
+            expectedRevision: 0
+        )
+
+        let first = try store.duplicateProfile(id: longID, expectedRevision: store.revision())
+        let second = try store.duplicateProfile(id: first.duplicatedID, expectedRevision: first.snapshot.revision)
+
+        for id in [first.duplicatedID, second.duplicatedID] {
+            let profile = try XCTUnwrap(second.snapshot.document.profile(id: id))
+            XCTAssertTrue(profile.isValidIdentifier, "\(id) must still match the identifier pattern")
+            XCTAssertLessThanOrEqual(id.count, Profile.maxIdentifierLength)
+            XCTAssertTrue(profile.isValidName, "\(profile.name) must fit the name limit")
+            XCTAssertLessThanOrEqual(profile.name.count, Profile.nameLengthRange.upperBound)
+            XCTAssertNotEqual(profile.id, longID)
+            XCTAssertNotEqual(profile.name, longName)
+        }
+        XCTAssertNotEqual(first.duplicatedID, second.duplicatedID)
+        XCTAssertNotEqual(
+            first.snapshot.document.profile(id: first.duplicatedID)?.name,
+            second.snapshot.document.profile(id: second.duplicatedID)?.name
+        )
+        XCTAssertEqual(Set(second.snapshot.document.profiles.map(\.id)).count, 3)
+        XCTAssertEqual(Set(second.snapshot.document.profiles.map(\.name)).count, 3)
+    }
+
+    func testDeleteInactiveProfileLeavesAHealthyActivePointerAlone() throws {
+        let store = try seededTransactionStore(active: "kong-team")
+        let before = store.snapshot()
+
+        let deleted = try store.deleteProfile(id: "spare", expectedRevision: before.revision)
+
+        XCTAssertEqual(deleted.activeProfileID, "kong-team")
+        XCTAssertEqual(deleted.document.profiles.map(\.id), ["personal-default", "kong-team"])
+        XCTAssertNil(deleted.document.profile(id: "spare"))
+        XCTAssertEqual(store.snapshot(), deleted)
+        XCTAssertNotEqual(deleted.revision, before.revision)
+        XCTAssertEqual(deleted.document.profile(id: "kong-team")?.updatedAt, before.document.profile(id: "kong-team")?.updatedAt)
+    }
+
+    func testDeletingTheActiveProfileSwitchesToPersonalDefaultInOneWrite() throws {
+        let store = try seededTransactionStore(active: "kong-team")
+        let before = store.snapshot()
+
+        let deleted = try store.deleteProfile(id: "kong-team", expectedRevision: before.revision)
+
+        XCTAssertEqual(deleted.activeProfileID, ProfilesDocument.defaultProfileID)
+        XCTAssertEqual(deleted.document.profiles.map(\.id), ["personal-default", "spare"])
+        XCTAssertEqual(store.snapshot(), deleted, "the returned snapshot is the single committed state")
+        XCTAssertEqual(store.snapshot().revision, deleted.revision, "no second write is needed to activate")
+        let onDisk = try ProfilesCodec.decode(try XCTUnwrap(fileBytes()))
+        XCTAssertEqual(onDisk.activeProfileID, ProfilesDocument.defaultProfileID)
+    }
+
+    func testDeletingTheActiveProfileWhenTheDefaultIsMissingRepairsTheDocumentInTheSameWrite() throws {
+        let store = store()
+        let written = try store.applyProfiles(
+            ProfilesDocument(
+                activeProfileID: "team",
+                profiles: [
+                    Profile(id: "team", name: "Team", kind: .team, teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "octocat")])),
+                    Profile(id: "other", name: "Other", kind: .personal),
+                ]
+            ),
+            expectedRevision: 0
+        )
+
+        let deleted = try store.deleteProfile(id: "team", expectedRevision: written.revision)
+
+        XCTAssertEqual(deleted.activeProfileID, ProfilesDocument.defaultProfileID)
+        XCTAssertEqual(deleted.document.profiles.map(\.id), [ProfilesDocument.defaultProfileID, "other"])
+        let defaultProfile = try XCTUnwrap(deleted.document.profile(id: ProfilesDocument.defaultProfileID))
+        XCTAssertEqual(defaultProfile.kind, .personal)
+        XCTAssertTrue(defaultProfile.isValidIdentifier)
+        XCTAssertTrue(defaultProfile.isValidName)
+        XCTAssertEqual(defaultProfile.views, BuiltinViews.normalized([]), "the repaired default has the same built-in views as first-run migration")
+        XCTAssertEqual(store.snapshot(), deleted)
+        _ = try store.deleteProfile(id: "other", expectedRevision: deleted.revision)
+        XCTAssertEqual(store.snapshot().document.profiles.map(\.id), [ProfilesDocument.defaultProfileID])
+    }
+
+    func testDeletingTheOnlyProfileLeavesAPersonalDefaultRatherThanAnEmptyDocument() throws {
+        let store = store()
+        let written = try store.applyProfiles(
+            ProfilesDocument(
+                activeProfileID: "team",
+                profiles: [Profile(id: "team", name: "Team", kind: .personal)]
+            ),
+            expectedRevision: 0
+        )
+
+        let deleted = try store.deleteProfile(id: "team", expectedRevision: written.revision)
+
+        XCTAssertEqual(deleted.document.profiles.map(\.id), [ProfilesDocument.defaultProfileID])
+        XCTAssertEqual(deleted.activeProfileID, ProfilesDocument.defaultProfileID)
+        XCTAssertEqual(store.snapshot(), deleted)
+    }
+
+    func testDeleteRefusesTheDefaultUnknownTargetReadOnlyAndStaleRevisionWithoutWriting() throws {
+        let store = try seededTransactionStore(active: "kong-team")
+        let before = store.snapshot()
+        let bytes = try XCTUnwrap(fileBytes())
+
+        XCTAssertThrowsError(
+            try store.deleteProfile(id: ProfilesDocument.defaultProfileID, expectedRevision: before.revision)
+        ) { error in
+            XCTAssertEqual(error as? ProfilesStoreError, .builtinNotDeletable(ProfilesDocument.defaultProfileID))
+        }
+        XCTAssertEqual(try XCTUnwrap(fileBytes()), bytes)
+
+        XCTAssertThrowsError(try store.deleteProfile(id: "ghost", expectedRevision: before.revision)) { error in
+            XCTAssertEqual(error as? ProfilesStoreError, .unknownProfile("ghost"))
+        }
+        XCTAssertThrowsError(try store.duplicateProfile(id: "ghost", expectedRevision: before.revision)) { error in
+            XCTAssertEqual(error as? ProfilesStoreError, .unknownProfile("ghost"))
+        }
+        XCTAssertEqual(try XCTUnwrap(fileBytes()), bytes)
+
+        let switched = try store.use(profileID: "spare", expectedRevision: before.revision)
+        let afterSwitch = try XCTUnwrap(fileBytes())
+        XCTAssertThrowsError(try store.deleteProfile(id: "spare", expectedRevision: before.revision)) { error in
+            guard case ProfilesStoreError.revisionConflict(let expected, let actual) = error else {
+                return XCTFail("expected a revision conflict, got \(error)")
+            }
+            XCTAssertEqual(expected, before.revision)
+            XCTAssertEqual(actual, switched.revision)
+        }
+        XCTAssertThrowsError(try store.duplicateProfile(id: "kong-team", expectedRevision: before.revision)) { error in
+            guard case ProfilesStoreError.revisionConflict(let expected, let actual) = error else {
+                return XCTFail("expected a revision conflict, got \(error)")
+            }
+            XCTAssertEqual(expected, before.revision)
+            XCTAssertEqual(actual, switched.revision)
+        }
+        XCTAssertEqual(try XCTUnwrap(fileBytes()), afterSwitch, "refused writes leave the newer state intact")
+
+        try Data("not json".utf8).write(to: profilesURL)
+        XCTAssertThrowsError(
+            try store.deleteProfile(id: "kong-team", expectedRevision: store.snapshot().revision)
+        ) { error in
+            XCTAssertEqual(error as? ProfilesStoreError, .readOnly)
+        }
+        XCTAssertThrowsError(
+            try store.duplicateProfile(id: "kong-team", expectedRevision: store.snapshot().revision)
+        ) { error in
+            XCTAssertEqual(error as? ProfilesStoreError, .readOnly)
+        }
+        XCTAssertEqual(try XCTUnwrap(fileBytes()), Data("not json".utf8))
     }
 }

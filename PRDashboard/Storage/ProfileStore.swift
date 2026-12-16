@@ -485,6 +485,110 @@ final class ProfileStore {
         }
     }
 
+    /// Copy a saved profile into a new one, as one write.
+    ///
+    /// The copy carries everything the profile configures — views and pinned slots, badge policy,
+    /// blocker rules, notification mode, inactive behaviour and the team context — but never the
+    /// source's identifier or name: both stay valid and unique against the document being written.
+    /// The active profile is not changed; choosing the copy belongs to the caller.
+    @discardableResult
+    func duplicateProfile(
+        id: String,
+        expectedRevision: UInt64
+    ) throws -> (snapshot: ProfilesSnapshot, duplicatedID: String) {
+        var duplicatedID = id
+        let snapshot = try mutate(
+            expectedRevision: expectedRevision,
+            materialiseWithoutChange: true,
+            extrasTransform: { extras, before, after in
+                guard let copy = after.profiles.first(where: { before.profile(id: $0.id) == nil }) else {
+                    return extras
+                }
+                return Self.copyProfileExtras(from: id, to: copy.id, in: extras)
+            }
+        ) { current, _ in
+            guard let source = current.profile(id: id) else {
+                throw ProfilesStoreError.unknownProfile(id)
+            }
+            let takenIDs = Set(current.profiles.map(\.id))
+            let takenNames = Set(current.profiles.map(\.name))
+            var copy = source
+            copy.id = Self.uniqueDuplicateIdentifier(base: source.id, taken: takenIDs)
+            let copyName = Self.fit(
+                source.name,
+                suffix: " copy",
+                to: Profile.nameLengthRange.upperBound
+            )
+            copy.name = Self.uniqueName(base: copyName, taken: takenNames)
+            // The copy is a new row: it must not inherit the source's creation or edit timestamps.
+            copy.createdAt = nil
+            copy.updatedAt = nil
+            duplicatedID = copy.id
+            var next = current
+            next.profiles.append(copy)
+            return next
+        }
+        return (snapshot, duplicatedID)
+    }
+
+    /// Remove a profile in one write.
+    ///
+    /// The default profile is permanent, and the caller's revision must be current. Deleting the
+    /// active profile moves the active pointer to `personal-default` in the same write. A
+    /// hand-edited older document may be missing that default; the transaction then adds it
+    /// rather than leaving the pointer dangling or the document empty. Deleting an inactive
+    /// profile leaves a healthy active pointer alone.
+    @discardableResult
+    func deleteProfile(id: String, expectedRevision: UInt64) throws -> ProfilesSnapshot {
+        try mutate(expectedRevision: expectedRevision, materialiseWithoutChange: true) { current, _ in
+            guard let index = current.profiles.firstIndex(where: { $0.id == id }) else {
+                throw ProfilesStoreError.unknownProfile(id)
+            }
+            guard id != ProfilesDocument.defaultProfileID else {
+                throw ProfilesStoreError.builtinNotDeletable(id)
+            }
+            var next = current
+            next.profiles.remove(at: index)
+            // Removing the active row — or finding the pointer already dangling — leaves the
+            // document without a valid active profile; both land on the default in this same write.
+            let activeExists = next.profile(id: next.activeProfileID) != nil
+            if !activeExists {
+                if next.profile(id: ProfilesDocument.defaultProfileID) == nil {
+                    let takenNames = Set(next.profiles.map(\.name))
+                    next.profiles.insert(Self.defaultProfile(takenNames: takenNames), at: 0)
+                }
+                next.activeProfileID = ProfilesDocument.defaultProfileID
+            }
+            return next
+        }
+    }
+
+    /// The same default profile first-run migration derives: the built-in view set, no team
+    /// context. Its name gains a suffix only if an older document already uses it.
+    private static func defaultProfile(takenNames: Set<String>) -> Profile {
+        Profile(
+            id: ProfilesDocument.defaultProfileID,
+            name: uniqueName(base: "个人日常", taken: takenNames),
+            kind: .personal,
+            views: BuiltinViews.normalized([])
+        )
+    }
+
+    private static func copyProfileExtras(
+        from sourceID: String,
+        to copiedID: String,
+        in extras: ProfileJSONExtras
+    ) -> ProfileJSONExtras {
+        let sourcePrefix = "profiles/id#\(sourceID)"
+        let copiedPrefix = "profiles/id#\(copiedID)"
+        var copied = extras
+        for (path, values) in extras.containers
+        where path == sourcePrefix || path.hasPrefix(sourcePrefix + "/") {
+            copied.containers[copiedPrefix + String(path.dropFirst(sourcePrefix.count))] = values
+        }
+        return copied
+    }
+
     /// - Parameter materialiseWithoutChange: whether an explicit save may create the file even
     ///   though the derived document already has the requested content. A save may; a `use` of the
     ///   profile that is already active may not — §5.4 says that switch writes nothing, and a CLI
@@ -492,6 +596,7 @@ final class ProfileStore {
     private func mutate(
         expectedRevision: UInt64?,
         materialiseWithoutChange: Bool,
+        extrasTransform: (ProfileJSONExtras, ProfilesDocument, ProfilesDocument) -> ProfileJSONExtras = { extras, _, _ in extras },
         _ body: (ProfilesDocument, ProfilesSnapshot) throws -> ProfilesDocument
     ) throws -> ProfilesSnapshot {
         lock.lock()
@@ -552,7 +657,8 @@ final class ProfileStore {
         if !fileExists {
             try backupLegacyIfNeeded(readLegacyUnlocked())
         }
-        let written = try write(next, replacing: read, extras: current.extras)
+        let extras = extrasTransform(current.extras, base, next)
+        let written = try write(next, replacing: read, extras: extras)
         if !fileExists { NotificationCenter.default.post(name: Self.didMaterialiseNotification, object: nil) }
         return written
     }
@@ -795,6 +901,18 @@ final class ProfileStore {
         }
         let importedID = snapshot.document.profiles.last?.id ?? imported.id
         return (snapshot, importedID, replacedRevision)
+    }
+
+    private static func uniqueDuplicateIdentifier(base: String, taken: Set<String>) -> String {
+        var index = 1
+        var suffix = "-copy"
+        var candidate = fit(base, suffix: suffix, to: Profile.maxIdentifierLength)
+        while taken.contains(candidate) {
+            index += 1
+            suffix = "-copy-\(index)"
+            candidate = fit(base, suffix: suffix, to: Profile.maxIdentifierLength)
+        }
+        return candidate
     }
 
     private static func uniqueIdentifier(base: String, taken: Set<String>) -> String {
