@@ -2,9 +2,11 @@ import SwiftUI
 import ServiceManagement
 
 enum SettingsWindowMetrics {
-    static let width: CGFloat = 620
-    static let height: CGFloat = 620
-    static let sidebarWidth: CGFloat = 156
+    /// Wide enough for the six-item sidebar plus the full-width profile editor without clipping
+    /// the section picker, the form fields or the bottom Save button.
+    static let width: CGFloat = 800
+    static let height: CGFloat = 640
+    static let sidebarWidth: CGFloat = 180
 }
 
 /// Settings pages. Add a preference to an existing page unless it is its own product surface.
@@ -973,13 +975,17 @@ struct SettingsContent: View {
             Divider()
 
             VStack(spacing: 0) {
-                Text(navigation.tab.title)
-                    .font(.title2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
+                // Profiles carries its own single-line context bar at the top of the right pane;
+                // the other five pages keep the large page title.
+                if navigation.tab != .profiles {
+                    Text(navigation.tab.title)
+                        .font(.title2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                }
 
                 settingsForm
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 Divider()
 
                 HStack {
@@ -994,6 +1000,7 @@ struct SettingsContent: View {
                         }
                     }
                         .keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("settings-window-cancel")
                     Spacer()
                     Button("Save") {
                         guard saveAllProfileSettingsWork() else { return }
@@ -1004,7 +1011,8 @@ struct SettingsContent: View {
                         .disabled(showPATSwitchSheet || profileSettings.form != nil)
                         .accessibilityIdentifier("settings-window-save")
                 }
-                .padding()
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

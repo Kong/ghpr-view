@@ -1486,7 +1486,10 @@ final class MacOSUIUXTests: XCTestCase {
         identifier.typeText("ui-smoke-focus")
         element(app, "new-profile-create").click()
 
-        XCTAssertTrue(element(app, "settings-profile-row-ui-smoke-focus").waitForExistence(timeout: 8))
+        let nameField = element(app, "settings-profile-name")
+        XCTAssertTrue(nameField.waitForExistence(timeout: 8))
+        XCTAssertEqual(waitForFieldValue(nameField, toBe: "UI Smoke Focus"), "UI Smoke Focus",
+            "The context bar switches to the newly created profile")
         XCTAssertFalse(element(app, "new-profile-template-sheet").exists)
         let document = try profileDocument(at: file)
         XCTAssertEqual(document["schemaVersion"] as? Int, 2)
@@ -1495,6 +1498,118 @@ final class MacOSUIUXTests: XCTestCase {
         XCTAssertEqual(created["name"] as? String, "UI Smoke Focus")
         XCTAssertEqual(created["notificationMode"] as? String, "focus_mute")
         XCTAssertGreaterThan((created["views"] as? [[String: Any]] ?? []).count, 0)
+
+        nameField.click()
+        nameField.typeKey("a", modifierFlags: .command)
+        nameField.typeText("Edited Focus Draft")
+        let switcher = element(app, "settings-profile-switcher")
+        switcher.click()
+        element(app, "settings-profile-switch-item-personal-default").click()
+        XCTAssertTrue(element(app, "settings-profile-switch-cancel").waitForExistence(timeout: 5))
+        XCTAssertTrue(element(app, "settings-profile-switch-save").exists)
+        XCTAssertTrue(element(app, "settings-profile-switch-discard").exists)
+        element(app, "settings-profile-switch-cancel").click()
+        XCTAssertEqual(controlValue(nameField), "Edited Focus Draft",
+            "Cancel keeps the currently selected profile and its draft")
+
+        switcher.click()
+        element(app, "settings-profile-switch-item-personal-default").click()
+        element(app, "settings-profile-switch-discard").click()
+        XCTAssertNotEqual(waitForFieldValue(nameField, toDifferFrom: "Edited Focus Draft"), "Edited Focus Draft",
+            "Discard switches to the other profile without saving the draft")
+
+        nameField.click()
+        nameField.typeKey("a", modifierFlags: .command)
+        nameField.typeText("Saved Personal Draft")
+        switcher.click()
+        element(app, "settings-profile-switch-item-ui-smoke-focus").click()
+        element(app, "settings-profile-switch-save").click()
+        XCTAssertEqual(waitForFieldValue(nameField, toBe: "UI Smoke Focus"), "UI Smoke Focus",
+            "Save commits the current profile before switching")
+        let savedDocument = try profileDocument(at: file)
+        let savedPersonal = try XCTUnwrap(
+            (savedDocument["profiles"] as? [[String: Any]])?.first { $0["id"] as? String == "personal-default" }
+        )
+        XCTAssertEqual(savedPersonal["name"] as? String, "Saved Personal Draft",
+            "Save commits the current profile before switching")
+    }
+
+    func testProfilesTwoColumnLayoutFitsTheMinimumWindow() {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("ghpr-profiles-layout-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let app = launch(count: 3, environment: ["GHPR_PROFILES_DIR": dir.path])
+        defer { app.terminate() }
+        app.windows["UIUX Fixtures"].buttons["uiux-open-settings"].click()
+        let settings = app.windows["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        selectSettingsPage(app, rawValue: "profiles")
+
+        XCTAssertEqual(settings.frame.width, 800, accuracy: 2,
+            "Settings opens at its minimum width, where the layout has to fit")
+        let windowFrame = settings.frame
+        let allowed = windowFrame.insetBy(dx: -1, dy: -1)
+        let sidebar = element(app, "settings-sidebar")
+        let globalHeader = sidebar.staticTexts["Global"]
+        XCTAssertTrue(globalHeader.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(globalHeader.frame.width, 30,
+            "The native Global section heading is shown in full, not clipped to its last letters")
+        XCTAssertGreaterThanOrEqual(globalHeader.frame.minX, sidebar.frame.minX + 4)
+        XCTAssertLessThanOrEqual(globalHeader.frame.maxX, sidebar.frame.maxX - 4,
+            "The Global section heading stays inside the sidebar's native insets")
+
+        let context = element(app, "settings-profile-switcher")
+        let sections = element(app, "settings-profile-sections")
+        XCTAssertTrue(context.waitForExistence(timeout: 5))
+        XCTAssertTrue(sections.waitForExistence(timeout: 5))
+        for id in [
+            "settings-profile-switcher", "settings-profiles-new", "settings-profiles-actions",
+            "settings-profile-sections", "settings-profile-name", "settings-profile-icon",
+            "settings-profile-accent", "settings-window-cancel", "settings-window-save"
+        ] {
+            let control = element(app, id)
+            XCTAssertTrue(control.waitForExistence(timeout: 5), "Missing Profiles control: \(id)")
+            XCTAssertTrue(allowed.contains(control.frame),
+                "\(id) is clipped by the minimum-width window: \(control.frame) vs \(windowFrame)")
+        }
+        for title in ["Basic & Team", "Views & Menu Bar", "Advanced"] {
+            let segment = sections.radioButtons.matching(NSPredicate(format: "label == %@", title)).firstMatch
+            XCTAssertTrue(segment.waitForExistence(timeout: 3), "Missing section segment: \(title)")
+            XCTAssertTrue(allowed.contains(segment.frame),
+                "The \(title) segment is clipped: \(segment.frame) vs \(windowFrame)")
+        }
+        let name = element(app, "settings-profile-name")
+        let save = element(app, "settings-window-save")
+        XCTAssertLessThan(context.frame.minY, sections.frame.minY,
+            "The Profile context bar stays above the section picker")
+        XCTAssertLessThan(sections.frame.minY, name.frame.minY,
+            "The section picker stays above the form")
+        let topGap = sections.frame.minY - windowFrame.minY
+        XCTAssertGreaterThan(topGap, 0)
+        XCTAssertLessThanOrEqual(topGap, 120,
+            "The section picker must sit just under the context bar, not float mid-window with a blank band above it")
+        XCTAssertGreaterThan(save.frame.minY, name.frame.minY, "Cancel / Save stay in the bottom bar")
+    }
+
+    private func waitForFieldValue(_ field: XCUIElement, toBe expected: String) -> String? {
+        let deadline = Date().addingTimeInterval(5)
+        var value = controlValue(field)
+        while value != expected, Date() < deadline {
+            usleep(100_000)
+            value = controlValue(field)
+        }
+        return value
+    }
+
+    private func waitForFieldValue(_ field: XCUIElement, toDifferFrom previous: String) -> String? {
+        let deadline = Date().addingTimeInterval(5)
+        var value = controlValue(field)
+        while value == previous, Date() < deadline {
+            usleep(100_000)
+            value = controlValue(field)
+        }
+        return value
     }
 
     func testSettingsSixPagesAndWindowReuseResetNavigation() {

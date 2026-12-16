@@ -1000,7 +1000,7 @@ struct ProfilesSettingsPage: View {
             TextField("Name", text: binding(\.name), prompt: Text("e.g. Team backend"))
             TextField("Icon (optional)", text: binding(\.icon), prompt: Text("SF Symbol (e.g. person.3.fill)"))
             TextField("Accent (optional)", text: binding(\.accent),
-                      prompt: Text("colour name or #RRGGBB (e.g. mint, #3E86F5)"))
+                      prompt: Text("color name or #RRGGBB (e.g. mint, #3E86F5)"))
             Toggle("Silence notifications (focus mute)", isOn: Binding(
                 get: { model.form?.notificationMode == .focusMute },
                 set: { isOn in
@@ -1105,7 +1105,7 @@ private struct BlankCustomProfileSheet: View {
             .pickerStyle(.segmented)
             TextField("Name", text: binding(\.name), prompt: Text("Profile name"))
             TextField("Icon (optional)", text: binding(\.icon), prompt: Text("SF Symbol"))
-            TextField("Accent (optional)", text: binding(\.accent), prompt: Text("colour name or #RRGGBB"))
+            TextField("Accent (optional)", text: binding(\.accent), prompt: Text("color name or #RRGGBB"))
             Toggle("Silence notifications (focus mute)", isOn: Binding(
                 get: { model.form?.notificationMode == .focusMute },
                 set: { enabled in
@@ -1152,6 +1152,30 @@ private struct BlankCustomProfileSheet: View {
     }
 }
 
+/// One form row with a visible label on the left and the field on the right. SwiftUI only draws a
+/// TextField's own title as a placeholder outside a Form, so every editable value states what it
+/// is even after it has been filled in.
+private struct ProfileLabeledRow<Content: View>: View {
+    let title: LocalizedStringKey
+    let content: Content
+
+    init(_ title: LocalizedStringKey, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(title)
+                .foregroundStyle(.secondary)
+                .frame(width: 150, alignment: .leading)
+            content
+                .frame(maxWidth: 380, alignment: .leading)
+            Spacer(minLength: 0)
+        }
+    }
+}
+
 struct ProfilesSettingsWorkspace: View {
     @ObservedObject var model: ProfilesSettingsWorkspaceModel
     @ObservedObject var packageModel: ProfileSettingsModel
@@ -1171,54 +1195,54 @@ struct ProfilesSettingsWorkspace: View {
     @State private var showRefreshPolicies = false
 
     var body: some View {
-        HStack(spacing: 0) {
-            profileList
+        VStack(spacing: 0) {
+            contextBar
             Divider()
-            VStack(spacing: 0) {
-                sectionPicker
-                Divider()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        if let problem = model.problem {
-                            Text(problem).foregroundStyle(.secondary)
+            sectionPicker
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let problem = model.problem {
+                        Text(problem).foregroundStyle(.secondary)
+                    }
+                    if !model.diagnostics.isEmpty {
+                        Text(model.diagnostics.joined(separator: "\n"))
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("settings-profiles-diagnostics")
+                    }
+                    if let selected = model.selectedProfile {
+                        switch section {
+                        case .basicAndTeam:
+                            basicAndTeam(selected)
+                        case .viewsAndMenuBar:
+                            SettingsViewsSection(model: viewsModel, isProfileTransaction: true)
+                        case .advanced:
+                            advanced(selected)
                         }
-                        if !model.diagnostics.isEmpty {
-                            Text(model.diagnostics.joined(separator: "\n"))
-                                .font(.caption)
-                                .foregroundStyle(.orange)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityIdentifier("settings-profiles-diagnostics")
-                        }
-                        if let selected = model.selectedProfile {
-                            switch section {
-                            case .basicAndTeam:
-                                basicAndTeam(selected)
-                            case .viewsAndMenuBar:
-                                SettingsViewsSection(model: viewsModel, isProfileTransaction: true)
-                            case .advanced:
-                                advanced(selected)
-                            }
-                        } else {
-                            VStack(spacing: 6) {
-                                Image(systemName: "person.crop.rectangle.stack")
-                                    .font(.title2)
-                                    .foregroundStyle(.secondary)
-                                Text("No profiles")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        if let message = model.message ?? packageModel.message {
-                            Text(message)
-                                .font(.caption)
+                    } else {
+                        VStack(spacing: 6) {
+                            Image(systemName: "person.crop.rectangle.stack")
+                                .font(.title2)
                                 .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityIdentifier("settings-profile-workspace-message")
+                            Text("No profiles")
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if let message = model.message ?? packageModel.message {
+                        Text(message)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("settings-profile-workspace-message")
+                    }
                 }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .accessibilityIdentifier("settings-profiles-workspace")
         .onAppear(perform: adoptViewsDraft)
@@ -1238,8 +1262,11 @@ struct ProfilesSettingsWorkspace: View {
             titleVisibility: .visible
         ) {
             Button("Save") { finishProfileSwitch(.save) }
+                .accessibilityIdentifier("settings-profile-switch-save")
             Button("Discard Changes", role: .destructive) { finishProfileSwitch(.discard) }
+                .accessibilityIdentifier("settings-profile-switch-discard")
             Button("Cancel", role: .cancel) { pendingProfileID = nil }
+                .accessibilityIdentifier("settings-profile-switch-cancel")
         } message: {
             Text("Save or discard this profile before opening another one.")
         }
@@ -1301,83 +1328,132 @@ struct ProfilesSettingsWorkspace: View {
         model.reload(selecting: importedID)
     }
 
-    private var profileList: some View {
-        VStack(spacing: 0) {
-            List(selection: .constant(model.selectedProfileID)) {
-                ForEach(model.profiles, id: \.id) { profile in
-                    Button {
-                        requestSelect(profile.id)
-                    } label: {
-                        profileRow(profile)
-                    }
-                    .buttonStyle(.plain)
-                    .listRowBackground(
-                        profile.id == model.selectedProfileID
-                            ? Color.accentColor.opacity(0.13)
-                            : Color.clear
-                    )
-                    .accessibilityIdentifier("settings-profile-row-\(profile.id)")
-                }
-            }
-            .listStyle(.sidebar)
-            .accessibilityIdentifier("settings-profile-list")
-
-            VStack(spacing: 6) {
-                Button("New Profile…") {
-                    model.prepareToCreate()
-                    templateModel = ProfileTemplateFormModel(
-                        directory: directory,
-                        candidateSource: { inputCandidates },
-                        blockerRules: model.draft?.advanced.defaultBlockerRules ?? BlockerRules()
-                    )
-                    activeSheet = .template
-                }
+    /// One line at the top of the full-width Profiles pane: a native dropdown that switches the
+    /// profile being edited, then the compact New… button and the ⋯ actions menu.
+    private var contextBar: some View {
+        HStack(spacing: 8) {
+            profileSwitcher
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(0)
+            Button("New…") { beginCreate() }
                 .disabled(model.hasUnsavedWork || model.isReadOnly)
+                .fixedSize()
+                .layoutPriority(1)
                 .accessibilityIdentifier("settings-profiles-new")
-                Button("Import Profile…") {
-                    importPackage()
-                }
-                .disabled(model.hasUnsavedWork || model.isReadOnly)
-                .accessibilityIdentifier("settings-profiles-import")
-                if let selected = model.selectedProfileID {
-                    Button("Export Profile…") { packageModel.export(selected) }
-                        .accessibilityIdentifier("settings-profiles-export")
-                }
-                if model.selectedProfileID != nil, model.activeProfileID != model.selectedProfileID {
-                    Button("Make Active") {
-                        model.activateSelectedProfile()
-                    }
-                    .disabled(model.hasUnsavedWork || model.isReadOnly)
-                    .accessibilityIdentifier("settings-profiles-activate")
-                }
-            }
-            .buttonStyle(.bordered)
-            .padding(10)
+            profileActionsMenu
+                .fixedSize()
+                .layoutPriority(1)
         }
-        .frame(width: 190)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func profileRow(_ profile: Profile) -> some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(Color(nsColor: ProfileAccent.color(for: profile.accent) ?? .controlAccentColor))
-                .frame(width: 9, height: 9)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(profile.name)
-                    .lineLimit(1)
-                    .font(.system(size: 12, weight: .medium))
-                HStack(spacing: 4) {
-                    Text(profile.kind == .team ? "Team" : "Personal")
-                    if profile.id == model.activeProfileID {
-                        Text("· Active")
+    @ViewBuilder
+    private var profileSwitcher: some View {
+        if let selected = model.selectedProfile {
+            Menu {
+                ForEach(model.profiles, id: \.id) { profile in
+                    Button(profileSwitcherTitle(profile)) {
+                        requestSelect(profile.id)
                     }
+                    .accessibilityIdentifier("settings-profile-switch-item-\(profile.id)")
                 }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+            } label: {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(accentColor(selected.accent))
+                        .frame(width: 10, height: 10)
+                        .fixedSize()
+                    Text(selected.name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text(selected.kind == .team ? "Team" : "Personal")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                    if selected.id == model.activeProfileID {
+                        Text("Active")
+                            .font(.caption2)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.accentColor.opacity(0.15)))
+                            .fixedSize()
+                    }
+                    Image(systemName: "chevron.down")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color(nsColor: .controlBackgroundColor))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
+                )
             }
-            Spacer(minLength: 0)
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityLabel("Profile: \(profileSwitcherTitle(selected))")
+            .accessibilityValue(selected.id)
+            .accessibilityIdentifier("settings-profile-switcher")
+        } else {
+            Text("No profiles")
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("settings-profile-switcher")
         }
-        .contentShape(Rectangle())
+    }
+
+    private var profileActionsMenu: some View {
+        Menu {
+            Button("Import Profile…") { importPackage() }
+                .disabled(model.hasUnsavedWork || model.isReadOnly)
+                .accessibilityIdentifier("settings-profiles-import")
+            if let selected = model.selectedProfileID {
+                Button("Export Profile…") { packageModel.export(selected) }
+                    .accessibilityIdentifier("settings-profiles-export")
+            }
+            if model.selectedProfileID != nil, model.activeProfileID != model.selectedProfileID {
+                Divider()
+                Button("Make Active") { model.activateSelectedProfile() }
+                    .disabled(model.hasUnsavedWork || model.isReadOnly)
+                    .accessibilityIdentifier("settings-profiles-activate")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .frame(width: 22, height: 20)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .accessibilityLabel("Profile actions")
+        .accessibilityIdentifier("settings-profiles-actions")
+    }
+
+    private func beginCreate() {
+        model.prepareToCreate()
+        templateModel = ProfileTemplateFormModel(
+            directory: directory,
+            candidateSource: { inputCandidates },
+            blockerRules: model.draft?.advanced.defaultBlockerRules ?? BlockerRules()
+        )
+        activeSheet = .template
+    }
+
+    private func profileSwitcherTitle(_ profile: Profile) -> String {
+        let kind = profile.kind == .team ? "Team" : "Personal"
+        let active = profile.id == model.activeProfileID ? " · Active" : ""
+        return "\(profile.name) — \(kind)\(active)"
+    }
+
+    private func accentColor(_ accent: String?) -> Color {
+        Color(nsColor: ProfileAccent.color(for: accent) ?? .controlAccentColor)
     }
 
     private var sectionPicker: some View {
@@ -1387,27 +1463,60 @@ struct ProfilesSettingsWorkspace: View {
             Text("Advanced").tag(ProfileSettingsSection.advanced)
         }
         .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("settings-profile-sections")
-        .padding(12)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
     }
 
     private func basicAndTeam(_ profile: Profile) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             GroupBox("Basic") {
-                VStack(alignment: .leading, spacing: 8) {
-                    LabeledContent("Identifier", value: profile.id)
-                    TextField("Name", text: basicBinding(\.name))
-                        .accessibilityIdentifier("settings-profile-name")
-                    TextField("Icon", text: optionalBinding(\.icon), prompt: Text("SF Symbol"))
-                    TextField("Accent", text: optionalBinding(\.accent), prompt: Text("colour name or #RRGGBB"))
-                    Toggle("Focus mute notifications", isOn: Binding(
-                        get: { model.draft?.basics.notificationMode == .focusMute },
-                        set: { enabled in
-                            model.updateDraft {
-                                $0.basics.notificationMode = enabled ? .focusMute : .normal
+                VStack(alignment: .leading, spacing: 10) {
+                    ProfileLabeledRow("Identifier") {
+                        Text(profile.id)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                    ProfileLabeledRow("Name") {
+                        TextField("Name", text: basicBinding(\.name), prompt: Text("e.g. Team backend"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Name")
+                            .accessibilityIdentifier("settings-profile-name")
+                    }
+                    ProfileLabeledRow("SF Symbol") {
+                        TextField("", text: optionalBinding(\.icon), prompt: Text("e.g. person.3.fill"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("SF Symbol")
+                            .accessibilityIdentifier("settings-profile-icon")
+                    }
+                    ProfileLabeledRow("Accent") {
+                        TextField(
+                            "",
+                            text: optionalBinding(\.accent),
+                            prompt: Text("color name or #RRGGBB (e.g. mint, #3E86F5)")
+                        )
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("Accent")
+                        .accessibilityIdentifier("settings-profile-accent")
+                    }
+                    ProfileLabeledRow("Notifications") {
+                        Toggle("Focus mute notifications", isOn: Binding(
+                            get: { model.draft?.basics.notificationMode == .focusMute },
+                            set: { enabled in
+                                model.updateDraft {
+                                    $0.basics.notificationMode = enabled ? .focusMute : .normal
+                                }
                             }
-                        }
-                    ))
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .accessibilityIdentifier("settings-profile-focus-mute")
+                    }
                 }
                 .padding(.vertical, 6)
             }
@@ -1422,15 +1531,18 @@ struct ProfilesSettingsWorkspace: View {
             ?? TeamContext(memberSource: .manual)
         return VStack(alignment: .leading, spacing: 12) {
             GroupBox("GitHub team") {
-                VStack(alignment: .leading, spacing: 8) {
-                    Picker("Members come from", selection: teamBinding(\.memberSource, fallback: context.memberSource)) {
-                        Text("Hand-written list").tag(MemberSource.manual)
-                        Text("GitHub team").tag(MemberSource.githubTeam)
-                        Text("Both").tag(MemberSource.hybrid)
+                VStack(alignment: .leading, spacing: 10) {
+                    ProfileLabeledRow("Members come from") {
+                        Picker("Members come from", selection: teamBinding(\.memberSource, fallback: context.memberSource)) {
+                            Text("Hand-written list").tag(MemberSource.manual)
+                            Text("GitHub team").tag(MemberSource.githubTeam)
+                            Text("Both").tag(MemberSource.hybrid)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
                     }
-                    .pickerStyle(.segmented)
                     if context.memberSource != .manual {
-                        LabeledContent("Organization") {
+                        ProfileLabeledRow("Organization") {
                             CandidateField(
                                 prompt: "e.g. Kong",
                                 text: Binding(
@@ -1444,7 +1556,7 @@ struct ProfilesSettingsWorkspace: View {
                                 identifier: "settings-profile-team-org"
                             )
                         }
-                        LabeledContent("GitHub team") {
+                        ProfileLabeledRow("GitHub team") {
                             CandidateField(
                                 prompt: "team slug",
                                 text: Binding(
@@ -1459,16 +1571,21 @@ struct ProfilesSettingsWorkspace: View {
                             )
                         }
                     }
-                    Text(teamSyncSummary(context.githubTeam))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("settings-profile-team-sync-status")
-                    if context.memberSource != .manual {
-                        Button(model.isRefreshingRoster ? "Syncing…" : "Sync now") {
-                            Task { await model.syncTeamRoster() }
+                    ProfileLabeledRow("Sync") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(teamSyncSummary(context.githubTeam))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("settings-profile-team-sync-status")
+                            if context.memberSource != .manual {
+                                Button(model.isRefreshingRoster ? "Syncing…" : "Sync now") {
+                                    Task { await model.syncTeamRoster() }
+                                }
+                                .disabled(model.isRefreshingRoster)
+                                .accessibilityIdentifier("settings-profile-team-sync")
+                            }
                         }
-                        .disabled(model.isRefreshingRoster)
-                        .accessibilityIdentifier("settings-profile-team-sync")
                     }
                 }
                 .padding(.vertical, 6)
@@ -1479,22 +1596,24 @@ struct ProfilesSettingsWorkspace: View {
                     ForEach(context.members, id: \.login) { member in
                         memberRow(member.login, context: context)
                     }
-                    HStack {
-                        CandidateField(
-                            prompt: "GitHub login",
-                            text: $newMember,
-                            candidates: inputCandidates.members(
-                                inTeamSlug: context.githubTeam?.slug ?? "",
-                                organization: context.githubTeam?.org ?? "",
-                                draftMembers: context.members.map(\.login)
-                            ),
-                            identifier: "settings-profile-team-new-member"
-                        )
-                        Button("Add") {
-                            addMember(newMember, context: context)
+                    ProfileLabeledRow("Add member") {
+                        HStack(spacing: 8) {
+                            CandidateField(
+                                prompt: "GitHub login",
+                                text: $newMember,
+                                candidates: inputCandidates.members(
+                                    inTeamSlug: context.githubTeam?.slug ?? "",
+                                    organization: context.githubTeam?.org ?? "",
+                                    draftMembers: context.members.map(\.login)
+                                ),
+                                identifier: "settings-profile-team-new-member"
+                            )
+                            Button("Add") {
+                                addMember(newMember, context: context)
+                            }
+                            .disabled(newMember.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .accessibilityIdentifier("settings-profile-team-add-member")
                         }
-                        .disabled(newMember.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .accessibilityIdentifier("settings-profile-team-add-member")
                     }
                     if context.memberSource == .manual && context.members.isEmpty {
                         Text("A hand-written roster needs at least one member.")
@@ -1512,14 +1631,16 @@ struct ProfilesSettingsWorkspace: View {
     }
 
     private func memberRow(_ login: String, context: TeamContext) -> some View {
-        HStack {
+        HStack(spacing: 8) {
             Text(login)
-            Spacer()
-            TextField("e.g. 24", value: slaBinding(login, context: context), format: .number)
+                .frame(width: 150, alignment: .leading)
+            Text("SLA hours")
+                .foregroundStyle(.secondary)
+            TextField("", value: slaBinding(login, context: context), format: .number, prompt: Text("24"))
                 .textFieldStyle(.roundedBorder)
-                .frame(width: 62)
+                .frame(width: 80)
+                .accessibilityLabel("SLA hours for \(login)")
                 .accessibilityIdentifier("settings-profile-team-sla-\(login)")
-            Text("h SLA").foregroundStyle(.secondary)
             Button {
                 updateTeam(context) { value in
                     value.members.removeAll { $0.login.caseInsensitiveCompare(login) == .orderedSame }
@@ -1539,10 +1660,14 @@ struct ProfilesSettingsWorkspace: View {
         return AnyView(VStack(alignment: .leading, spacing: 12) {
             GroupBox("Blocker defaults") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Picker("Preset", selection: presetBinding) {
-                        Text("Relaxed · 48h").tag(BlockerRulesPreset.relaxed)
-                        Text("Standard · 24h").tag(BlockerRulesPreset.standard)
-                        Text("Release Watch · 12h").tag(BlockerRulesPreset.releaseWatch)
+                    ProfileLabeledRow("Preset") {
+                        Picker("Preset", selection: presetBinding) {
+                            Text("Relaxed · 48h").tag(BlockerRulesPreset.relaxed)
+                            Text("Standard · 24h").tag(BlockerRulesPreset.standard)
+                            Text("Release Watch · 12h").tag(BlockerRulesPreset.releaseWatch)
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     DisclosureGroup("Custom Thresholds", isExpanded: $showCustomThresholds) {
                         blockerRulesEditor
@@ -1554,60 +1679,89 @@ struct ProfilesSettingsWorkspace: View {
 
             DisclosureGroup("Other defaults", isExpanded: $showOtherDefaults) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Toggle("Use a custom badge policy", isOn: Binding(
-                        get: { model.draft?.advanced.badgePolicy != nil },
-                        set: { enabled in
-                            model.updateDraft {
-                                $0.advanced.badgePolicy = enabled
-                                    ? ($0.advanced.badgePolicy ?? BadgePolicy())
-                                    : nil
+                    ProfileLabeledRow("Badge policy") {
+                        Toggle("Use a custom badge policy", isOn: Binding(
+                            get: { model.draft?.advanced.badgePolicy != nil },
+                            set: { enabled in
+                                model.updateDraft {
+                                    $0.advanced.badgePolicy = enabled
+                                        ? ($0.advanced.badgePolicy ?? BadgePolicy())
+                                        : nil
+                                }
                             }
-                        }
-                    ))
+                        ))
+                        .labelsHidden()
+                    }
                     if let policy = model.draft?.advanced.badgePolicy {
-                        Picker("Badge count", selection: Binding(
-                            get: { policy.countMode },
-                            set: { mode in
-                                model.updateDraft { $0.advanced.badgePolicy?.countMode = mode }
+                        ProfileLabeledRow("Badge count") {
+                            Picker("Badge count", selection: Binding(
+                                get: { policy.countMode },
+                                set: { mode in
+                                    model.updateDraft { $0.advanced.badgePolicy?.countMode = mode }
+                                }
+                            )) {
+                                Text("Action required").tag(BadgeCountMode.actionRequired)
+                                Text("All open").tag(BadgeCountMode.allOpen)
+                                Text("Blocked only").tag(BadgeCountMode.blockedOnly)
                             }
-                        )) {
-                            Text("Action required").tag(BadgeCountMode.actionRequired)
-                            Text("All open").tag(BadgeCountMode.allOpen)
-                            Text("Blocked only").tag(BadgeCountMode.blockedOnly)
+                            .labelsHidden()
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        TextField("Included view IDs", text: badgeIDsBinding)
+                        ProfileLabeledRow("Included view IDs") {
+                            TextField("", text: badgeIDsBinding, prompt: Text("Comma-separated IDs"))
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .accessibilityLabel("Included view IDs")
+                        }
                     }
-                    Picker("Inactive polling", selection: inactiveBinding(\.polling, fallback: .suspend)) {
-                        Text("Suspend").tag(InactivePolling.suspend)
-                        Text("Continue").tag(InactivePolling.continue)
+                    ProfileLabeledRow("Inactive polling") {
+                        Picker("Inactive polling", selection: inactiveBinding(\.polling, fallback: .suspend)) {
+                            Text("Suspend").tag(InactivePolling.suspend)
+                            Text("Continue").tag(InactivePolling.continue)
+                        }
+                        .labelsHidden()
                     }
-                    Picker("Inactive badges", selection: inactiveBinding(\.badge, fallback: .exclude)) {
-                        Text("Exclude").tag(InactiveBadge.exclude)
-                        Text("Include").tag(InactiveBadge.include)
+                    ProfileLabeledRow("Inactive badges") {
+                        Picker("Inactive badges", selection: inactiveBinding(\.badge, fallback: .exclude)) {
+                            Text("Exclude").tag(InactiveBadge.exclude)
+                            Text("Include").tag(InactiveBadge.include)
+                        }
+                        .labelsHidden()
                     }
-                    Picker("Inactive notifications", selection: inactiveBinding(\.notifications, fallback: .mute)) {
-                        Text("Mute").tag(InactiveNotifications.mute)
-                        Text("Allow").tag(InactiveNotifications.allow)
+                    ProfileLabeledRow("Inactive notifications") {
+                        Picker("Inactive notifications", selection: inactiveBinding(\.notifications, fallback: .mute)) {
+                            Text("Mute").tag(InactiveNotifications.mute)
+                            Text("Allow").tag(InactiveNotifications.allow)
+                        }
+                        .labelsHidden()
                     }
                     if profile.kind == .team, let team = model.draft?.team?.context {
                         Text("Team review-load and CI thresholds")
                             .font(.caption.weight(.medium))
-                        TextField(
-                            "Overdue review hours",
-                            value: teamIntBinding(\.loadThresholds.overdueReviewHours, fallback: team.loadThresholds.overdueReviewHours),
-                            format: .number
-                        )
-                        TextField(
-                            "Busy open reviews",
-                            value: teamIntBinding(\.loadThresholds.busyOpenReviews, fallback: team.loadThresholds.busyOpenReviews),
-                            format: .number
-                        )
-                        TextField(
-                            "Common-cause CI failures",
-                            value: teamIntBinding(\.ciCommonCauseThreshold, fallback: team.ciCommonCauseThreshold),
-                            format: .number
-                        )
-                        TextField("Triage message", text: teamStringBinding(\.nudgeTemplate, fallback: team.nudgeTemplate))
+                        ProfileLabeledRow("Overdue review hours") {
+                            numberField(
+                                "Overdue review hours",
+                                teamIntBinding(\.loadThresholds.overdueReviewHours, fallback: team.loadThresholds.overdueReviewHours)
+                            )
+                        }
+                        ProfileLabeledRow("Busy open reviews") {
+                            numberField(
+                                "Busy open reviews",
+                                teamIntBinding(\.loadThresholds.busyOpenReviews, fallback: team.loadThresholds.busyOpenReviews)
+                            )
+                        }
+                        ProfileLabeledRow("Common-cause CI failures") {
+                            numberField(
+                                "Common-cause CI failures",
+                                teamIntBinding(\.ciCommonCauseThreshold, fallback: team.ciCommonCauseThreshold)
+                            )
+                        }
+                        ProfileLabeledRow("Triage message") {
+                            TextField("", text: teamStringBinding(\.nudgeTemplate, fallback: team.nudgeTemplate))
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .accessibilityLabel("Triage message")
+                        }
                     }
                 }
                 .padding(.vertical, 6)
@@ -1627,24 +1781,23 @@ struct ProfilesSettingsWorkspace: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(LocalizedStringKey(view.titleKey ?? view.name))
                         .font(.callout.weight(.medium))
-                    Picker("Refresh mode", selection: refreshModeBinding(for: view.id)) {
-                        Text("On demand").tag(ViewRefreshMode.onDemand)
-                        Text("Background").tag(ViewRefreshMode.background)
-                        Text("Manual").tag(ViewRefreshMode.manual)
+                    ProfileLabeledRow("Refresh mode") {
+                        Picker("Refresh mode", selection: refreshModeBinding(for: view.id)) {
+                            Text("On demand").tag(ViewRefreshMode.onDemand)
+                            Text("Background").tag(ViewRefreshMode.background)
+                            Text("Manual").tag(ViewRefreshMode.manual)
+                        }
+                        .labelsHidden()
+                        .accessibilityIdentifier("settings-profile-refresh-mode-\(view.id)")
                     }
-                    .accessibilityIdentifier("settings-profile-refresh-mode-\(view.id)")
-                    TextField(
-                        "Interval (seconds)",
-                        value: refreshIntBinding(for: view.id, keyPath: \.intervalSeconds),
-                        format: .number
-                    )
-                    .accessibilityIdentifier("settings-profile-refresh-interval-\(view.id)")
-                    TextField(
-                        "Max items",
-                        value: refreshIntBinding(for: view.id, keyPath: \.maxItems),
-                        format: .number
-                    )
-                    .accessibilityIdentifier("settings-profile-refresh-max-items-\(view.id)")
+                    ProfileLabeledRow("Interval (seconds)") {
+                        numberField("Interval (seconds)", refreshIntBinding(for: view.id, keyPath: \.intervalSeconds))
+                            .accessibilityIdentifier("settings-profile-refresh-interval-\(view.id)")
+                    }
+                    ProfileLabeledRow("Max items") {
+                        numberField("Max items", refreshIntBinding(for: view.id, keyPath: \.maxItems))
+                            .accessibilityIdentifier("settings-profile-refresh-max-items-\(view.id)")
+                    }
                     if let issue = view.refreshPolicy.validationIssues.first {
                         Text(issue.message)
                             .font(.caption)
@@ -1712,15 +1865,21 @@ struct ProfilesSettingsWorkspace: View {
         .padding(.top, 6)
     }
 
-    private func ruleField(_ title: String, keyPath: WritableKeyPath<BlockerRules, Int>) -> some View {
-        TextField(
-            title,
-            value: Binding(
+    private func ruleField(_ title: LocalizedStringKey, keyPath: WritableKeyPath<BlockerRules, Int>) -> some View {
+        ProfileLabeledRow(title) {
+            numberField(title, Binding(
                 get: { model.draft?.advanced.defaultBlockerRules[keyPath: keyPath] ?? 0 },
                 set: { value in model.updateDraft { $0.advanced.defaultBlockerRules[keyPath: keyPath] = max(1, value) } }
-            ),
-            format: .number
-        )
+            ))
+        }
+    }
+
+    private func numberField(_ title: LocalizedStringKey, _ value: Binding<Int>) -> some View {
+        TextField("", value: value, format: .number)
+            .labelsHidden()
+            .textFieldStyle(.roundedBorder)
+            .frame(maxWidth: 140, alignment: .leading)
+            .accessibilityLabel(Text(title))
     }
 
     private var presetBinding: Binding<BlockerRulesPreset> {
