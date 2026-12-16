@@ -470,6 +470,8 @@ struct SettingsView: View {
     var presentationCoordinator: AppPresentationCoordinator? = nil
     /// Called after Saved Views were saved to disk, so the app can re-read what its surfaces draw.
     var onSavedViewsChanged: (() -> Void)? = nil
+    /// Commits a profile selection through the same activation entry as the panel switcher.
+    var activateProfile: ((String) -> ProfileSwitch.Receipt?)? = nil
     /// Injected by the app so the Views page reuses its own read-only evaluation for previews.
     var savedViewsPreview: SettingsViewsModel.PreviewProvider? = nil
     /// Injected by the app so a typed milestone number can be turned into the title filtering
@@ -504,6 +506,7 @@ struct SettingsView: View {
 
     var body: some View {
         SettingsContent(onSavedViewsChanged: onSavedViewsChanged,
+                        activateProfile: activateProfile,
                         draft: $draft, status: status, navigation: navigation, actions: actions,
                         raftExternalAgentIntegration: RaftExternalAgentIntegration.shared,
                         savedViewsPreview: savedViewsPreview,
@@ -870,6 +873,8 @@ struct SettingsView: View {
 struct SettingsContent: View {
     /// Reaches the Saved Views page so a successful save can re-read what the app draws.
     var onSavedViewsChanged: (() -> Void)? = nil
+    /// Uses AppDelegate's shared profile activation path, including the new-profile refresh round.
+    var activateProfile: ((String) -> ProfileSwitch.Receipt?)? = nil
     @Binding var draft: SettingsDraft
     var status: SettingsStatus
     @ObservedObject var navigation: SettingsNavigation
@@ -1036,6 +1041,8 @@ struct SettingsContent: View {
             teamMembers.refresher = teamRosterRefresher
             profilesWorkspace.rosterRefresher = teamRosterRefresher
             profilesWorkspace.onRosterCommitted = onSavedViewsChanged
+            profilesWorkspace.onProfileCommitted = onSavedViewsChanged
+            profilesWorkspace.profileActivator = activateProfile
             // Its Organization and Team fields read the same account directories the milestone
             // editor does — one session cache, not a second one per page.
             teamMembers.directory = directory
@@ -2741,6 +2748,10 @@ final class SettingsViewsModel: ObservableObject {
     /// keeps the whole click from writing anything.
     func windowDraft() -> WindowDraft {
         guard !(isReadOnly && hasChanges) else { return .refused }
+        if let sentence = Self.refreshPolicyRefusal(for: draft, against: saved) {
+            report(sentence)
+            return .refused
+        }
         commitEditing()
         guard editor == nil else { return .refused }
         guard hasChanges else { return .nothingToSave }
@@ -2749,6 +2760,24 @@ final class SettingsViewsModel: ObservableObject {
             views: draft,
             revision: baseRevision
         ))
+    }
+
+    /// One sentence for the first new or edited view whose refresh policy breaks the editor's
+    /// rules, or nil. A legacy file may already hold an out-of-bounds value; an untouched value
+    /// keeps saving other fields, while anything introduced or changed here is still refused.
+    static func refreshPolicyRefusal(
+        for views: [SavedViewDefinition],
+        against saved: [SavedViewDefinition]
+    ) -> String? {
+        for view in views {
+            if saved.first(where: { $0.id == view.id })?.refreshPolicy == view.refreshPolicy {
+                continue
+            }
+            if let issue = view.refreshPolicy.validationIssues.first {
+                return "Cannot save \(view.name): \(issue.message)"
+            }
+        }
+        return nil
     }
 
     /// Takes the catalog the window's transaction wrote, and the revision that transaction
@@ -2808,6 +2837,10 @@ final class SettingsViewsModel: ObservableObject {
     func saveNow() -> Bool {
         // A read-only file was never writable, so "saved" would be a lie even though nothing threw.
         guard !(isReadOnly && hasChanges) else { return false }
+        if let sentence = Self.refreshPolicyRefusal(for: draft, against: saved) {
+            errorMessage = sentence
+            return false
+        }
         commitEditing()
         // A refused edit leaves an open editor behind: that is a failed save, not a silent one.
         guard editor == nil else { return false }
@@ -2906,6 +2939,13 @@ final class SettingsViewsModel: ObservableObject {
     func togglePin(_ id: String) {
         guard let index = draft.firstIndex(where: { $0.id == id }) else { return }
         draft[index].display.pinned.toggle()
+    }
+
+    /// Changes one view's refresh policy in the draft the Views page and the window Save share.
+    /// Nothing reaches the file until Save, and the policy rules are checked on that path.
+    func updateRefreshPolicy(_ id: String, _ change: (inout ViewRefreshPolicy) -> Void) {
+        guard let index = draft.firstIndex(where: { $0.id == id }) else { return }
+        change(&draft[index].refreshPolicy)
     }
 
     func rename(_ id: String, to name: String) {
@@ -3274,6 +3314,10 @@ final class SettingsViewsModel: ObservableObject {
     /// the draft stays on screen, so the user does not lose the edits they just made.
     func save() {
         guard !isReadOnly else { return }
+        if let sentence = Self.refreshPolicyRefusal(for: draft, against: saved) {
+            errorMessage = sentence
+            return
+        }
         let before = baseRevision
         do {
             let written = try store.applyViews(draft, expectedRevision: before)

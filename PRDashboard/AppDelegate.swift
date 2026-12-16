@@ -915,6 +915,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 navigation: settingsNavigation,
                 presentationCoordinator: presentationCoordinator,
                 onSavedViewsChanged: { [weak self] in self?.pushSavedViewsRound() },
+                activateProfile: { [weak self] profileID in
+                    self?.activateProfileFromSettings(profileID)
+                },
                 savedViewsPreview: { [weak self] definition, pinnedDefaults, pinnedTeamContext in
                     guard let self else { return nil }
                     // Reuse the same runtime the panel uses: a preview reads, it never fetches.
@@ -1233,19 +1236,26 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// `ProfileSwitch` so they can be tested without the rest of the app; this wrapper only keeps
     /// the failure visible and refreshes the pills.
     func switchProfile(_ profileID: String) {
+        _ = activateProfileFromSettings(profileID)
+    }
+
+    @discardableResult
+    func activateProfileFromSettings(_ profileID: String) -> ProfileSwitch.Receipt? {
         let store = profileStore
         do {
             // The activation entry refreshes the pill, so the button and the socket share one
             // source for "what is active now".
-            try ProfileSwitch.commit(profileID, in: store) { [weak self] in
+            let receipt = try ProfileSwitch.commit(profileID, in: store) { [weak self] in
                 self?.activateSavedViewsProfile()
             }
             profileSwitchError = nil
+            return receipt
         } catch {
             // The file did not change, so nothing was armed. Keep the reason rather than fail
             // silently; a conflict here is exactly the case the CLI reports too.
             profileSwitchError = String(describing: error)
             profilePill.refresh(from: store)
+            return nil
         }
     }
 

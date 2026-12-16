@@ -434,9 +434,11 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
     private var activeRefreshToken: UUID?
 
     var onOwnWrite: ((_ before: UInt64, _ written: UInt64) -> Void)?
+    var onProfileCommitted: (() -> Void)?
     var adoptCommittedProfiles: ((ProfilesDocument) -> Void)?
     var onCreated: ((String) -> Void)?
     var onRosterCommitted: (() -> Void)?
+    var profileActivator: ((String) -> ProfileSwitch.Receipt?)?
     /// The app's GitHub roster reader. Injected by Settings; the page never reaches GitHub itself.
     var rosterRefresher: TeamRosterRefresher?
 
@@ -593,6 +595,13 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
             message = "Cannot save: " + ProfilesService.describe(violations) + "."
             return false
         }
+        if let refusal = SettingsViewsModel.refreshPolicyRefusal(
+            for: draft.views,
+            against: savedProfile.views
+        ) {
+            message = refusal
+            return false
+        }
         do {
             let outcome = try ProfileEditTransaction.save(draft, store: store)
             onOwnWrite?(outcome.before, outcome.after)
@@ -608,6 +617,7 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
             self.savedProfile = writtenProfile
             self.draft = ProfileEditTransaction.draft(for: writtenProfile, revision: outcome.after)
             message = "Saved “\(writtenProfile.name)”."
+            onProfileCommitted?()
             return true
         } catch {
             message = Self.describe(error)
@@ -661,25 +671,40 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
     @discardableResult
     func activateSelectedProfile() -> Bool {
         guard let selectedProfileID, !hasUnsavedWork else { return false }
+        if let profileActivator {
+            guard let receipt = profileActivator(selectedProfileID) else {
+                message = "The profile could not be activated. Your current selection and drafts are unchanged."
+                refreshListKeepingDraft()
+                return false
+            }
+            adoptActivation(receipt.written, previousRevision: receipt.before)
+            return true
+        }
         do {
             let snapshot = try store.use(profileID: selectedProfileID, expectedRevision: currentRevision)
-            onOwnWrite?(currentRevision, snapshot.revision)
-            adoptCommittedProfiles?(snapshot.document)
-            profiles = snapshot.document.profiles
-            activeProfileID = snapshot.document.activeProfileID
-            currentRevision = snapshot.revision
-            createRevision = snapshot.revision
-            if let profile = snapshot.document.profile(id: selectedProfileID) {
-                savedProfile = profile
-                draft = ProfileEditTransaction.draft(for: profile, revision: snapshot.revision)
-            }
-            message = "“\(selectedProfile?.name ?? selectedProfileID)” is active."
+            adoptActivation(snapshot, previousRevision: currentRevision)
             return true
         } catch {
             message = Self.describe(error)
             reload(selecting: selectedProfileID)
             return false
         }
+    }
+
+    private func adoptActivation(_ snapshot: ProfilesSnapshot, previousRevision: UInt64) {
+        if previousRevision != snapshot.revision {
+            onOwnWrite?(previousRevision, snapshot.revision)
+        }
+        adoptCommittedProfiles?(snapshot.document)
+        profiles = snapshot.document.profiles
+        activeProfileID = snapshot.document.activeProfileID
+        currentRevision = snapshot.revision
+        createRevision = snapshot.revision
+        if let profile = snapshot.document.profile(id: selectedProfileID ?? "") {
+            savedProfile = profile
+            draft = ProfileEditTransaction.draft(for: profile, revision: snapshot.revision)
+        }
+        message = "“\(selectedProfile?.name ?? selectedProfileID ?? "")” is active."
     }
 
     // MARK: - Team roster sync
@@ -765,6 +790,14 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
             }
         }
         let result = await refresher(request)
+        let writtenRevision: UInt64?
+        switch result {
+        case .success(let answer): writtenRevision = answer.revision
+        case .failure(let reason): writtenRevision = reason.revision
+        }
+        if writtenRevision != nil {
+            onRosterCommitted?()
+        }
         guard activeRefreshToken == token,
               selectionEpoch == epoch,
               selectedProfileID == request.profileID,
@@ -843,7 +876,6 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
                 baseRevision: answerRevision
             )
         }
-        onRosterCommitted?()
     }
 
     private static func describe(problem: ProfilesProblem) -> String {
@@ -1136,6 +1168,7 @@ struct ProfilesSettingsWorkspace: View {
     @State private var newMember = ""
     @State private var showCustomThresholds = false
     @State private var showOtherDefaults = false
+    @State private var showRefreshPolicies = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -1179,6 +1212,7 @@ struct ProfilesSettingsWorkspace: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("settings-profile-workspace-message")
                         }
                     }
                     .padding(14)
@@ -1580,10 +1614,89 @@ struct ProfilesSettingsWorkspace: View {
             }
             .accessibilityIdentifier("settings-profile-other-defaults")
 
-            Text("Per-view refresh policies stay with each view and are edited in Views & Menu Bar.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            DisclosureGroup("Per-view refresh policy", isExpanded: $showRefreshPolicies) {
+                refreshPolicyEditor
+            }
+            .accessibilityIdentifier("settings-profile-refresh-policies")
         })
+    }
+
+    private var refreshPolicyEditor: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(model.draft?.views ?? [], id: \.id) { view in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(LocalizedStringKey(view.titleKey ?? view.name))
+                        .font(.callout.weight(.medium))
+                    Picker("Refresh mode", selection: refreshModeBinding(for: view.id)) {
+                        Text("On demand").tag(ViewRefreshMode.onDemand)
+                        Text("Background").tag(ViewRefreshMode.background)
+                        Text("Manual").tag(ViewRefreshMode.manual)
+                    }
+                    .accessibilityIdentifier("settings-profile-refresh-mode-\(view.id)")
+                    TextField(
+                        "Interval (seconds)",
+                        value: refreshIntBinding(for: view.id, keyPath: \.intervalSeconds),
+                        format: .number
+                    )
+                    .accessibilityIdentifier("settings-profile-refresh-interval-\(view.id)")
+                    TextField(
+                        "Max items",
+                        value: refreshIntBinding(for: view.id, keyPath: \.maxItems),
+                        format: .number
+                    )
+                    .accessibilityIdentifier("settings-profile-refresh-max-items-\(view.id)")
+                    if let issue = view.refreshPolicy.validationIssues.first {
+                        Text(issue.message)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("settings-profile-refresh-error-\(view.id)")
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        }
+        .padding(.top, 6)
+    }
+
+    /// Every refresh-policy edit lands in the Views draft the page and the window Save share, so
+    /// the same field is saved by the same transaction and validated by the same rules.
+    private func updateRefreshPolicy(_ id: String, _ change: (inout ViewRefreshPolicy) -> Void) {
+        if viewsModel.editingProfileID == model.selectedProfileID {
+            viewsModel.updateRefreshPolicy(id, change)
+        } else {
+            model.updateDraft { draft in
+                guard let index = draft.views.firstIndex(where: { $0.id == id }) else { return }
+                change(&draft.views[index].refreshPolicy)
+            }
+        }
+    }
+
+    private func refreshModeBinding(for id: String) -> Binding<ViewRefreshMode> {
+        Binding(
+            get: {
+                model.draft?.views.first { $0.id == id }?.refreshPolicy.mode
+                    ?? ViewRefreshPolicy().mode
+            },
+            set: { mode in
+                updateRefreshPolicy(id) { $0.mode = mode }
+            }
+        )
+    }
+
+    private func refreshIntBinding(
+        for id: String,
+        keyPath: WritableKeyPath<ViewRefreshPolicy, Int>
+    ) -> Binding<Int> {
+        Binding(
+            get: {
+                model.draft?.views.first { $0.id == id }?.refreshPolicy[keyPath: keyPath]
+                    ?? ViewRefreshPolicy()[keyPath: keyPath]
+            },
+            set: { value in
+                updateRefreshPolicy(id) { $0[keyPath: keyPath] = value }
+            }
+        )
     }
 
     private var blockerRulesEditor: some View {

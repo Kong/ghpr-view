@@ -130,6 +130,11 @@ enum ProfileAccent {
 /// The one switch action, kept out of `AppDelegate` so it can be tested without standing up the
 /// whole app.
 enum ProfileSwitch {
+    struct Receipt {
+        let before: UInt64
+        let written: ProfilesSnapshot
+    }
+
     /// Commits the choice with the same compare-and-swap the CLI uses, then runs the activation
     /// entry.
     ///
@@ -140,9 +145,11 @@ enum ProfileSwitch {
     ///
     /// A conflict or an unknown profile throws *before* `activate` runs, so nothing is armed when
     /// the file did not change.
-    static func commit(_ profileID: String, in store: ProfileStore, activate: () -> Void) throws {
+    @discardableResult
+    static func commit(_ profileID: String, in store: ProfileStore, activate: () -> Void) throws -> Receipt {
         let snapshot = store.snapshot()
-        _ = try store.use(profileID: profileID, expectedRevision: snapshot.revision)
+        let written = try store.use(profileID: profileID, expectedRevision: snapshot.revision)
         activate()
+        return Receipt(before: snapshot.revision, written: written)
     }
 }
