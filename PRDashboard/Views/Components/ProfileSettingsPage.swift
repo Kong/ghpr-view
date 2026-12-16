@@ -76,6 +76,7 @@ final class ProfileSettingsModel: ObservableObject {
     @Published private(set) var editingID: String?
 
     private var currentRevision: UInt64 = 0
+    private var savedForm: ProfileFormDraft?
     /// The revision the open form was built on. It only moves when a new form opens — never on a
     /// refresh, so a conflict cannot be replayed onto a file the person has not seen.
     private var formRevision: UInt64 = 0
@@ -148,12 +149,14 @@ final class ProfileSettingsModel: ObservableObject {
     /// no longer looking at cannot hold the window's Save hostage.
     func leavePage() {
         form = nil
+        savedForm = nil
         editingID = nil
     }
 
     /// Called when the page is left for another one: the next visit starts on the list.
     func revisit() {
         form = nil
+        savedForm = nil
         editingID = nil
         message = nil
         reload()
@@ -171,6 +174,11 @@ final class ProfileSettingsModel: ObservableObject {
         profiles.first { $0.id == id }
     }
 
+    var hasUnsavedWork: Bool {
+        guard let form else { return false }
+        return form != savedForm
+    }
+
     // MARK: - Form
 
     func beginCreate() {
@@ -181,6 +189,7 @@ final class ProfileSettingsModel: ObservableObject {
         let snapshot = store.snapshot()
         adopt(snapshot)
         form = ProfileFormDraft()
+        savedForm = form
         editingID = nil
         formRevision = snapshot.revision
         message = nil
@@ -192,6 +201,7 @@ final class ProfileSettingsModel: ObservableObject {
         adopt(snapshot)
         guard let profile = snapshot.document.profile(id: id) else { return }
         form = ProfileFormDraft(profile: profile)
+        savedForm = form
         editingID = id
         formRevision = snapshot.revision
         message = nil
@@ -199,6 +209,7 @@ final class ProfileSettingsModel: ObservableObject {
 
     func cancelForm() {
         form = nil
+        savedForm = nil
         editingID = nil
         message = nil
     }
@@ -285,6 +296,7 @@ final class ProfileSettingsModel: ObservableObject {
             onOwnWrite?(formRevision, snapshot.revision)
             adoptCommittedProfiles?(snapshot.document)
             self.form = nil
+            savedForm = nil
             self.editingID = nil
             message = isEditing
                 ? String(localized: "Saved “\(draft.name)”.")

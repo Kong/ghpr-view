@@ -4,10 +4,7 @@ import SwiftUI
 /// Navigation and actions the workspace hands to its content. Injected by the app so a view never
 /// reaches for a window or Settings store it does not own.
 struct SavedViewsWorkspaceActions {
-    var openSettingsTab: (SettingsTab) -> Void = { _ in }
-    /// Opens Settings → Views and applies the Team recommended preset to its draft. Nothing is
-    /// written until the person presses Save there.
-    var applyTeamRecommendedViews: () -> Void = {}
+    var openProfileSettings: (ProfileSettingsIntent) -> Void = { _ in }
 }
 
 // MARK: - Saved Views E · the workspace window
@@ -56,9 +53,9 @@ struct SavedViewWorkspaceView: View {
                 TeamOpsView(
                     summary: model.teamOps(for: currentViewID),
                     setup: model.teamOpsSetup,
-                    onOpenTeamSettings: { actions.openSettingsTab(.team) },
-                    onApplyTeamViews: actions.applyTeamRecommendedViews,
-                    onOpenViewsSettings: { actions.openSettingsTab(.views) }
+                    onOpenTeamSettings: { actions.openProfileSettings(.editTeam) },
+                    onApplyTeamViews: { actions.openProfileSettings(.applyRecommendedViews) },
+                    onOpenViewsSettings: { actions.openProfileSettings(.editViews) }
                 )
                     .accessibilityIdentifier("workspace-team-ops")
             } else {

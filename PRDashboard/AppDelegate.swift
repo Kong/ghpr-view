@@ -236,6 +236,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             switch presentation {
             case .settings(let tab):
                 self.openSettingsWindow(viewModel: viewModel, tab: tab)
+            case .profileSettings(let intent):
+                self.openProfileSettingsWindow(viewModel: viewModel, intent: intent)
             case .jiraSetup(let context):
                 self.openJiraSetupWindow(context: context, viewModel: viewModel)
             case .workspace(let viewID):
@@ -356,7 +358,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return nil }
             return ProfileSwitchMenu.makeContent(model: self.profilePill) { [weak self] in
                 self?.statusBarController?.closeMenu()
-                self?.presentationCoordinator?.present(.settings(.profiles))
+                self?.presentationCoordinator?.present(.profileSettings(.manageProfiles))
             }
         }
         panelInteraction.onRequestClose = { [weak self] in
@@ -753,19 +755,30 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             viewID: viewID,
             model: savedViewsContext.workspace,
             actions: SavedViewsWorkspaceActions(
-                openSettingsTab: { [weak self] tab in
-                    self?.presentationCoordinator?.present(.settings(tab))
-                },
-                applyTeamRecommendedViews: { [weak self] in
-                    guard let self else { return }
-                    let activeProfileID = self.profileStore.snapshot().document.activeProfileID
-                    self.settingsNavigation.requestApplyRecommendedViews(profileID: activeProfileID)
-                    self.presentationCoordinator?.present(.settings(.views))
+                openProfileSettings: { [weak self] intent in
+                    self?.presentationCoordinator?.present(.profileSettings(intent))
                 }
             ),
             reusing: &savedViewsWorkspaceWindow,
             delegate: self
         )
+    }
+
+    private func openProfileSettingsWindow(
+        viewModel: PRListViewModel,
+        intent: ProfileSettingsIntent
+    ) {
+        let snapshot = profileStore.snapshot()
+        guard let route = ProfileSettingsRouting.resolve(intent, in: snapshot.document) else { return }
+        settingsNavigation.profileExists = { [weak self] profileID in
+            guard let self else { return false }
+            return self.profileStore.snapshot().document.profile(id: profileID) != nil
+        }
+        settingsNavigation.activeProfileID = { [weak self] in
+            self?.profileStore.snapshot().document.activeProfileID
+        }
+        settingsNavigation.requestProfileSettingsRoute(route)
+        openSettingsWindow(viewModel: viewModel, tab: settingsNavigation.tab)
     }
 
     private func openWorkspaceForActivity() {
@@ -1585,21 +1598,42 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 @MainActor
 extension AppDelegate: NSWindowDelegate {
     /// The red button and ⌘W go through here, not through the page's Cancel: an unwritten Views
-    /// draft has to be offered the same three answers, and a refused save has to keep the window
-    /// open rather than close on a draft that never reached the file.
+    /// draft or Profile form has to be offered the same three answers, and a refused save has to
+    /// keep the window open rather than close on a draft that never reached the file.
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard sender === settingsWindow, settingsNavigation.hasUnsavedViewsWork else { return true }
+        guard sender === settingsWindow else { return true }
+        settingsNavigation.cancelPendingProfileSettingsRoute()
+        settingsNavigation.cancelPendingRecommendedViewsApply()
+        let hasProfileWork = settingsNavigation.hasUnsavedProfileWork()
+        let hasWorkspaceWork = settingsNavigation.hasUnsavedWorkspaceWork()
+        guard hasProfileWork || hasWorkspaceWork else { return true }
+        if hasProfileWork && hasWorkspaceWork {
+            let alert = NSAlert()
+            alert.messageText = String(localized: "Settings has changes in multiple sections.")
+            alert.informativeText = String(localized: "Save or discard each section before closing.")
+            alert.addButton(withTitle: String(localized: "OK"))
+            alert.runModal()
+            return false
+        }
+
         let alert = NSAlert()
-        alert.messageText = String(localized: "This view has unsaved changes.")
+        alert.messageText = String(localized: "Settings has unsaved changes.")
         alert.informativeText = String(localized: "Save them before closing, or discard them.")
         alert.addButton(withTitle: String(localized: "Save"))
         alert.addButton(withTitle: String(localized: "Discard Changes"))
         alert.addButton(withTitle: String(localized: "Cancel"))
         switch alert.runModal() {
         case .alertFirstButtonReturn:
-            return settingsNavigation.saveViews()
+            if hasProfileWork {
+                return settingsNavigation.saveProfileWork()
+            }
+            return settingsNavigation.saveWorkspaceWork() == nil
         case .alertSecondButtonReturn:
-            settingsNavigation.discardViews()
+            if hasProfileWork {
+                settingsNavigation.discardProfileWork()
+            } else {
+                settingsNavigation.discardWorkspaceWork()
+            }
             return true
         default:
             return false
@@ -1618,7 +1652,10 @@ extension AppDelegate: NSWindowDelegate {
             activityWindow = nil
         } else if window === settingsWindow {
             // The model outlives a tab switch but not the window: drop it so a reopen re-reads.
+            settingsNavigation.cancelPendingProfileSettingsRoute()
+            settingsNavigation.cancelPendingRecommendedViewsApply()
             settingsNavigation.releaseViewsModel()
+            settingsNavigation.releaseWindowHandlers()
             settingsWindow = nil
         } else {
             return

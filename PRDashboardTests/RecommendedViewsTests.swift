@@ -270,6 +270,237 @@ final class RecommendedViewsTests: XCTestCase {
         XCTAssertFalse(model.applyRecommendedViews())
     }
 
+    func testProfileSettingsRoutingCapturesTheActiveProfileAndSection() {
+        let personal = Profile(id: "personal", name: "Personal", kind: .personal)
+        let team = Profile(id: "team", name: "Team", kind: .team)
+        let document = ProfilesDocument(activeProfileID: team.id, profiles: [personal, team])
+
+        XCTAssertEqual(
+            ProfileSettingsRouting.resolve(.manageProfiles, in: document),
+            ProfileSettingsRoute(
+                intent: .manageProfiles,
+                profileID: "team",
+                section: .basicAndTeam,
+                recommendedPreset: nil
+            )
+        )
+        XCTAssertEqual(
+            ProfileSettingsRouting.resolve(.editViews, in: document),
+            ProfileSettingsRoute(
+                intent: .editViews,
+                profileID: "team",
+                section: .viewsAndMenuBar,
+                recommendedPreset: nil
+            )
+        )
+        XCTAssertEqual(
+            ProfileSettingsRouting.resolve(.applyRecommendedViews, in: document),
+            ProfileSettingsRoute(
+                intent: .applyRecommendedViews,
+                profileID: "team",
+                section: .viewsAndMenuBar,
+                recommendedPreset: .team
+            )
+        )
+        XCTAssertNil(
+            ProfileSettingsRouting.resolve(
+                .editViews,
+                in: ProfilesDocument(activeProfileID: "deleted", profiles: [personal, team])
+            ),
+            "a stale active id must not route to another profile"
+        )
+    }
+
+    func testProfileSettingsRouteGuardGroupsOldWorkspaceDraftsAndRefusesMixedDrafts() {
+        XCTAssertEqual(
+            ProfileSettingsRouteGuard.decision(
+                profileFormIsDirty: true,
+                viewsAreDirty: false,
+                teamIsDirty: false
+            ),
+            .confirm(.profileForm)
+        )
+        XCTAssertEqual(
+            ProfileSettingsRouteGuard.decision(
+                profileFormIsDirty: false,
+                viewsAreDirty: true,
+                teamIsDirty: true
+            ),
+            .confirm(.workspacePages),
+            "Views and Team share the existing window transaction"
+        )
+        XCTAssertEqual(
+            ProfileSettingsRouteGuard.decision(
+                profileFormIsDirty: true,
+                viewsAreDirty: true,
+                teamIsDirty: false
+            ),
+            .multipleDrafts
+        )
+        XCTAssertEqual(
+            ProfileSettingsRouteGuard.decision(
+                profileFormIsDirty: false,
+                viewsAreDirty: false,
+                teamIsDirty: false
+            ),
+            .proceed
+        )
+    }
+
+    @MainActor
+    func testDirtyProfileFormSaveAndDiscardCanFinishCapturedRouteWithoutSwitchingProfiles() {
+        let route = ProfileSettingsRoute(
+            intent: .editViews,
+            profileID: "team",
+            section: .viewsAndMenuBar,
+            recommendedPreset: nil
+        )
+        let navigation = SettingsNavigation()
+        var formIsDirty = true
+        var saveCount = 0
+        var discardCount = 0
+        navigation.profileExists = { $0 == "team" }
+        navigation.activeProfileID = { "team" }
+        navigation.hasUnsavedProfileWork = { formIsDirty }
+        navigation.saveProfileWork = {
+            saveCount += 1
+            formIsDirty = false
+            return true
+        }
+        navigation.discardProfileWork = {
+            discardCount += 1
+            formIsDirty = false
+        }
+
+        let saveRequest = navigation.requestProfileSettingsRoute(route)
+        XCTAssertEqual(
+            ProfileSettingsRouteGuard.decision(
+                profileFormIsDirty: navigation.hasUnsavedProfileWork(),
+                viewsAreDirty: false,
+                teamIsDirty: false
+            ),
+            .confirm(.profileForm)
+        )
+        XCTAssertEqual(
+            navigation.answerProfileSettingsRoute(saveRequest, owner: .profileForm, answer: .save),
+            .proceed
+        )
+        XCTAssertFalse(formIsDirty)
+        XCTAssertEqual(saveCount, 1)
+        XCTAssertEqual(discardCount, 0)
+        XCTAssertEqual(navigation.activeProfileID(), "team")
+        navigation.consumeProfileSettingsRoute(saveRequest)
+        XCTAssertNil(navigation.pendingProfileSettingsRoute, "reopening cannot replay the completed route")
+
+        formIsDirty = true
+        let discardRequest = navigation.requestProfileSettingsRoute(route)
+        XCTAssertEqual(
+            navigation.answerProfileSettingsRoute(discardRequest, owner: .profileForm, answer: .discard),
+            .proceed
+        )
+        XCTAssertFalse(formIsDirty)
+        XCTAssertEqual(saveCount, 1)
+        XCTAssertEqual(discardCount, 1)
+        XCTAssertEqual(navigation.activeProfileID(), "team")
+    }
+
+    @MainActor
+    func testCancelledOrRefusedProfileFormRouteEndsWithoutLosingDraftOrReplaying() {
+        let route = ProfileSettingsRoute(
+            intent: .editViews,
+            profileID: "team",
+            section: .viewsAndMenuBar,
+            recommendedPreset: nil
+        )
+        let navigation = SettingsNavigation()
+        var formIsDirty = true
+        var saveCount = 0
+        navigation.profileExists = { $0 == "team" }
+        navigation.activeProfileID = { "team" }
+        navigation.hasUnsavedProfileWork = { formIsDirty }
+        navigation.saveProfileWork = {
+            saveCount += 1
+            return false
+        }
+
+        let cancelled = navigation.requestProfileSettingsRoute(route)
+        XCTAssertEqual(
+            navigation.answerProfileSettingsRoute(cancelled, owner: .profileForm, answer: .cancel),
+            .cancelled
+        )
+        XCTAssertTrue(formIsDirty)
+        XCTAssertNil(navigation.pendingProfileSettingsRoute)
+        XCTAssertEqual(saveCount, 0)
+
+        let refused = navigation.requestProfileSettingsRoute(route)
+        XCTAssertEqual(
+            navigation.answerProfileSettingsRoute(refused, owner: .profileForm, answer: .save),
+            .saveFailed(.profiles)
+        )
+        XCTAssertTrue(formIsDirty, "a rejected write leaves the form input in place")
+        XCTAssertNil(navigation.pendingProfileSettingsRoute, "a rejected attempt cannot replay on reopen")
+        XCTAssertEqual(saveCount, 1)
+        XCTAssertEqual(
+            navigation.answerProfileSettingsRoute(refused, owner: .profileForm, answer: .save),
+            .superseded
+        )
+    }
+
+    @MainActor
+    func testProfileSettingsRouteDoesNotSaveWhenTargetDisappearsOrRequestIsSuperseded() {
+        let route = ProfileSettingsRoute(
+            intent: .manageProfiles,
+            profileID: "team",
+            section: .basicAndTeam,
+            recommendedPreset: nil
+        )
+        let navigation = SettingsNavigation()
+        var targetExists = true
+        var saveCount = 0
+        navigation.profileExists = { _ in targetExists }
+        navigation.activeProfileID = { "team" }
+        navigation.saveProfileWork = {
+            saveCount += 1
+            return true
+        }
+
+        let deleted = navigation.requestProfileSettingsRoute(route)
+        targetExists = false
+        XCTAssertEqual(
+            navigation.answerProfileSettingsRoute(deleted, owner: .profileForm, answer: .save),
+            .profileUnavailable
+        )
+        XCTAssertEqual(saveCount, 0)
+        XCTAssertNil(navigation.pendingProfileSettingsRoute)
+
+        targetExists = true
+        let stale = navigation.requestProfileSettingsRoute(route)
+        let current = navigation.requestProfileSettingsRoute(route)
+        XCTAssertEqual(
+            navigation.answerProfileSettingsRoute(stale, owner: .profileForm, answer: .discard),
+            .superseded
+        )
+        XCTAssertEqual(navigation.pendingProfileSettingsRoute, current)
+        XCTAssertEqual(saveCount, 0)
+    }
+
+    func testProfileSettingsRouteCancellationOnlyClearsItsOwnSerial() {
+        let route = ProfileSettingsRoute(
+            intent: .editViews,
+            profileID: "team-kong",
+            section: .viewsAndMenuBar,
+            recommendedPreset: nil
+        )
+        let navigation = SettingsNavigation()
+        let first = navigation.requestProfileSettingsRoute(route)
+        let second = navigation.requestProfileSettingsRoute(route)
+
+        navigation.cancelProfileSettingsRoute(first)
+        XCTAssertEqual(navigation.pendingProfileSettingsRoute, second)
+        navigation.cancelProfileSettingsRoute(second)
+        XCTAssertNil(navigation.pendingProfileSettingsRoute)
+    }
+
     @MainActor
     func testRecommendedViewsApplyActivatesOnlyOnceAndDoesNotReplayOnReopen() throws {
         let store = profileStore()
@@ -315,15 +546,34 @@ final class RecommendedViewsTests: XCTestCase {
                        .profileMismatch(editingProfileID: "team-kong"))
         XCTAssertEqual(pinnedA.draft, editedDraft, "the other profile's draft is left exactly as it was")
         XCTAssertEqual(pinnedA.errorMessage, RecommendedViewsApplyHandler.mismatchMessage)
-        XCTAssertEqual(navigation.pendingRecommendedViewsApply?.profileID, "team-other",
-                       "the request waits for a draft of the profile that asked")
+        XCTAssertNil(navigation.pendingRecommendedViewsApply,
+                     "a mismatched old window ends the request instead of replaying it later")
 
-        // Reopening Settings on the requested profile applies it there and consumes the request.
+        // Reopening Settings cannot replay an attempt that was already ended.
         let pinnedB = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-other" }))
-        XCTAssertEqual(RecommendedViewsApplyHandler.handle(navigation, model: pinnedB),
-                       .applied(profileID: "team-other"))
-        XCTAssertEqual(pinnedB.draftSlots.occupants, teamSlots)
+        let originalDraft = pinnedB.draft
+        XCTAssertEqual(RecommendedViewsApplyHandler.handle(navigation, model: pinnedB), .noRequest)
+        XCTAssertEqual(pinnedB.draft, originalDraft)
+    }
+
+    @MainActor
+    func testDeletedRecommendedViewsTargetEndsWithoutReplay() throws {
+        let store = profileStore()
+        _ = try seed(store)
+        let model = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
+        let navigation = SettingsNavigation()
+        navigation.profileExists = { _ in false }
+        navigation.requestApplyRecommendedViews(profileID: "team-kong", preset: .team)
+
+        XCTAssertEqual(
+            RecommendedViewsApplyHandler.handle(navigation, model: model),
+            .profileRemoved(profileID: "team-kong")
+        )
         XCTAssertNil(navigation.pendingRecommendedViewsApply)
+        let reopened = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
+        let originalDraft = reopened.draft
+        XCTAssertEqual(RecommendedViewsApplyHandler.handle(navigation, model: reopened), .noRequest)
+        XCTAssertEqual(reopened.draft, originalDraft)
     }
 
     // MARK: - New Profile form

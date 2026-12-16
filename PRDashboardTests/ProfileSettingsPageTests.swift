@@ -69,6 +69,7 @@ final class ProfileSettingsPageTests: XCTestCase {
         let activeBefore = store.snapshot().document.activeProfileID
 
         model.beginCreate()
+        XCTAssertFalse(model.hasUnsavedWork, "opening a blank form does not count as a change")
         model.updateForm {
             $0.id = "team-ops"
             $0.name = "Team Ops"
@@ -76,6 +77,7 @@ final class ProfileSettingsPageTests: XCTestCase {
             $0.members = "alice, bob"
             $0.accent = "green"
         }
+        XCTAssertTrue(model.hasUnsavedWork)
         XCTAssertTrue(model.violations.isEmpty, "a valid team draft has nothing to report")
         model.saveForm()
 
@@ -86,6 +88,7 @@ final class ProfileSettingsPageTests: XCTestCase {
         XCTAssertEqual(document.profiles[1].accent, "green")
         XCTAssertEqual(changed, 1)
         XCTAssertNil(model.form, "a successful save closes the form")
+        XCTAssertFalse(model.hasUnsavedWork)
         XCTAssertEqual(model.profiles.count, 2, "the page re-read the file")
     }
 
@@ -142,10 +145,12 @@ final class ProfileSettingsPageTests: XCTestCase {
         let model = model(mine)
 
         model.beginCreate()
+        XCTAssertFalse(model.hasUnsavedWork, "an untouched form is not dirty")
         model.updateForm {
             $0.id = "second"
             $0.name = "Second"
         }
+        XCTAssertTrue(model.hasUnsavedWork, "Basic form edits participate in the dirty check")
         // Someone else writes first: the form's revision is now stale.
         var document = theirs.snapshot().document
         document.profiles.append(Profile(id: "outside", name: "Outside", kind: .personal))
@@ -153,6 +158,7 @@ final class ProfileSettingsPageTests: XCTestCase {
 
         model.saveForm()
         XCTAssertNotNil(model.form, "a refused save keeps everything typed")
+        XCTAssertTrue(model.hasUnsavedWork, "a refused save keeps the form dirty")
         XCTAssertEqual(model.form?.name, "Second")
         XCTAssertTrue(model.message?.contains("changed since") == true)
         XCTAssertFalse(mine.snapshot().document.profiles.contains { $0.id == "second" })
@@ -162,6 +168,8 @@ final class ProfileSettingsPageTests: XCTestCase {
         model.saveForm()
         XCTAssertNotNil(model.form)
         XCTAssertFalse(mine.snapshot().document.profiles.contains { $0.id == "second" })
+        model.cancelForm()
+        XCTAssertFalse(model.hasUnsavedWork)
     }
 
     // MARK: - Page lifecycle

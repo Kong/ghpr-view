@@ -34,13 +34,13 @@ struct MainView: View {
                     interaction: interaction,
                     onboardingManager: onboardingManager,
                     savedViewsContext: savedViews?.panelContext(openViewsSettings: {
-                        presentationCoordinator?.present(.settings(.views))
+                        presentationCoordinator?.present(.profileSettings(.editViews))
                     })
                 )
                 .overlay(alignment: .top) {
                     if let profilePill {
                         ProfileAccentBar(model: profilePill, onManageProfiles: {
-                            presentationCoordinator?.present(.settings(.profiles))
+                            presentationCoordinator?.present(.profileSettings(.manageProfiles))
                         })
                     }
                 }
