@@ -103,8 +103,13 @@ enum SavedViewsRail {
                     count: fixedReading?.count,
                     countText: fixedReading?.count.map {
                         // A partial union must not wear the same digits as a complete one; the
-                        // trailing plus is the bar's word for "at least this many".
-                        fixedReading?.coverage == .incomplete ? "\(badgeCountText($0))+" : badgeCountText($0)
+                        // trailing plus is the bar's word for "at least this many". Past the
+                        // shared 99+ cap there is no room for a second plus, and the summary line
+                        // below the bar still says the number is partial.
+                        let text = badgeCountText($0)
+                        return fixedReading?.coverage == .incomplete && !text.hasSuffix("+")
+                            ? "\(text)+"
+                            : text
                     },
                     badgeSymbol: Self.badgeSymbol(for: viewID),
                     hasSubFilter: false,

@@ -290,6 +290,19 @@ final class AllSectionStateTests: XCTestCase {
             ]
         )
         XCTAssertNil(allSlotText(unknown), "an unknown union draws no number on the bar; the summary line says so")
+
+        let many = project(
+            pinning: ["blocked-view"],
+            kind: .team,
+            evaluations: [
+                "blocked-view": evaluation(
+                    "blocked-view",
+                    (1...100).map { row("kong/gateway", $0) },
+                    incompleteSources: ["search"]
+                )
+            ]
+        )
+        XCTAssertEqual(allSlotText(many), "99+", "the shared cap already ends in +; a partial big number must not read 99++")
     }
 
     // MARK: - Fixtures
