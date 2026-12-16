@@ -3576,79 +3576,88 @@ struct SettingsViewsSection: View {
     @ObservedObject var model: SettingsViewsModel
     var isProfileTransaction = false
 
+    @ViewBuilder
     var body: some View {
-        Section("Saved Views") {
+        if isProfileTransaction {
+            content
+        } else {
+            Section("Saved Views") {
+                content
+            }
+        }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 14) {
             if let title = model.editingProfileTitle {
-                // Says which profile a Save will reach. The editor is pinned to the profile it was
-                // opened under, so this must not follow the active profile.
                 Label("Editing profile: \(title)", systemImage: "person.crop.circle")
-                    .font(.callout)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("settings-views-editing-profile")
             }
             if model.isReadOnly {
                 Text("This file was written by a newer version of the app, so the views cannot be edited here.")
                     .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("settings-views-read-only")
             }
             if let problem = model.loadProblem, !model.isReadOnly {
                 Text("Started with the built-in views: \(problem)")
                     .foregroundStyle(.secondary)
-            }
-            if !isProfileTransaction {
-                HStack {
-                    Button("Apply Recommended Views") { model.applyRecommendedViews() }
-                        .disabled(model.isReadOnly)
-                        .help("Pin the recommended views for this profile in the menu bar")
-                        .accessibilityIdentifier("settings-views-apply-recommended")
-                }
-            }
-            pinnedPreview
-            // Templates are not views: dropping one on a slot opens the editor, and the slot
-            // stays free until a valid definition exists. They are never listed as views, so an
-            // unconfigured template can never reach the bar or the CLI.
-            HStack(spacing: 12) {
-                Label("Labels", systemImage: "tag").draggable(Self.templatePrefix + "label")
-                    .accessibilityIdentifier("settings-views-template-label")
-                Label("Milestone", systemImage: "flag").draggable(Self.templatePrefix + "milestone")
-                    .accessibilityIdentifier("settings-views-template-milestone")
-                Text("Drag a template onto a slot").font(.caption2).foregroundStyle(.secondary)
-            }
-            // Two pools: what the app ships, and what the user made. Dragging from either one is
-            // the same gesture, so both rows go through the same model calls as the buttons.
-            // Dropping a pinned view outside the preview takes it off the bar. The rail's cells
-            // start the drag with the view id, so this area only has to translate that id back
-            // into the slot it currently sits in — and the same `unpinSlot` the button uses.
-            HStack {
-                Image(systemName: "rectangle.slash")
-                Text("Drop a pinned view here to remove it from the menu bar")
-                    .font(.caption2)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(6)
-            .background(RoundedRectangle(cornerRadius: 6).strokeBorder(.secondary.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [4])))
-            .accessibilityIdentifier("settings-views-drop-out")
-            .dropDestination(for: String.self) { dropped, _ in
-                var removed = false
-                for payload in dropped {
-                    guard let id = SettingsViewsDrop.viewToUnpin(payload) else { continue }
-                    if let slot = model.draftSlots.slot(of: id) {
-                        model.unpinSlot(at: slot)
-                        removed = true
-                    }
-                }
-                return removed
+                    .accessibilityIdentifier("settings-views-load-problem")
             }
 
-            Text("Built-in Views").font(.caption).foregroundStyle(.secondary)
-                .accessibilityIdentifier("settings-views-pool-builtin")
-            ForEach(model.draft.filter(\.isBuiltin), id: \.id) { view in
-                row(view)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Menu Bar Preview")
+                        .font(.headline)
+                    Spacer(minLength: 8)
+                    Button("Apply Recommended Views") {
+                        model.applyRecommendedViews()
+                    }
+                    .disabled(model.isReadOnly)
+                    .help("Update this profile's draft with recommended menu bar views")
+                    .accessibilityIdentifier("settings-views-apply-recommended")
+                }
+                pinnedPreview
             }
-            Text("Custom Views").font(.caption).foregroundStyle(.secondary)
-                .accessibilityIdentifier("settings-views-pool-custom")
-            ForEach(model.draft.filter { !$0.isBuiltin }, id: \.id) { view in
-                row(view)
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Views Library")
+                        .font(.headline)
+                    Spacer(minLength: 8)
+                    Menu {
+                        Button {
+                            model.beginNewView(kind: .search)
+                        } label: {
+                            Label("New Search View", systemImage: "line.3.horizontal.decrease.circle")
+                        }
+                        .accessibilityIdentifier("settings-views-new-search")
+                        Button {
+                            model.beginNewView(kind: .milestone)
+                        } label: {
+                            Label("New Milestone View", systemImage: "flag")
+                        }
+                        .accessibilityIdentifier("settings-views-new-milestone")
+                    } label: {
+                        Label("New View…", systemImage: "plus")
+                    }
+                    .disabled(model.isReadOnly)
+                    .accessibilityIdentifier("settings-views-new-menu")
+                }
+
+                libraryGroup(
+                    title: "Built-in",
+                    identifier: "settings-views-pool-builtin",
+                    views: model.draft.filter(\.isBuiltin)
+                )
+                libraryGroup(
+                    title: "Custom",
+                    identifier: "settings-views-pool-custom",
+                    views: model.draft.filter { !$0.isBuiltin }
+                )
             }
+
             if !isProfileTransaction {
                 HStack {
                     Button("Save") { model.save() }
@@ -3662,104 +3671,177 @@ struct SettingsViewsSection: View {
                         .accessibilityIdentifier("settings-views-reload")
                 }
             }
-            HStack {
-                Button("New Search View") { model.beginNewView(kind: .search) }
-                    .accessibilityIdentifier("settings-views-new-search")
-                Button("New Milestone View") { model.beginNewView(kind: .milestone) }
-                    .accessibilityIdentifier("settings-views-new-milestone")
-            }
             if let error = model.errorMessage {
                 Text(error).foregroundStyle(.red)
                     .accessibilityIdentifier("settings-views-error")
             }
             if model.editor != nil {
                 SettingsViewEditor(model: model)
+                    .padding(.top, 2)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func libraryGroup(
+        title: String,
+        identifier: String,
+        views: [SavedViewDefinition]
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier(identifier)
+            if views.isEmpty {
+                Text("No \(title.lowercased()) views")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+            } else {
+                ForEach(views, id: \.id) { view in
+                    row(view)
+                }
             }
         }
     }
 
-    /// The menu bar as this draft would leave it. It draws the shared rail, so the page shows the
-    /// same four cells the bar will, and the shortcut it labels each cell with comes from the slot
-    /// the draft puts it in — the preview never registers a shortcut of its own.
+    /// Drop a pinned rail item here to remove it from the menu bar without changing library order.
+    private var unpinDropTarget: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "rectangle.slash")
+            Text("Drag a pinned view here to remove it from the menu bar")
+                .font(.caption)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+        .padding(.horizontal, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 7)
+                .strokeBorder(.secondary.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [4]))
+        )
+        .accessibilityIdentifier("settings-views-drop-out")
+        .dropDestination(for: String.self) { dropped, _ in
+            guard !model.isReadOnly else { return false }
+            var removed = false
+            for payload in dropped {
+                guard let id = SettingsViewsDrop.viewToUnpin(payload) else { continue }
+                if let slot = model.draftSlots.slot(of: id) {
+                    model.unpinSlot(at: slot)
+                    removed = true
+                }
+            }
+            return removed
+        }
+    }
+
+    private var sectionDescription: String {
+        model.isReadOnly
+            ? "Views are read-only in this version."
+            : "Drag rows to reorder. Drag a view to the preview to pin it."
+    }
+
+    private func ruleSummary(for view: SavedViewDefinition) -> String {
+        let kind: String
+        let rule: String
+        switch view.kind {
+        case .builtin:
+            kind = "Built-in"
+            rule = builtinSummary(for: view)
+        case .search:
+            kind = view.scope == .teamImported ? "Team search" : "Search"
+            let query = view.source.query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            rule = query.isEmpty ? "All open pull requests" : query
+        case .milestone:
+            kind = "Milestone"
+            if let milestone = view.source.milestone {
+                rule = [milestone.repo, milestone.title].filter { !$0.isEmpty }.joined(separator: " · ")
+            } else {
+                rule = "Milestone not configured"
+            }
+        }
+        return [kind, rule].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private func builtinSummary(for view: SavedViewDefinition) -> String {
+        switch view.id {
+        case BuiltinViews.authoredID: return "Pull requests you opened"
+        case BuiltinViews.reviewRequestedID: return "Waiting for your review"
+        case BuiltinViews.mentionsID: return "Pull requests mentioning you"
+        case BuiltinViews.blockedID: return "Pull requests with blockers"
+        case BuiltinViews.readyID: return "Ready to merge"
+        case BuiltinViews.ciFailingID: return "Pull requests with failing CI"
+        case BuiltinViews.unassignedID: return "Team pull requests without an owner"
+        case BuiltinViews.draftsID: return "Draft pull requests"
+        case BuiltinViews.milestonesID: return "Open pull requests by milestone"
+        default: return view.scope == .teamImported ? "Imported team view" : "Built-in view"
+        }
+    }
+
+    /// The menu bar preview draws the same 400pt rail and draft drop model used by the app.
     private var pinnedPreview: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text("Menu bar").font(.caption).foregroundStyle(.secondary)
-                Text("Shortcuts take effect after saving").font(.caption2).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("settings-views-preview-note")
-            }
-            SavedViewsFilterRail(
-                items: railItems,
-                selection: nil,
-                isPreview: true,
-                isEnabled: !model.isReadOnly,
-                onSelect: { _ in },
-                onToggleNumber: { _ in },
-                keyHint: { id in
-                    // `slot(of:)` is zero-based while the keys are one-based: the fixed
-                    // whole-list cell in place 0 is ⌘1, so the number is the slot plus one.
-                    model.draftSlots.slot(of: id).map { $0 + 1 }
-                },
-                drag: RailDragSupport(
-                    canDrag: { index in index > 0 },
-                    payload: { index in
-                        let occupants = model.draftSlots.occupants
-                        guard index < occupants.count else { return "" }
-                        switch occupants[index] {
-                        // The bar says where the drag came from, so the drop never has to guess.
-                        // Through the encoder, so a cell dragged off the bar and a pool row
-                        // cannot drift into two different spellings of their origin.
-                        case .view(let id), .unknown(let id):
-                            return SavedViewsRail.DragPayload.encode(id, from: .bar)
-                        case .fixed, .empty: return ""
-                        }
+        VStack(alignment: .leading, spacing: 8) {
+            Text(sectionDescription)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("settings-views-preview-note")
+            HStack {
+                Spacer(minLength: 0)
+                SavedViewsFilterRail(
+                    items: railItems,
+                    selection: nil,
+                    isPreview: true,
+                    isEnabled: !model.isReadOnly,
+                    onSelect: { _ in },
+                    onToggleNumber: { _ in },
+                    keyHint: { id in
+                        model.draftSlots.slot(of: id).map { $0 + 1 }
                     },
-                    effect: { index, payload in
-                        // The rail draws exactly what the drop will do: one answer, two callers.
-                        if Self.templateKind(of: payload) != nil {
-                            return model.templateDropEffect(on: index)
+                    drag: RailDragSupport(
+                        canDrag: { index in index > 0 },
+                        payload: { index in
+                            let occupants = model.draftSlots.occupants
+                            guard index < occupants.count else { return "" }
+                            switch occupants[index] {
+                            case .view(let id), .unknown(let id):
+                                return SavedViewsRail.DragPayload.encode(id, from: .bar)
+                            case .fixed, .empty:
+                                return ""
+                            }
+                        },
+                        effect: { index, payload in
+                            let split = SavedViewsRail.DragPayload.split(payload)
+                            guard split.origin == .bar || split.origin == .pool else { return .none }
+                            return model.dropEffect(
+                                split.id,
+                                on: index,
+                                fromPool: split.origin == .pool
+                            )
+                        },
+                        drop: { index, payload in
+                            let split = SavedViewsRail.DragPayload.split(payload)
+                            guard split.origin == .bar || split.origin == .pool else { return false }
+                            return model.dropView(
+                                split.id,
+                                on: index,
+                                fromPool: split.origin == .pool
+                            )
                         }
-                        let split = SavedViewsRail.DragPayload.split(payload)
-                        guard split.origin == .bar || split.origin == .pool else { return .none }
-                        return model.dropEffect(
-                            split.id,
-                            on: index,
-                            fromPool: split.origin == .pool
-                        )
-                    },
-                    drop: { index, payload in
-                        // A template is not a view yet: it opens the editor and the slot stays
-                        // free until a valid definition exists. Everything else lands here.
-                        if let kind = Self.templateKind(of: payload) {
-                            guard model.templateDropEffect(on: index).changesAnything else { return false }
-                            model.beginNewView(kind: kind)
-                            model.pendingSlot = index
-                            model.templateRequestsOneLabel = (kind == .search && payload == Self.templatePrefix + "label")
-                            return true
-                        }
-                        let split = SavedViewsRail.DragPayload.split(payload)
-                        guard split.origin == .bar || split.origin == .pool else { return false }
-                        return model.dropView(split.id, on: index, fromPool: split.origin == .pool)
-                    }
+                    )
                 )
-            )
-            .frame(width: 400)
-            .accessibilityIdentifier("settings-views-preview")
+                .frame(width: 400)
+                .accessibilityIdentifier("settings-views-preview")
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity)
+            unpinDropTarget
         }
-    }
-
-    /// Encoding and decoding both live in the rail, so a payload written by the bar and read by
-    /// this page can never drift into two rules for what `template:` means.
-    static let templatePrefix = SavedViewsRail.DragPayload.encode("", from: .template)
-
-    /// The kind a dragged template starts, or nil when the payload names a real view.
-    static func templateKind(of payload: String) -> SavedViewKind? {
-        guard payload.hasPrefix(templatePrefix) else { return nil }
-        switch payload.dropFirst(templatePrefix.count) {
-        case "label": return .search
-        case "milestone": return .milestone
-        default: return nil
-        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            Color(nsColor: .underPageBackgroundColor),
+            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+        )
     }
 
     private var railItems: [SavedViewsRailItem] {
@@ -3787,10 +3869,9 @@ struct SettingsViewsSection: View {
     @ViewBuilder
     private func row(_ view: SavedViewDefinition) -> some View {
         let shortcut = model.shortcuts[view.id]
+        let slot = model.draftSlots.slot(of: view.id)
         HStack(spacing: 8) {
-            // A visible handle: the row has been draggable for a while, but nothing on it said so.
-            // Six dots, laid out here rather than borrowed from a symbol, so the shape is the same
-            // on every macOS version.
+            // Six dots, laid out in SwiftUI so the grip keeps the same shape on every macOS version.
             VStack(spacing: 2) {
                 ForEach(0..<3, id: \.self) { _ in
                     HStack(spacing: 2) {
@@ -3806,29 +3887,62 @@ struct SettingsViewsSection: View {
             .accessibilityIdentifier("settings-view-grip-\(view.id)")
             Image(systemName: view.icon ?? "bookmark")
                 .foregroundStyle(.secondary)
-            if view.isBuiltin {
-                // Built-in titles are product names: the page renders the localisation key
-                // rather than the name stored in the file.
-                Text(LocalizedStringKey(view.titleKey ?? view.name))
-            } else {
-                TextField("Name", text: Binding(
-                    get: { model.draft.first { $0.id == view.id }?.name ?? view.name },
-                    set: { model.rename(view.id, to: $0) }
-                ), prompt: Text("e.g. Release blockers"))
-                .textFieldStyle(.plain)
-            }
-            Spacer()
-            if let shortcut {
-                Text("⌘\(shortcut)")
+                .frame(width: 18)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    if view.isBuiltin {
+                        // Built-in titles are product names: the page renders the localisation key
+                        // rather than the name stored in the file.
+                        Text(LocalizedStringKey(view.titleKey ?? view.name))
+                            .lineLimit(1)
+                    } else {
+                        TextField("Name", text: Binding(
+                            get: { model.draft.first { $0.id == view.id }?.name ?? view.name },
+                            set: { model.rename(view.id, to: $0) }
+                        ), prompt: Text("e.g. Release blockers"))
+                        .textFieldStyle(.plain)
+                        .lineLimit(1)
+                        .disabled(model.isReadOnly)
+                    }
+                    if let slot {
+                        Text("Slot \(slot + 1)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(
+                                Capsule().fill(Color.secondary.opacity(0.14))
+                            )
+                            .accessibilityIdentifier("settings-view-slot-\(view.id)")
+                    }
+                    if let shortcut {
+                        Text("⌘\(shortcut)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("settings-view-shortcut-\(view.id)")
+                    }
+                }
+                Text(ruleSummary(for: view))
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("settings-view-shortcut-\(view.id)")
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer(minLength: 4)
             Button(view.display.pinned ? "Unpin" : "Pin") { model.togglePin(view.id) }
                 .help(view.display.pinned ? "Remove from the menu bar order" : "Pin to the menu bar order")
+                .disabled(model.isReadOnly)
             Button { model.move(view.id, by: -1) } label: { Image(systemName: "chevron.up") }
                 .help("Move up")
+                .accessibilityLabel("Move \(view.name) up")
+                .accessibilityIdentifier("settings-view-move-up-\(view.id)")
+                .disabled(model.isReadOnly || model.draft.first?.id == view.id)
             Button { model.move(view.id, by: 1) } label: { Image(systemName: "chevron.down") }
                 .help("Move down")
+                .accessibilityLabel("Move \(view.name) down")
+                .accessibilityIdentifier("settings-view-move-down-\(view.id)")
+                .disabled(model.isReadOnly || model.draft.last?.id == view.id)
             if !view.isBuiltin {
                 // The editor is the only place a query or milestone can change, so a committed
                 // view needs a way back into it short of deleting and recreating the row.
@@ -3836,16 +3950,28 @@ struct SettingsViewsSection: View {
                     .help("Edit this view")
                     .accessibilityLabel("Edit \(view.name)")
                     .accessibilityIdentifier("settings-view-edit-\(view.id)")
+                    .disabled(model.isReadOnly)
                 Button { model.delete(view.id) } label: { Image(systemName: "trash") }
                     .help("Delete this view")
+                    .accessibilityLabel("Delete \(view.name)")
+                    .accessibilityIdentifier("settings-view-delete-\(view.id)")
+                    .disabled(model.isReadOnly)
             }
         }
+        .frame(height: 32)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor))
+        )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings-view-row-\(view.id)")
         // The origin in the payload marks this as a row being reordered, so the "drop here to
         // unpin" area can tell it apart from a cell dragged off the menu bar.
         .onDrag { NSItemProvider(object: SettingsViewsDrop.poolPayload(view.id) as NSString) }
         .dropDestination(for: String.self) { dropped, _ in
+            guard !model.isReadOnly else { return false }
             for payload in dropped {
                 guard let id = SettingsViewsDrop.viewToMove(payload) else { continue }
                 model.move(id, before: view.id)

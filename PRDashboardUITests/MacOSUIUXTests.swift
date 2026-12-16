@@ -959,6 +959,21 @@ final class MacOSUIUXTests: XCTestCase {
         XCTAssertTrue(element(app, Self.authoredRow).waitForExistence(timeout: 5))
     }
 
+    /// Opens the Views Library's New View menu and picks one of its two entries.
+    private func openNewView(_ app: XCUIApplication, identifier: String) {
+        let menu = element(app, "settings-views-new-menu")
+        XCTAssertTrue(menu.waitForExistence(timeout: 5), "The Views Library offers New View…")
+        menu.click()
+        let item = app.menuItems.matching(identifier: identifier).firstMatch
+        if item.waitForExistence(timeout: 2) {
+            item.click()
+            return
+        }
+        let direct = element(app, identifier)
+        XCTAssertTrue(direct.waitForExistence(timeout: 2), "Missing New View entry: \(identifier)")
+        direct.click()
+    }
+
     /// The pin control inside one row, plus the label it will carry once clicked.
     private func pinToggle(in row: XCUIElement) -> (control: XCUIElement, afterClick: String) {
         let pin = row.buttons["Pin"].firstMatch
@@ -1197,7 +1212,7 @@ final class MacOSUIUXTests: XCTestCase {
         defer { app.terminate() }
         openViewsPage(app)
 
-        element(app, "settings-views-new-search").click()
+        openNewView(app, identifier: "settings-views-new-search")
         let editorName = element(app, "settings-view-editor-name")
         XCTAssertTrue(editorName.waitForExistence(timeout: 5))
         editorName.click()
@@ -1240,7 +1255,7 @@ final class MacOSUIUXTests: XCTestCase {
         defer { app.terminate() }
         openViewsPage(app)
 
-        element(app, "settings-views-new-search").click()
+        openNewView(app, identifier: "settings-views-new-search")
         let name = element(app, "settings-view-editor-name")
         XCTAssertTrue(name.waitForExistence(timeout: 5), "The editor opens for a new view")
         name.click()
@@ -1278,7 +1293,7 @@ final class MacOSUIUXTests: XCTestCase {
         defer { app.terminate() }
         openViewsPage(app)
 
-        element(app, "settings-views-new-search").click()
+        openNewView(app, identifier: "settings-views-new-search")
         let name = element(app, "settings-view-editor-name")
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.click()
@@ -1312,7 +1327,7 @@ final class MacOSUIUXTests: XCTestCase {
         defer { app.terminate() }
         openViewsPage(app)
 
-        element(app, "settings-views-new-milestone").click()
+        openNewView(app, identifier: "settings-views-new-milestone")
         let name = element(app, "settings-view-editor-name")
         XCTAssertTrue(name.waitForExistence(timeout: 5), "The editor opens for a new milestone view")
         name.click()
@@ -1387,7 +1402,7 @@ final class MacOSUIUXTests: XCTestCase {
         defer { app.terminate() }
         openViewsPage(app)
 
-        element(app, "settings-views-new-search").click()
+        openNewView(app, identifier: "settings-views-new-search")
         let name = element(app, "settings-view-editor-name")
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.click()
@@ -1433,7 +1448,7 @@ final class MacOSUIUXTests: XCTestCase {
         defer { app.terminate() }
         openViewsPage(app)
 
-        element(app, "settings-views-new-search").click()
+        openNewView(app, identifier: "settings-views-new-search")
         let name = element(app, "settings-view-editor-name")
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.click()
