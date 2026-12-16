@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { build, transform } from "esbuild";
+import { fixUriTemplateSource } from "./uri-template-bundle-fix.mjs";
 
 await build({
   entryPoints: ["src/index.ts"],
@@ -36,6 +37,13 @@ await build({
         }
         const { code } = await transform(source, { define: { Function: "undefined" } });
         return { contents: code, loader: "js" };
+      });
+      builder.onLoad({ filter: /[/\\]node_modules[/\\]@modelcontextprotocol[/\\]sdk[/\\]dist[/\\]esm[/\\]shared[/\\]uriTemplate\.js$/ }, async ({ path }) => {
+        const source = await readFile(path, "utf8");
+        return {
+          contents: fixUriTemplateSource(source, path),
+          loader: "js",
+        };
       });
     },
   }],
