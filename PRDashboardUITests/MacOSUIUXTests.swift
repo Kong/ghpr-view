@@ -1584,6 +1584,24 @@ final class MacOSUIUXTests: XCTestCase {
         let sections = element(app, "settings-profile-sections")
         XCTAssertTrue(context.waitForExistence(timeout: 5))
         XCTAssertTrue(sections.waitForExistence(timeout: 5))
+        XCTAssertTrue(context.label.contains("Personal"),
+            "The closed profile switcher identifies the profile kind")
+        XCTAssertTrue(context.label.contains("Active"),
+            "The closed profile switcher identifies the active profile")
+        XCTAssertGreaterThanOrEqual(
+            sections.frame.width,
+            profileWorkspace.frame.width - 48,
+            "The segmented picker fills the right pane up to its horizontal insets"
+        )
+        let sectionSegments = ["Basic & Team", "Views & Menu Bar", "Advanced"].map { title in
+            sections.radioButtons.matching(NSPredicate(format: "label == %@", title)).firstMatch
+        }
+        let firstSegmentMinX = sectionSegments.map(\.frame.minX).min() ?? .greatestFiniteMagnitude
+        let lastSegmentMaxX = sectionSegments.map(\.frame.maxX).max() ?? -.greatestFiniteMagnitude
+        XCTAssertEqual(firstSegmentMinX, sections.frame.minX, accuracy: 8,
+            "The first rendered segment starts at the picker’s left inset")
+        XCTAssertEqual(lastSegmentMaxX, sections.frame.maxX, accuracy: 8,
+            "The last rendered segment reaches the picker’s right inset")
         for id in [
             "settings-profile-switcher", "settings-profiles-new", "settings-profiles-actions",
             "settings-profile-sections", "settings-profile-name", "settings-profile-icon",

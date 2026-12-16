@@ -1511,21 +1511,7 @@ struct ProfilesSettingsWorkspace: View {
     @ViewBuilder
     private var profileSwitcher: some View {
         if let selected = model.selectedProfile {
-            Menu {
-                ForEach(model.profiles, id: \.id) { profile in
-                    Button {
-                        requestSelect(profile.id)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(accentColor(profile.accent))
-                                .frame(width: 8, height: 8)
-                            Text(profileSwitcherTitle(profile))
-                        }
-                    }
-                    .accessibilityIdentifier("settings-profile-switch-item-\(profile.id)")
-                }
-            } label: {
+            ZStack(alignment: .leading) {
                 HStack(spacing: 6) {
                     Circle()
                         .fill(accentColor(selected.accent))
@@ -1547,29 +1533,50 @@ struct ProfilesSettingsWorkspace: View {
                             .background(Capsule().fill(Color.accentColor.opacity(0.15)))
                             .fixedSize()
                     }
+                    Spacer(minLength: 0)
                     Image(systemName: "chevron.down")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                        .fixedSize()
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(Color(nsColor: .controlBackgroundColor))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
-                )
+                .accessibilityHidden(true)
+
+                Menu {
+                    ForEach(model.profiles, id: \.id) { profile in
+                        Button {
+                            requestSelect(profile.id)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(accentColor(profile.accent))
+                                    .frame(width: 8, height: 8)
+                                Text(profileSwitcherTitle(profile))
+                            }
+                        }
+                        .accessibilityIdentifier("settings-profile-switch-item-\(profile.id)")
+                    }
+                } label: {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .frame(maxWidth: .infinity, minHeight: 32)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                .accessibilityLabel(profileSwitcherTitle(selected, name: model.draft?.basics.name))
+                .accessibilityValue(selected.id)
+                .accessibilityIdentifier("settings-profile-switcher")
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityLabel("Profile: \(profileSwitcherTitle(selected, name: model.draft?.basics.name))")
-            .accessibilityValue(selected.id)
-            .accessibilityIdentifier("settings-profile-switcher")
+            .padding(.horizontal, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(Color(nsColor: .controlBackgroundColor))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
+            )
+            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            .accessibilityElement(children: .contain)
         } else {
             Text("No profiles")
                 .foregroundStyle(.secondary)
@@ -1629,15 +1636,19 @@ struct ProfilesSettingsWorkspace: View {
     }
 
     private var sectionPicker: some View {
-        Picker("Profile settings section", selection: $section) {
-            Text("Basic & Team").tag(ProfileSettingsSection.basicAndTeam)
-            Text("Views & Menu Bar").tag(ProfileSettingsSection.viewsAndMenuBar)
-            Text("Advanced").tag(ProfileSettingsSection.advanced)
+        GeometryReader { geometry in
+            Picker("Profile settings section", selection: $section) {
+                Text("Basic & Team").tag(ProfileSettingsSection.basicAndTeam)
+                Text("Views & Menu Bar").tag(ProfileSettingsSection.viewsAndMenuBar)
+                Text("Advanced").tag(ProfileSettingsSection.advanced)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: geometry.size.width)
+            .accessibilityIdentifier("settings-profile-sections")
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityIdentifier("settings-profile-sections")
+        .frame(maxWidth: .infinity)
+        .frame(height: 24)
         .padding(.horizontal, 20)
         .padding(.top, 12)
         .padding(.bottom, 10)
