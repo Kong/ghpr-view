@@ -757,6 +757,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             actions: SavedViewsWorkspaceActions(
                 openProfileSettings: { [weak self] intent in
                     self?.presentationCoordinator?.present(.profileSettings(intent))
+                },
+                performAllGuideAction: { [weak self] action in
+                    self?.presentationCoordinator?.present(.profileSettings(action.settingsIntent))
                 }
             ),
             reusing: &savedViewsWorkspaceWindow,

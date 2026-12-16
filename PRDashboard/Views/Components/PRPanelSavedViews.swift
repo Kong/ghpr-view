@@ -589,13 +589,17 @@ struct PRPanelSavedViewsArea: View {
     let context: PRPanelSavedViewsContext
     /// The panel's ordinary body. Drawn unchanged while "All" is selected.
     let fallback: AnyView
+    /// The panel's search field. `All` narrows its sections with it, as the ordinary list did
+    /// before the sections replaced it; the fallback body reads it through the panel snapshot.
+    let query: String
     @ObservedObject private var controller: SavedViewUIStateController
     @Environment(\.panelGeometryInteraction) private var interaction
     @State private var priorityViewID: String?
 
-    init(context: PRPanelSavedViewsContext, fallback: AnyView) {
+    init(context: PRPanelSavedViewsContext, fallback: AnyView, query: String = "") {
         self.context = context
         self.fallback = fallback
+        self.query = query
         _controller = ObservedObject(wrappedValue: context.controller)
     }
 
@@ -675,15 +679,22 @@ struct PRPanelSavedViewsArea: View {
                 }
             } else {
                 if let overview = context.allOverview() {
+                    let searching = AllOverviewSearch.isActive(query)
+                    let filtered = AllOverviewSearch.filtered(
+                        overview,
+                        query: query,
+                        pullRequest: { row in context.snapshotRow?(row.ref.repository, row.ref.number) }
+                    )
                     ScrollView {
                         AllOverviewSectionsView(
-                            overview: overview,
+                            overview: filtered,
                             isCollapsed: { context.controller.isAllSectionCollapsed($0) },
                             toggleSection: { context.controller.toggleAllSection($0) },
                             openView: context.openWorkspaceView,
                             guideAction: context.performAllGuideAction,
                             rowContent: allRowContent,
-                            milestoneRowContent: allMilestoneRowContent
+                            milestoneRowContent: allMilestoneRowContent,
+                            isSearching: searching
                         )
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)

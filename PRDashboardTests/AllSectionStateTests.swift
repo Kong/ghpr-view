@@ -305,12 +305,117 @@ final class AllSectionStateTests: XCTestCase {
         XCTAssertEqual(allSlotText(many), "99+", "the shared cap already ends in +; a partial big number must not read 99++")
     }
 
+    // MARK: - All's local search
+
+    /// The panel's field narrows every section, and the header number is what is left under it, so
+    /// a section can never say "2 PRs" above a single row.
+    func testSearchNarrowsEachSectionAndItsHeaderCount() {
+        let overview = project(
+            pinning: ["blocked-view"],
+            evaluations: [
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [
+                    row("kong/gateway", 1), row("kong/gateway", 2)
+                ]),
+                "blocked-view": evaluation("blocked-view", [row("kong/gateway", 2), row("kong/gateway", 3)])
+            ]
+        )
+
+        let filtered = AllOverviewSearch.filtered(overview, query: "#2") { _ in nil }
+
+        XCTAssertEqual(filtered.sections.map(\.viewID), [BuiltinViews.authoredID, "blocked-view"],
+                       "a section with a matching row stays in place")
+        XCTAssertEqual(filtered.sections.map { $0.count.total }, [1, 1])
+        XCTAssertEqual(filtered.sections.map { $0.rows.map(\.ref.number) }, [[2], [2]])
+        XCTAssertEqual(filtered.total, .complete(1), "the shared row is one PR in the All number")
+    }
+
+    /// A section the round answered drops out when nothing matches: an empty heading would read as
+    /// a section that matched. Clearing the field restores the round exactly.
+    func testSearchDropsAnUnmatchedSectionAndClearingRestoresTheRound() {
+        let overview = project(
+            pinning: ["blocked-view"],
+            evaluations: [
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 1)]),
+                "blocked-view": evaluation("blocked-view", [row("kong/other", 9)])
+            ]
+        )
+
+        let filtered = AllOverviewSearch.filtered(overview, query: "gateway") { _ in nil }
+        XCTAssertEqual(filtered.sections.map(\.viewID), [BuiltinViews.authoredID])
+
+        XCTAssertEqual(AllOverviewSearch.filtered(overview, query: "") { _ in nil }, overview)
+        XCTAssertEqual(AllOverviewSearch.filtered(overview, query: "   ") { _ in nil }, overview,
+                       "whitespace is not a query")
+        XCTAssertFalse(AllOverviewSearch.isActive("  \n"))
+    }
+
+    /// A row whose pull request this round read is matched with the list's own predicate — its live
+    /// title, repository, author and number — not with the saved row's copied text.
+    func testSearchMatchesARowByItsLivePullRequest() {
+        let overview = project(
+            pinning: [],
+            evaluations: [
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 7)])
+            ]
+        )
+        let live = pullRequest(number: 7, title: "Refactor the limiter")
+
+        let filtered = AllOverviewSearch.filtered(overview, query: "limiter") { _ in live }
+        XCTAssertEqual(filtered.sections.flatMap(\.rows).map(\.ref.number), [7])
+
+        let unmatched = AllOverviewSearch.filtered(overview, query: "gateway#7") { _ in live }
+        XCTAssertTrue(unmatched.sections.isEmpty,
+                      "the live row has no text 'gateway#7'; only its own fields are searched")
+    }
+
+    /// An unanswered section keeps its unknown count and the total stays unknown: the search cannot
+    /// turn "not read" into "no match".
+    func testSearchKeepsAnUnansweredSectionUnknown() {
+        let overview = project(
+            pinning: ["blocked-view"],
+            evaluations: [
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 1)]),
+                "blocked-view": evaluation("blocked-view", [], membershipKnown: false)
+            ]
+        )
+
+        let filtered = AllOverviewSearch.filtered(overview, query: "gateway") { _ in nil }
+
+        XCTAssertEqual(filtered.sections.map(\.viewID), [BuiltinViews.authoredID, "blocked-view"])
+        XCTAssertNil(filtered.sections.last?.count.total, "an unknown count is not narrowed to zero")
+        XCTAssertEqual(filtered.total, .unknown)
+    }
+
+    /// Milestones' child rows are searched too, and the aggregate's own heading follows them.
+    func testSearchReachesMilestoneChildRows() {
+        let overview = project(
+            pinning: [BuiltinViews.milestonesID],
+            kind: .team,
+            evaluations: [
+                BuiltinViews.milestonesID: evaluation(BuiltinViews.milestonesID, [])
+            ],
+            milestones: milestoneData([
+                milestoneRow("kong/gateway", 11, title: "Release A"),
+                milestoneRow("kong/gateway", 12, title: "Release B")
+            ])
+        )
+        XCTAssertEqual(overview.sections.first?.count.total, 2)
+
+        let filtered = AllOverviewSearch.filtered(overview, query: "Release B") { _ in nil }
+
+        XCTAssertEqual(filtered.sections.first?.rows.map(\.ref.number), [12])
+        XCTAssertEqual(filtered.sections.first?.count.total, 1)
+        XCTAssertEqual(filtered.sections.first?.milestones?.sections.first?.rows.map(\.number), [12])
+        XCTAssertEqual(filtered.total, .complete(1))
+    }
+
     // MARK: - Fixtures
 
     private func project(
         pinning pattern: [String],
         kind: ProfileKind = .personal,
-        evaluations: [String: SavedViewEvaluation]
+        evaluations: [String: SavedViewEvaluation],
+        milestones: MilestoneViewData? = nil
     ) -> AllOverview {
         var views = BuiltinViews.normalized(BuiltinViews.definitions)
         for id in ["blocked-view", "custom-ready"] where !views.contains(where: { $0.id == id }) {
@@ -331,7 +436,8 @@ final class AllSectionStateTests: XCTestCase {
             profileID: profile,
             profileKind: kind,
             views: PinnedSlotsAdapter.applying(slots, to: views),
-            evaluations: evaluations
+            evaluations: evaluations,
+            milestones: milestones
         ))
     }
 
@@ -368,6 +474,102 @@ final class AllSectionStateTests: XCTestCase {
             blockers: [],
             updatedAt: Date(timeIntervalSince1970: 1_000),
             mergedAt: nil
+        )
+    }
+
+    private func pullRequest(number: Int, title: String) -> PullRequest {
+        let updatedAt = Date(timeIntervalSince1970: 1_000)
+        return PullRequest(
+            id: number,
+            number: number,
+            title: title,
+            author: "octocat",
+            authorAvatarURL: nil,
+            repositoryOwner: "kong",
+            repositoryName: "gateway",
+            url: URL(string: "https://github.com/kong/gateway/pull/\(number)")!,
+            state: .open,
+            isDraft: false,
+            createdAt: updatedAt.addingTimeInterval(-3_600),
+            updatedAt: updatedAt,
+            mergedAt: nil,
+            body: nil,
+            conversationComments: [],
+            lastCommitAt: updatedAt,
+            headCommitOid: "abc123",
+            reviewThreads: [],
+            category: .authored,
+            hasBaseConflicts: false,
+            ciStatus: .success,
+            checkSuccessCount: 1,
+            checkFailureCount: 0,
+            checkPendingCount: 0,
+            githubCIState: CIStatus.success.rawValue,
+            myLastReviewState: nil,
+            myLastReviewAt: nil,
+            reviewRequestedAt: nil,
+            myThreadsAllResolved: false,
+            approvalCount: 0,
+            changesRequestedCount: 0,
+            ciExtendedInfo: nil
+        )
+    }
+
+    private func milestoneRow(_ repository: String, _ number: Int, title: String) -> MilestoneRowViewData {
+        let snapshot = LocalPRSnapshot(
+            id: number,
+            section: .authored,
+            repository: repository,
+            number: number,
+            title: title,
+            author: "octocat",
+            url: "https://github.com/\(repository)/pull/\(number)",
+            state: "OPEN",
+            isDraft: false,
+            isPinned: false,
+            hasBaseConflicts: false,
+            unresolvedCount: 0,
+            ciStatus: nil,
+            checkSuccessCount: 0,
+            checkFailureCount: 0,
+            checkPendingCount: 0,
+            ciIsRunning: false,
+            approvalCount: 0,
+            changesRequestedCount: nil,
+            myReviewStatus: nil,
+            jiraTicket: nil,
+            milestoneTitle: "Next release",
+            milestoneKnown: true,
+            ciWorkflows: nil,
+            updatedAt: Date(timeIntervalSince1970: 1_000),
+            mergedAt: nil
+        )
+        return MilestoneRowViewData(
+            identity: "\(repository)#\(number)",
+            repository: repository,
+            number: number,
+            snapshot: snapshot,
+            isBlocked: false
+        )
+    }
+
+    private func milestoneData(_ rows: [MilestoneRowViewData]) -> MilestoneViewData {
+        MilestoneViewData(
+            sections: [
+                MilestoneSectionViewData(
+                    id: "kong/gateway#next-release",
+                    repository: "kong/gateway",
+                    title: "Next release",
+                    dueOn: nil,
+                    openCount: rows.count,
+                    cachedOpenCount: nil,
+                    rows: rows,
+                    isTracked: true
+                )
+            ],
+            unplacedRowCount: 0,
+            droppedTrackedMilestones: 0,
+            excludedClosedMilestones: 0
         )
     }
 }

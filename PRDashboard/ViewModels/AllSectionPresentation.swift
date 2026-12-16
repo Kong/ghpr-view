@@ -42,6 +42,14 @@ enum AllGuideAction: String, Equatable, Sendable {
             return "Fill this profile's draft with the recommended views, then Save"
         }
     }
+
+    /// The shared routing contract's intent for this action.
+    var settingsIntent: ProfileSettingsIntent {
+        switch self {
+        case .editViews: return .editViews
+        case .applyRecommendedViews: return .applyRecommendedViews
+        }
+    }
 }
 
 /// The only-`All` guide: a headline, one sentence of what to do, and the same two actions in both
@@ -112,6 +120,134 @@ enum AllSlotReading {
                 filterIdentities: [],
                 hasSubFilter: false
             )
+        }
+    }
+}
+
+// MARK: - All's local search
+
+/// The panel's search field still narrows `All`, as it narrowed the ordinary list before the
+/// sections replaced it.
+///
+/// The rule is the list's own, not a second one invented here: a row whose pull request this round
+/// read is matched with `FacetPredicate.matches` (title, repository, author, number, Jira fields and
+/// the `jira:`/`ci:`/`pr:`/`approval:` scopes), and a row the round could not associate falls back
+/// to its own identity. Nothing is stored and nothing is fetched: the unfiltered overview remains
+/// the round's answer, so clearing the field restores it unchanged.
+enum AllOverviewSearch {
+    static func isActive(_ query: String) -> Bool {
+        !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    static func filtered(
+        _ overview: AllOverview,
+        query: String,
+        pullRequest: @escaping (SavedViewRow) -> PullRequest?
+    ) -> AllOverview {
+        guard isActive(query) else { return overview }
+        let parsed = PRSearchScope.parse(query)
+        let lookup = pullRequest
+        let matches: (SavedViewRow) -> Bool = { row in
+            if let pr = lookup(row) {
+                return FacetPredicate.matches(pr, parsedSearch: parsed, selections: [:])
+            }
+            return matchesRowWithoutPullRequest(row, parsedSearch: parsed)
+        }
+        let sections = overview.sections.compactMap { filtered($0, matches: matches) }
+        return AllOverview(
+            profileID: overview.profileID,
+            profileKind: overview.profileKind,
+            sections: sections,
+            total: total(of: sections),
+            setup: overview.setup
+        )
+    }
+
+    /// One section with only the rows the query keeps.
+    ///
+    /// - A section the round answered drops out when none of its rows match: the search result is
+    ///   what is on screen, and an empty heading would count as a section that matched.
+    /// - A section whose phase does not claim rows (`notYetEvaluated`, `loading`, `failed`,
+    ///   `membershipUnknown`) keeps its own answer: it has nothing to match, so hiding it would
+    ///   turn "not read" into "no match", and the total must keep saying it is unknown.
+    /// - A section that keeps a complete total honest (partial Milestones grouping, an incomplete
+    ///   source) also stays, even at zero rows, so the search cannot present a complete count while
+    ///   part of the answer was never gathered.
+    private static func filtered(_ section: AllSection, matches: (SavedViewRow) -> Bool) -> AllSection? {
+        if let milestones = section.milestones {
+            let narrowed = milestones.filteringRows { matches($0.savedViewRow) }
+            let rows = narrowed.sections.flatMap(\.rows).map(\.savedViewRow)
+            let keepsTheTotalHonest = section.preventsACompleteTotal || !section.phase.rowsAreMeaningful
+            if rows.isEmpty, !keepsTheTotalHonest { return nil }
+            return AllSection(
+                id: section.id,
+                viewID: section.viewID,
+                source: section.source,
+                slot: section.slot,
+                title: section.title,
+                icon: section.icon,
+                phase: section.phase,
+                count: count(for: section, rows: rows),
+                rows: rows,
+                milestones: narrowed
+            )
+        }
+        let rows = section.rows.filter(matches)
+        let keepsTheTotalHonest = !section.phase.rowsAreMeaningful
+        if rows.isEmpty, !keepsTheTotalHonest { return nil }
+        return AllSection(
+            id: section.id,
+            viewID: section.viewID,
+            source: section.source,
+            slot: section.slot,
+            title: section.title,
+            icon: section.icon,
+            phase: section.phase,
+            count: count(for: section, rows: rows),
+            rows: rows,
+            milestones: nil
+        )
+    }
+
+    /// The header's number is the number of rows under it while a query is active. A phase that
+    /// never claimed rows keeps its own (possibly unknown) count rather than reporting a zero it
+    /// cannot know.
+    private static func count(for section: AllSection, rows: [SavedViewRow]) -> SavedViewCount {
+        guard section.phase.rowsAreMeaningful else { return section.count }
+        return SavedViewCount(
+            total: rows.count,
+            blocked: rows.filter(\.hasBlockingBlocker).count
+        )
+    }
+
+    private static func total(of sections: [AllSection]) -> AllOverviewTotal {
+        let identities = sections.reduce(into: Set<PullRequestIdentity>()) { partial, section in
+            partial.formUnion(section.identities)
+        }
+        if sections.contains(where: \.makesTheTotalUnknown) { return .unknown }
+        if sections.contains(where: \.preventsACompleteTotal) {
+            return .incomplete(partial: identities.count)
+        }
+        return .complete(identities.count)
+    }
+
+    private static func matchesRowWithoutPullRequest(
+        _ row: SavedViewRow,
+        parsedSearch: PRSearchScope.Parsed
+    ) -> Bool {
+        switch parsedSearch.kind {
+        case .all:
+            guard !parsedSearch.term.isEmpty else { return true }
+            return [
+                row.title,
+                row.ref.repository,
+                row.authorLogin ?? "",
+                String(row.ref.number)
+            ].contains { PRSearchScope.contains(parsedSearch.term, in: $0) }
+        case .jira, .ci, .pr, .approval:
+            // These scopes are answered from a pull request's own fields. A row the round did not
+            // associate cannot be shown to satisfy them, so it is not presented as a match.
+            return false
         }
     }
 }

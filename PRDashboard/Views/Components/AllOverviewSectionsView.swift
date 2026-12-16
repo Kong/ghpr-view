@@ -14,6 +14,9 @@ struct AllOverviewSectionsView: View {
     let guideAction: (AllGuideAction) -> Void
     let rowContent: (SavedViewRow, String) -> AnyView
     let milestoneRowContent: (MilestoneRowViewData) -> AnyView
+    /// True while the panel's search field narrows these sections. The overview handed in is
+    /// already filtered, so this only decides the empty-result sentence.
+    var isSearching: Bool = false
 
     @State private var milestoneCollapseState = MilestoneSectionCollapseState()
 
@@ -28,12 +31,19 @@ struct AllOverviewSectionsView: View {
             }
             if overview.sections.isEmpty {
                 if overview.setup == .configured {
-                    Text("No All sections")
+                    Text(isSearching ? "No PRs match this search" : "No All sections")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("all-sections-empty")
+                        .accessibilityIdentifier(isSearching ? "all-sections-no-matches" : "all-sections-empty")
                 }
             } else {
+                if isSearching, visibleRowCount == 0 {
+                    Text("No PRs match this search")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 3)
+                        .accessibilityIdentifier("all-sections-no-matches")
+                }
                 ForEach(overview.sections) { section in
                     sectionView(section)
                 }
@@ -42,6 +52,13 @@ struct AllOverviewSectionsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("all-overview")
+    }
+
+    private var visibleRowCount: Int {
+        overview.sections.reduce(0) { partial, section in
+            let childRows = section.milestones?.sections.reduce(0) { $0 + $1.rows.count } ?? 0
+            return partial + max(section.rows.count, childRows)
+        }
     }
 
     private var total: some View {
