@@ -592,27 +592,15 @@ struct PRActivityContent: View {
                 if showsDetails.contains(entry.id) {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(entry.details) { event in
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                Text(event.triggeredAt.formatted(date: .omitted, time: .shortened))
-                                    .monospacedDigit()
-                                Text(event.wasSent
-                                     ? String(localized: "delivered")
-                                     : String(localized: "held back"))
-                                if let ruleHit = event.ruleHit {
-                                    Text(ruleHit)
-                                }
-                                if let reason = event.suppressionReason {
-                                    Text("· \(suppressionLabel(reason))")
-                                }
-                            }
+                            deliveryRow(event)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                         }
                     }
                     .padding(.leading, 8)
                 }
-            } else if let held = entry.details.first?.suppressionReason {
-                Text(String(localized: "Held back: \(suppressionLabel(held))"))
+            } else if let only = entry.details.first {
+                deliveryRow(only)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -878,6 +866,46 @@ struct PRActivityContent: View {
 
     private func fullTimestamp(_ date: Date) -> String {
         date.formatted(.dateTime.year().month().day().hour().minute().second().timeZone(.identifier(.long)))
+    }
+
+    /// One event's delivery, told apart the way the record tells it: what got through, what was tried
+    /// and failed on which channel and why, what a rule held back, or that nothing was attempted at
+    /// all. A channel that delivered beside one that failed keeps both answers — the card counts as
+    /// notified, and expanding it still shows the channel that did not get through.
+    ///
+    /// `showsTime` is off for the single-event line under the card, where the card itself already
+    /// shows the moment and the channels that delivered.
+    @ViewBuilder
+    private func deliveryRow(_ event: NotificationEvent, showsTime: Bool = true) -> some View {
+        let standing = event.deliveryStanding
+        // A card whose only answer is "delivered" needs no second line under it; the card itself
+        // already says so. Everything else — a failure, a rule, an observation — gets one.
+        let hasStatus = showsTime || !standing.failed.isEmpty || standing.heldBack != nil
+            || standing.isObservationOnly
+        if hasStatus {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if showsTime {
+                Text(event.triggeredAt.formatted(date: .omitted, time: .shortened))
+                    .monospacedDigit()
+            }
+            if showsTime, !standing.delivered.isEmpty {
+                Text(String(localized: "delivered on \(standing.delivered.map(channelLabel).joined(separator: ", "))"))
+            }
+            ForEach(standing.failed, id: \.channel) { failure in
+                Text(String(localized: "failed on \(channelLabel(failure.channel))")
+                     + (failure.message.isEmpty ? "" : ": \(failure.message)"))
+            }
+            if let reason = standing.heldBack {
+                Text(String(localized: "held back"))
+                Text("· \(suppressionLabel(reason))")
+            } else if standing.isObservationOnly {
+                Text(String(localized: "recorded, nothing sent"))
+            }
+            if let ruleHit = event.ruleHit {
+                Text(ruleHit)
+            }
+            }
+        }
     }
 
 

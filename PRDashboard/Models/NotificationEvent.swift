@@ -168,6 +168,49 @@ struct NotificationEvent: Codable, Equatable, Identifiable, Sendable {
         }
         return nil
     }
+
+    /// A channel that was tried and did not get through. Kept apart from a suppression: one is the
+    /// pipeline choosing silence, the other is the pipeline failing to speak, and a reader deciding
+    /// whether to trust a card needs to see which happened.
+    var failedDeliveries: [NotificationDeliveryFailure] {
+        deliveries.compactMap { delivery in
+            guard case .failed(let message) = delivery.outcome else { return nil }
+            return NotificationDeliveryFailure(channel: delivery.channel, message: message)
+        }
+    }
+
+    /// What this event's deliveries amount to, one rule so a card and its detail rows cannot describe
+    /// the same event differently. The three answers are kept apart on purpose: a channel that failed
+    /// is not a rule that held the event back, and a background status change is neither — nothing
+    /// was attempted, it was only recorded.
+    var deliveryStanding: NotificationDeliveryStanding {
+        NotificationDeliveryStanding(
+            delivered: sentChannels,
+            failed: failedDeliveries,
+            heldBack: wasSent ? nil : suppressionReason
+        )
+    }
+}
+
+struct NotificationDeliveryFailure: Equatable, Sendable {
+    let channel: NotificationChannel
+    /// What the channel said, verbatim. A failure that does not say why is still a failure, so an
+    /// empty message stays empty rather than being replaced by an invented reason.
+    let message: String
+}
+
+struct NotificationDeliveryStanding: Equatable, Sendable {
+    /// Channels that returned a receipt. One delivering channel is enough for the card to count as
+    /// notified, and it does not hide a failure on another channel.
+    var delivered: [NotificationChannel]
+    /// Channels that were tried and did not get through.
+    var failed: [NotificationDeliveryFailure]
+    /// The rule that kept it quiet, when no channel delivered anything.
+    var heldBack: NotificationSuppressionReason?
+
+    /// Nothing was attempted: the event was recorded as an observation, not as a notification. A
+    /// background status change belongs in `All events` and must not be described as held back.
+    var isObservationOnly: Bool { delivered.isEmpty && failed.isEmpty && heldBack == nil }
 }
 
 /// What this round's local cache knows about one pull request, as resolution needs it.

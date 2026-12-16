@@ -204,6 +204,77 @@ final class NotificationTimelineTests: XCTestCase {
         XCTAssertNil(timeline.card(covering: ["nobody-covered-this"], in: .all))
     }
 
+    // MARK: - What one delivery amounted to
+
+    private func delivering(
+        _ outcomes: [(NotificationChannel, NotificationDeliveryRecord.Outcome)],
+        id: String = "a"
+    ) -> NotificationEvent {
+        NotificationEvent(
+            id: id,
+            pr: pr,
+            triggeredAt: at(0),
+            reason: .ciFailed,
+            isSelf: false,
+            isBot: false,
+            deliveries: outcomes.map { NotificationDeliveryRecord(channel: $0.0, outcome: $0.1) }
+        )
+    }
+
+    func testAFailedDeliveryIsAFailureAndNotASuppression() {
+        let event = delivering([(.macOS, .failed(message: "the notification centre refused the request"))])
+
+        XCTAssertEqual(event.deliveryStanding, NotificationDeliveryStanding(
+            delivered: [],
+            failed: [NotificationDeliveryFailure(
+                channel: .macOS, message: "the notification centre refused the request"
+            )],
+            heldBack: nil
+        ))
+        XCTAssertFalse(event.wasSent, "a failed send is not delivery evidence")
+        XCTAssertNil(event.suppressionReason, "and it must not be drawn as a decision to stay quiet")
+        XCTAssertFalse(event.deliveryStanding.isObservationOnly)
+    }
+
+    func testAFailureBesideASuccessfulChannelStillCountsAsDelivered() {
+        let event = delivering([
+            (.slack, .failed(message: "500 from the webhook")),
+            (.macOS, .sent(receipt: "fixture-receipt"))
+        ])
+
+        XCTAssertEqual(event.deliveryStanding.delivered, [.macOS],
+                       "it reached the person, so the card counts as notified")
+        XCTAssertEqual(event.deliveryStanding.failed, [NotificationDeliveryFailure(
+            channel: .slack, message: "500 from the webhook"
+        )], "and expanding it still shows the channel that did not get through")
+        XCTAssertNil(event.deliveryStanding.heldBack, "a channel that failed is not a rule holding it back")
+    }
+
+    func testAChannelThatFailedAndThenSucceededReadsAsDelivered() {
+        // The recorder upgrades one channel's record in place rather than appending a second row.
+        let event = delivering([(.macOS, .sent(receipt: "retry-receipt"))])
+        XCTAssertEqual(event.deliveryStanding.delivered, [.macOS])
+        XCTAssertTrue(event.failedDeliveries.isEmpty)
+    }
+
+    func testAHeldBackEventKeepsItsReason() {
+        let event = delivering([(.macOS, .suppressed(.focusMute))])
+        XCTAssertEqual(event.deliveryStanding, NotificationDeliveryStanding(
+            delivered: [], failed: [], heldBack: .focusMute
+        ))
+        XCTAssertFalse(event.wasSent)
+        XCTAssertTrue(event.failedDeliveries.isEmpty, "a decision to stay quiet is not a failure")
+    }
+
+    func testAnEventWithNoDeliveryAtAllIsAnObservationAndNotAHeldBackOne() {
+        // A background status change is recorded so All events can show it; nothing was attempted, so
+        // it must not be drawn as a rule that kept a notification quiet.
+        let event = delivering([])
+        XCTAssertTrue(event.deliveryStanding.isObservationOnly)
+        XCTAssertNil(event.deliveryStanding.heldBack)
+        XCTAssertFalse(event.wasSent)
+    }
+
     // MARK: - Filters
 
     func testBotsAndSelfAreHiddenByDefaultAndKeptOnRequest() {
