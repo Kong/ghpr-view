@@ -1588,6 +1588,9 @@ final class MacOSUIUXTests: XCTestCase {
             "The closed profile switcher identifies the profile kind")
         XCTAssertTrue(context.label.contains("Active"),
             "The closed profile switcher identifies the active profile")
+        XCTAssertGreaterThan(context.frame.width, 300,
+            "The closed profile switcher exposes a full-row hit target, not just its title")
+        XCTAssertGreaterThanOrEqual(context.frame.height, 28)
         XCTAssertGreaterThanOrEqual(
             sections.frame.width,
             profileWorkspace.frame.width - 48,

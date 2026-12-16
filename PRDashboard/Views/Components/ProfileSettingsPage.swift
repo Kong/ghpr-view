@@ -1540,31 +1540,15 @@ struct ProfilesSettingsWorkspace: View {
                 }
                 .accessibilityHidden(true)
 
-                Menu {
-                    ForEach(model.profiles, id: \.id) { profile in
-                        Button {
-                            requestSelect(profile.id)
-                        } label: {
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(accentColor(profile.accent))
-                                    .frame(width: 8, height: 8)
-                                Text(profileSwitcherTitle(profile))
-                            }
-                        }
-                        .accessibilityIdentifier("settings-profile-switch-item-\(profile.id)")
-                    }
-                } label: {
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .frame(maxWidth: .infinity, minHeight: 32)
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-                .accessibilityLabel(profileSwitcherTitle(selected, name: model.draft?.basics.name))
-                .accessibilityValue(selected.id)
-                .accessibilityIdentifier("settings-profile-switcher")
+                ProfileSwitcherTrigger(
+                    profiles: model.profiles,
+                    activeProfileID: model.activeProfileID,
+                    selectedID: selected.id,
+                    label: profileSwitcherTitle(selected, name: model.draft?.basics.name),
+                    title: { profileSwitcherTitle($0) },
+                    onSelect: { requestSelect($0) }
+                )
+                .frame(maxWidth: .infinity, minHeight: 32)
             }
             .padding(.horizontal, 8)
             .background(
@@ -1637,15 +1621,8 @@ struct ProfilesSettingsWorkspace: View {
 
     private var sectionPicker: some View {
         GeometryReader { geometry in
-            Picker("Profile settings section", selection: $section) {
-                Text("Basic & Team").tag(ProfileSettingsSection.basicAndTeam)
-                Text("Views & Menu Bar").tag(ProfileSettingsSection.viewsAndMenuBar)
-                Text("Advanced").tag(ProfileSettingsSection.advanced)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: geometry.size.width)
-            .accessibilityIdentifier("settings-profile-sections")
+            ProfileSectionSegmentedControl(selection: $section)
+                .frame(width: geometry.size.width, height: 24)
         }
         .frame(maxWidth: .infinity)
         .frame(height: 24)
@@ -2497,5 +2474,139 @@ struct ProfilesSettingsWorkspace: View {
         guard model.save() else { return false }
         viewsModel.reload()
         return true
+    }
+}
+
+/// The full-width hit area of the profile context menu. SwiftUI's borderless `Menu` only hit-tests
+/// its intrinsic title, so the native menu is raised from a transparent AppKit button laid over the
+/// visible profile row.
+private struct ProfileSwitcherTrigger: NSViewRepresentable {
+    let profiles: [Profile]
+    let activeProfileID: String
+    let selectedID: String
+    let label: String
+    let title: (Profile) -> String
+    let onSelect: (String) -> Void
+
+    final class Coordinator: NSObject {
+        var profiles: [Profile] = []
+        var activeProfileID = ""
+        var title: (Profile) -> String = { $0.name }
+        var onSelect: (String) -> Void = { _ in }
+
+        @objc func showMenu(_ sender: NSButton) {
+            guard !profiles.isEmpty else { return }
+            let menu = NSMenu(title: String(localized: "Switch Profile"))
+            for profile in profiles {
+                let item = NSMenuItem(title: title(profile), action: #selector(selectItem(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = profile.id
+                item.state = profile.id == activeProfileID ? .on : .off
+                item.image = Self.dotImage(profile.accent)
+                item.setAccessibilityIdentifier("settings-profile-switch-item-\(profile.id)")
+                menu.addItem(item)
+            }
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: sender)
+        }
+
+        @objc func selectItem(_ sender: NSMenuItem) {
+            guard let id = sender.representedObject as? String else { return }
+            onSelect(id)
+        }
+
+        private static func dotImage(_ accent: String?) -> NSImage {
+            let color = ProfileAccent.color(for: accent) ?? .controlAccentColor
+            let image = NSImage(size: NSSize(width: 8, height: 8))
+            image.lockFocus()
+            color.setFill()
+            NSBezierPath(ovalIn: NSRect(x: 0, y: 0, width: 8, height: 8)).fill()
+            image.unlockFocus()
+            image.isTemplate = false
+            return image
+        }
+    }
+
+    final class TriggerButton: NSButton {
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let superview else { return nil }
+            let local = convert(point, from: superview)
+            return bounds.contains(local) ? self : nil
+        }
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> TriggerButton {
+        let button = TriggerButton(title: "", target: context.coordinator, action: #selector(Coordinator.showMenu(_:)))
+        button.isBordered = false
+        button.image = nil
+        button.imagePosition = .noImage
+        button.focusRingType = .none
+        button.setAccessibilityElement(true)
+        button.setAccessibilityRole(.menuButton)
+        button.setAccessibilityIdentifier("settings-profile-switcher")
+        return button
+    }
+
+    func updateNSView(_ button: TriggerButton, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.profiles = profiles
+        coordinator.activeProfileID = activeProfileID
+        coordinator.title = title
+        coordinator.onSelect = onSelect
+        button.setAccessibilityLabel(label)
+        button.setAccessibilityValue(selectedID)
+    }
+}
+
+/// A native `NSSegmentedControl` whose segments share the full right-pane width. SwiftUI's
+/// segmented `Picker` keeps its intrinsic 393pt width even when its outer frame is wider.
+private struct ProfileSectionSegmentedControl: NSViewRepresentable {
+    @Binding var selection: ProfileSettingsSection
+
+    private static let sections: [ProfileSettingsSection] = [.basicAndTeam, .viewsAndMenuBar, .advanced]
+    private static let labels = ["Basic & Team", "Views & Menu Bar", "Advanced"]
+
+    final class Coordinator: NSObject {
+        var selection: Binding<ProfileSettingsSection>
+
+        init(_ selection: Binding<ProfileSettingsSection>) {
+            self.selection = selection
+        }
+
+        @objc func changed(_ sender: NSSegmentedControl) {
+            let index = sender.selectedSegment
+            guard ProfileSectionSegmentedControl.sections.indices.contains(index) else { return }
+            selection.wrappedValue = ProfileSectionSegmentedControl.sections[index]
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator($selection) }
+
+    func makeNSView(context: Context) -> NSSegmentedControl {
+        let control = NSSegmentedControl(
+            labels: Self.labels,
+            trackingMode: .selectOne,
+            target: context.coordinator,
+            action: #selector(Coordinator.changed(_:))
+        )
+        control.segmentStyle = .automatic
+        control.segmentDistribution = .fillEqually
+        control.selectedSegment = Self.sections.firstIndex(of: selection) ?? 0
+        control.setAccessibilityLabel("Profile settings section")
+        control.setAccessibilityIdentifier("settings-profile-sections")
+        control.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return control
+    }
+
+    func updateNSView(_ control: NSSegmentedControl, context: Context) {
+        context.coordinator.selection = $selection
+        let index = Self.sections.firstIndex(of: selection) ?? 0
+        if control.selectedSegment != index {
+            control.selectedSegment = index
+        }
     }
 }
