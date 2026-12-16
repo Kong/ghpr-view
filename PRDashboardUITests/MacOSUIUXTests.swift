@@ -1561,11 +1561,17 @@ final class MacOSUIUXTests: XCTestCase {
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
         selectSettingsPage(app, rawValue: "profiles")
 
-        XCTAssertEqual(settings.frame.width, 800, accuracy: 2,
+        XCTAssertEqual(settings.frame.width, 780, accuracy: 2,
             "Settings opens at its minimum width, where the layout has to fit")
         let windowFrame = settings.frame
         let allowed = windowFrame.insetBy(dx: -1, dy: -1)
         let sidebar = element(app, "settings-sidebar")
+        XCTAssertEqual(sidebar.frame.width, 180, accuracy: 2,
+            "The native sidebar keeps its fixed width")
+        let profileWorkspace = element(app, "settings-profiles-workspace")
+        XCTAssertTrue(profileWorkspace.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(profileWorkspace.frame.width, 600,
+            "The profile editor receives the full right-hand column")
         let globalHeader = sidebar.staticTexts["Global"]
         XCTAssertTrue(globalHeader.waitForExistence(timeout: 5))
         XCTAssertGreaterThanOrEqual(globalHeader.frame.width, 30,
@@ -1581,18 +1587,25 @@ final class MacOSUIUXTests: XCTestCase {
         for id in [
             "settings-profile-switcher", "settings-profiles-new", "settings-profiles-actions",
             "settings-profile-sections", "settings-profile-name", "settings-profile-icon",
-            "settings-profile-accent", "settings-window-cancel", "settings-window-save"
+            "settings-profile-icon-preview", "settings-profile-accent",
+            "settings-profile-accent-swatch-blue", "settings-window-cancel", "settings-window-save"
         ] {
             let control = element(app, id)
             XCTAssertTrue(control.waitForExistence(timeout: 5), "Missing Profiles control: \(id)")
             XCTAssertTrue(allowed.contains(control.frame),
                 "\(id) is clipped by the minimum-width window: \(control.frame) vs \(windowFrame)")
         }
-        for title in ["Name", "SF Symbol", "Accent"] {
+        let iconPreview = element(app, "settings-profile-icon-preview")
+        XCTAssertEqual(iconPreview.frame.width, 24, accuracy: 2)
+        XCTAssertEqual(iconPreview.frame.height, 24, accuracy: 2)
+        for title in ["Name", "Icon", "Accent Color"] {
             let label = app.staticTexts[title].firstMatch
             XCTAssertTrue(label.waitForExistence(timeout: 3), "Missing visible field label: \(title)")
             XCTAssertTrue(allowed.contains(label.frame), "The \(title) field label is clipped")
         }
+        XCTAssertEqual(element(app, "settings-profile-name").label, "Name")
+        XCTAssertEqual(element(app, "settings-profile-icon").label, "SF Symbol")
+        XCTAssertEqual(element(app, "settings-profile-accent").label, "Accent Color")
         for title in ["Basic & Team", "Views & Menu Bar", "Advanced"] {
             let segment = sections.radioButtons.matching(NSPredicate(format: "label == %@", title)).firstMatch
             XCTAssertTrue(segment.waitForExistence(timeout: 3), "Missing section segment: \(title)")
@@ -1607,6 +1620,8 @@ final class MacOSUIUXTests: XCTestCase {
         name.typeKey("a", modifierFlags: .command)
         name.typeText(longName)
         XCTAssertEqual(waitForFieldValue(name, toBe: longName), longName)
+        XCTAssertTrue(element(app, "settings-window-unsaved").exists,
+            "The fixed bottom bar marks the unsaved profile draft")
         XCTAssertTrue(context.label.contains(longName),
             "The context menu reflects the name being edited")
         XCTAssertLessThanOrEqual(context.frame.maxX, element(app, "settings-profiles-new").frame.minX)
@@ -1623,6 +1638,56 @@ final class MacOSUIUXTests: XCTestCase {
         XCTAssertGreaterThan(cancel.frame.minY, name.frame.minY,
             "Cancel stays in the bottom bar")
         XCTAssertGreaterThan(save.frame.minY, name.frame.minY, "Cancel / Save stay in the bottom bar")
+        XCTAssertLessThanOrEqual(cancel.frame.maxX, windowFrame.maxX - 8)
+        XCTAssertLessThanOrEqual(save.frame.maxX, windowFrame.maxX - 8)
+        sections.radioButtons["Advanced"].click()
+        let preset = element(app, "settings-profile-blocker-preset")
+        XCTAssertTrue(preset.waitForExistence(timeout: 5))
+        XCTAssertTrue(allowed.contains(preset.frame))
+        XCTAssertTrue(element(app, "settings-profile-custom-thresholds").exists)
+        XCTAssertTrue(element(app, "settings-profile-badge-policy").exists)
+        XCTAssertTrue(element(app, "settings-profile-inactive-behavior").exists)
+    }
+
+    func testProfileDuplicateAndActiveDeleteKeepTheStoreAndSelectionInSync() throws {
+        let dir = try profilesDirectory("profile-duplicate-delete")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("profiles.json")
+        let app = launch(count: 3, environment: ["GHPR_PROFILES_DIR": dir.path])
+        defer { app.terminate() }
+        app.windows["UIUX Fixtures"].buttons["uiux-open-settings"].click()
+        XCTAssertTrue(app.windows["Settings"].waitForExistence(timeout: 5))
+        selectSettingsPage(app, rawValue: "profiles")
+
+        element(app, "settings-profiles-actions").click()
+        element(app, "settings-profiles-duplicate").click()
+        let switcher = element(app, "settings-profile-switcher")
+        let duplicateID = try XCTUnwrap(waitForFieldValue(switcher, toDifferFrom: "personal-default"))
+        XCTAssertNotEqual(duplicateID, "personal-default")
+        var document = try profileDocument(at: file)
+        XCTAssertEqual(document["activeProfileID"] as? String, "personal-default")
+        XCTAssertEqual((document["profiles"] as? [[String: Any]])?.count, 2)
+
+        element(app, "settings-profiles-actions").click()
+        element(app, "settings-profiles-activate").click()
+        document = try profileDocument(at: file)
+        XCTAssertEqual(document["activeProfileID"] as? String, duplicateID)
+
+        element(app, "settings-profile-sections").radioButtons["Advanced"].click()
+        element(app, "settings-profile-delete").click()
+        XCTAssertTrue(element(app, "settings-profile-delete-cancel").waitForExistence(timeout: 5))
+        element(app, "settings-profile-delete-cancel").click()
+        XCTAssertEqual(controlValue(switcher), duplicateID)
+        XCTAssertEqual((try profileDocument(at: file)["profiles"] as? [[String: Any]])?.count, 2)
+
+        element(app, "settings-profile-delete").click()
+        element(app, "settings-profile-delete-confirm").click()
+        XCTAssertEqual(waitForFieldValue(switcher, toBe: "personal-default"), "personal-default")
+        document = try profileDocument(at: file)
+        XCTAssertEqual(document["activeProfileID"] as? String, "personal-default")
+        XCTAssertEqual((document["profiles"] as? [[String: Any]])?.count, 1)
+        element(app, "settings-profiles-actions").click()
+        XCTAssertTrue(element(app, "settings-profile-switch-item-personal-default").label.contains("Active"))
     }
 
     private func waitForFieldValue(_ field: XCUIElement, toBe expected: String) -> String? {

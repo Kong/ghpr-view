@@ -921,6 +921,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 activateProfile: { [weak self] profileID in
                     self?.activateProfileFromSettings(profileID)
                 },
+                activateDeletedProfile: { [weak self] document in
+                    _ = self?.activateSavedViewsProfile(document: document, thenRefresh: true)
+                },
                 savedViewsPreview: { [weak self] definition, pinnedDefaults, pinnedTeamContext in
                     guard let self else { return nil }
                     // Reuse the same runtime the panel uses: a preview reads, it never fetches.

@@ -276,6 +276,57 @@ final class ProfileSettingsPageTests: XCTestCase {
         XCTAssertFalse(model.hasUnsavedWork)
     }
 
+    func testWorkspaceRecommendedViewsUseTheCurrentTeamAndBlockerDraft() throws {
+        let store = store()
+        _ = try store.createProfile(
+            ProfileDraft(id: "team", name: "Team", kind: .team, members: ["alice"]),
+            expectedRevision: store.snapshot().revision
+        )
+        let workspace = ProfilesSettingsWorkspaceModel(store: store)
+        XCTAssertTrue(workspace.selectProfile("team"))
+        let rules = BlockerRules(staleHours: 12, unassignedReviewHours: 6)
+        let team = TeamContext(
+            memberSource: .githubTeam,
+            members: [TeamMemberEntry(login: "backup")],
+            githubTeam: GitHubTeamCache(org: "new-org", slug: "new-team")
+        )
+        workspace.updateDraft { draft in
+            draft.advanced.defaultBlockerRules = rules
+            draft.team = TeamDraft(context: team)
+        }
+
+        let context = try XCTUnwrap(workspace.recommendedViewsContext)
+        XCTAssertEqual(context.defaultBlockerRules, rules)
+        XCTAssertEqual(context.team, team)
+
+        let views = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team" }))
+        XCTAssertTrue(views.applyRecommendedViews(context: context))
+        let unassigned = try XCTUnwrap(views.draft.first { $0.id == BuiltinViews.unassignedID })
+        let blocked = try XCTUnwrap(views.draft.first { $0.id == BuiltinViews.blockedID })
+        XCTAssertEqual(unassigned.blockerRules.unassignedReviewHours, 6)
+        XCTAssertEqual(blocked.blockerRules.staleHours, 12)
+        XCTAssertEqual(blocked.teamScope, SavedViewTeamScope(org: "new-org", teamSlug: "new-team"))
+    }
+
+    func testGitHubTeamDraftUsesManualFallbackAfterSyncFailureAndKeepsSourceWhenAdding() {
+        let context = TeamContext(
+            memberSource: .githubTeam,
+            members: [TeamMemberEntry(login: "backup")],
+            githubTeam: GitHubTeamCache(
+                org: "kong",
+                slug: "gateway",
+                lastSyncedAt: now,
+                logins: ["cached"],
+                lastFailure: TeamSyncFailure(reason: "403 Forbidden", at: now)
+            )
+        )
+
+        XCTAssertEqual(ProfileTeamRosterEditing.visibleLogins(in: context, now: now), ["backup"])
+        let updated = ProfileTeamRosterEditing.addingMember("new-backup", to: context)
+        XCTAssertEqual(updated?.memberSource, .githubTeam)
+        XCTAssertEqual(updated?.members.map(\.login), ["backup", "new-backup"])
+    }
+
     func testWorkspaceSaveRefusalKeepsDraftWhenTargetWasDeleted() throws {
         let store = store()
         let initial = store.snapshot()
@@ -506,6 +557,116 @@ final class ProfileSettingsPageTests: XCTestCase {
         XCTAssertEqual(model.activeProfileID, "team")
         XCTAssertEqual(model.draft?.baseRevision, store.snapshot().revision)
         XCTAssertNotEqual(created.revision, store.snapshot().revision)
+    }
+
+    func testWorkspaceDuplicateSelectsTheCopyWithoutActivatingIt() throws {
+        let store = store()
+        let model = ProfilesSettingsWorkspaceModel(store: store)
+        let original = try XCTUnwrap(model.selectedProfile)
+        let revisionBefore = store.snapshot().revision
+        var writes: [(UInt64, UInt64)] = []
+        var adopted: [ProfilesDocument] = []
+        model.onOwnWrite = { before, written in writes.append((before, written)) }
+        model.adoptCommittedProfiles = { adopted.append($0) }
+
+        XCTAssertTrue(model.duplicateSelectedProfile())
+
+        let snapshot = store.snapshot()
+        let duplicateID = try XCTUnwrap(model.selectedProfileID)
+        let duplicate = try XCTUnwrap(snapshot.document.profile(id: duplicateID))
+        XCTAssertNotEqual(duplicateID, original.id)
+        XCTAssertEqual(snapshot.document.activeProfileID, original.id)
+        XCTAssertEqual(model.activeProfileID, original.id)
+        XCTAssertEqual(duplicate.views, original.views)
+        XCTAssertEqual(duplicate.defaultBlockerRules, original.defaultBlockerRules)
+        XCTAssertEqual(duplicate.inactiveBehavior, original.inactiveBehavior)
+        XCTAssertEqual(writes.count, 1)
+        XCTAssertEqual(writes.first?.0, revisionBefore)
+        XCTAssertEqual(writes.first?.1, snapshot.revision)
+        XCTAssertEqual(adopted.last, snapshot.document)
+    }
+
+    func testWorkspaceDeletingActiveProfileAdoptsTheAtomicFallbackAndRefreshHook() throws {
+        let store = store()
+        let initial = store.snapshot()
+        let duplicate = try store.duplicateProfile(id: "personal-default", expectedRevision: initial.revision)
+        let active = try store.use(profileID: duplicate.duplicatedID, expectedRevision: duplicate.snapshot.revision)
+        let model = ProfilesSettingsWorkspaceModel(store: store)
+        XCTAssertTrue(model.selectProfile(duplicate.duplicatedID))
+        var activatedDocuments: [ProfilesDocument] = []
+        var adoptedDocuments: [ProfilesDocument] = []
+        var writes: [(UInt64, UInt64)] = []
+        model.activateDeletedProfile = { activatedDocuments.append($0) }
+        model.adoptCommittedProfiles = { adoptedDocuments.append($0) }
+        model.onOwnWrite = { before, written in writes.append((before, written)) }
+
+        XCTAssertTrue(model.deleteProfile(
+            id: duplicate.duplicatedID,
+            expectedRevision: active.revision,
+            confirmedActiveID: duplicate.duplicatedID
+        ))
+
+        let after = store.snapshot()
+        XCTAssertNotEqual(after.revision, active.revision, "Deletion is the only follow-up write")
+        XCTAssertNil(after.document.profile(id: duplicate.duplicatedID))
+        XCTAssertEqual(after.document.activeProfileID, ProfilesDocument.defaultProfileID)
+        XCTAssertEqual(model.selectedProfileID, ProfilesDocument.defaultProfileID)
+        XCTAssertEqual(model.activeProfileID, ProfilesDocument.defaultProfileID)
+        XCTAssertEqual(activatedDocuments, [after.document])
+        XCTAssertTrue(adoptedDocuments.isEmpty, "Active deletion goes through the activation hook")
+        XCTAssertEqual(writes.count, 1)
+        XCTAssertEqual(writes.first?.0, active.revision)
+        XCTAssertEqual(writes.first?.1, after.revision)
+    }
+
+    func testWorkspaceDeleteRefusalKeepsTheSelectedDraft() throws {
+        let store = store()
+        let model = ProfilesSettingsWorkspaceModel(store: store)
+        XCTAssertTrue(model.duplicateSelectedProfile())
+        let selectedID = try XCTUnwrap(model.selectedProfileID)
+        model.updateDraft { $0.basics.name = "Keep this draft" }
+        let capturedRevision = try XCTUnwrap(model.draft?.baseRevision)
+        let retainedDraft = model.draft
+        let current = store.snapshot()
+        _ = try store.duplicateProfile(id: ProfilesDocument.defaultProfileID, expectedRevision: current.revision)
+
+        XCTAssertFalse(model.deleteProfile(
+            id: selectedID,
+            expectedRevision: capturedRevision,
+            confirmedActiveID: model.activeProfileID
+        ))
+
+        XCTAssertEqual(model.selectedProfileID, selectedID)
+        XCTAssertEqual(model.draft, retainedDraft)
+        XCTAssertTrue(model.hasUnsavedWork)
+        XCTAssertNotNil(store.snapshot().document.profile(id: selectedID))
+    }
+
+    func testWorkspaceDeletingInactiveProfileLeavesTheActivePointerAndRefreshAlone() throws {
+        let store = store()
+        let initial = store.snapshot()
+        _ = try store.createProfile(
+            ProfileDraft(id: "team", name: "Team", kind: .team, members: ["alice"]),
+            expectedRevision: initial.revision
+        )
+        let model = ProfilesSettingsWorkspaceModel(store: store)
+        XCTAssertTrue(model.selectProfile("team"))
+        var activations: [ProfilesDocument] = []
+        var adopted: [ProfilesDocument] = []
+        model.activateDeletedProfile = { activations.append($0) }
+        model.adoptCommittedProfiles = { adopted.append($0) }
+        let activeBefore = model.activeProfileID
+
+        XCTAssertTrue(model.deleteProfile(
+            id: "team",
+            expectedRevision: try XCTUnwrap(model.draft?.baseRevision),
+            confirmedActiveID: activeBefore
+        ))
+
+        XCTAssertTrue(activations.isEmpty, "deleting an inactive profile does not change the active one")
+        XCTAssertEqual(adopted, [store.snapshot().document])
+        XCTAssertEqual(model.activeProfileID, activeBefore)
+        XCTAssertEqual(model.selectedProfileID, activeBefore)
     }
 
     // MARK: - Team roster sync in the consolidated workspace

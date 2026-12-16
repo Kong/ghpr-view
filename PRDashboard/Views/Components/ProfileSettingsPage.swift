@@ -39,7 +39,7 @@ struct ProfileFormDraft: Equatable {
     }
 
     /// What the store is asked to write. Fields the form leaves blank stay `nil` rather than empty
-    /// strings: an empty accent is "no accent", which draws the system colour.
+    /// strings: an empty accent is "no accent", which draws the system color.
     func asProfileDraft() -> ProfileDraft {
         let trimmedIcon = icon.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedAccent = accent.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -439,6 +439,7 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
     var onCreated: ((String) -> Void)?
     var onRosterCommitted: (() -> Void)?
     var profileActivator: ((String) -> ProfileSwitch.Receipt?)?
+    var activateDeletedProfile: ((ProfilesDocument) -> Void)?
     /// The app's GitHub roster reader. Injected by Settings; the page never reaches GitHub itself.
     var rosterRefresher: TeamRosterRefresher?
 
@@ -464,6 +465,15 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
     var selectedProfile: Profile? {
         guard let selectedProfileID else { return nil }
         return profiles.first { $0.id == selectedProfileID }
+    }
+
+    var recommendedViewsContext: RecommendedViews.Context? {
+        guard let selectedProfile, let draft else { return nil }
+        return RecommendedViews.Context(
+            kind: selectedProfile.kind,
+            defaultBlockerRules: draft.advanced.defaultBlockerRules,
+            team: draft.team?.context
+        )
     }
 
     var hasUnsavedWork: Bool {
@@ -691,6 +701,87 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
         }
     }
 
+    @discardableResult
+    func duplicateSelectedProfile() -> Bool {
+        guard let sourceID = selectedProfileID, !hasUnsavedWork, !isReadOnly else { return false }
+        let previousRevision = currentRevision
+        do {
+            let result = try store.duplicateProfile(
+                id: sourceID,
+                expectedRevision: previousRevision
+            )
+            onOwnWrite?(previousRevision, result.snapshot.revision)
+            adoptCommittedProfiles?(result.snapshot.document)
+            cancelRosterRefresh()
+            profiles = result.snapshot.document.profiles
+            activeProfileID = result.snapshot.document.activeProfileID
+            currentRevision = result.snapshot.revision
+            createRevision = result.snapshot.revision
+            isReadOnly = result.snapshot.isReadOnly
+            selectionEpoch += 1
+            selectedProfileID = result.duplicatedID
+            if let profile = result.snapshot.document.profile(id: result.duplicatedID) {
+                savedProfile = profile
+                draft = ProfileEditTransaction.draft(for: profile, revision: result.snapshot.revision)
+                message = "Duplicated “\(profile.name)”."
+            } else {
+                savedProfile = nil
+                draft = nil
+                message = "The duplicated profile could not be opened."
+            }
+            return true
+        } catch {
+            message = Self.describe(error)
+            refreshListKeepingDraft()
+            return false
+        }
+    }
+
+    @discardableResult
+    func deleteProfile(id: String, expectedRevision: UInt64, confirmedActiveID: String) -> Bool {
+        guard !hasUnsavedWork, !isReadOnly else { return false }
+        let previousRevision = expectedRevision
+        do {
+            let snapshot = try store.deleteProfile(id: id, expectedRevision: expectedRevision)
+            onOwnWrite?(previousRevision, snapshot.revision)
+            let activeChanged = snapshot.document.activeProfileID != confirmedActiveID
+            if activeChanged {
+                if let activateDeletedProfile {
+                    activateDeletedProfile(snapshot.document)
+                } else {
+                    adoptCommittedProfiles?(snapshot.document)
+                }
+            } else {
+                adoptCommittedProfiles?(snapshot.document)
+            }
+            cancelRosterRefresh()
+            profiles = snapshot.document.profiles
+            activeProfileID = snapshot.document.activeProfileID
+            currentRevision = snapshot.revision
+            createRevision = snapshot.revision
+            isReadOnly = snapshot.isReadOnly
+            selectionEpoch += 1
+            let nextID = snapshot.document.profile(id: snapshot.document.activeProfileID)?.id
+                ?? snapshot.document.profiles.first?.id
+            selectedProfileID = nextID
+            if let nextID, let profile = snapshot.document.profile(id: nextID) {
+                savedProfile = profile
+                draft = ProfileEditTransaction.draft(for: profile, revision: snapshot.revision)
+            } else {
+                savedProfile = nil
+                draft = nil
+            }
+            message = activeChanged
+                ? "Deleted “\(id)”. The active profile is now \(snapshot.document.activeProfileID)."
+                : "Deleted “\(id)”."
+            return true
+        } catch {
+            message = Self.describe(error)
+            refreshListKeepingDraft()
+            return false
+        }
+    }
+
     private func adoptActivation(_ snapshot: ProfilesSnapshot, previousRevision: UInt64) {
         if previousRevision != snapshot.revision {
             onOwnWrite?(previousRevision, snapshot.revision)
@@ -902,6 +993,27 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
         default:
             return error.localizedDescription
         }
+    }
+}
+
+enum ProfileTeamRosterEditing {
+    static func visibleLogins(in context: TeamContext, now: Date) -> [String] {
+        let sync = TeamSyncOutcome.derive(
+            lastFailure: context.githubTeam?.lastFailure,
+            lastSyncedAt: context.githubTeam?.lastSyncedAt
+        )
+        return resolveTeamMembers(context, sync: sync, now: now).logins
+    }
+
+    static func addingMember(_ raw: String, to context: TeamContext) -> TeamContext? {
+        let login = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !login.isEmpty,
+              !context.members.contains(where: { $0.login.caseInsensitiveCompare(login) == .orderedSame }) else {
+            return nil
+        }
+        var updated = context
+        updated.members.append(TeamMemberEntry(login: login))
+        return updated
     }
 }
 
@@ -1152,26 +1264,34 @@ private struct BlankCustomProfileSheet: View {
     }
 }
 
-/// One form row with a visible label on the left and the field on the right. SwiftUI only draws a
-/// TextField's own title as a placeholder outside a Form, so every editable value states what it
-/// is even after it has been filled in.
 private struct ProfileLabeledRow<Content: View>: View {
     let title: LocalizedStringKey
+    let required: Bool
     let content: Content
 
-    init(_ title: LocalizedStringKey, @ViewBuilder content: () -> Content) {
+    init(_ title: LocalizedStringKey, required: Bool = false, @ViewBuilder content: () -> Content) {
         self.title = title
+        self.required = required
         self.content = content()
     }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(title)
-                .foregroundStyle(.secondary)
-                .frame(width: 150, alignment: .leading)
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Spacer(minLength: 0)
+                Text(title)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+                if required {
+                    Text("*")
+                        .foregroundStyle(.red)
+                        .accessibilityLabel("required")
+                }
+            }
+            .frame(width: 130, alignment: .trailing)
             content
-                .frame(maxWidth: 380, alignment: .leading)
-            Spacer(minLength: 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
@@ -1191,8 +1311,12 @@ struct ProfilesSettingsWorkspace: View {
     @State private var templateModel: ProfileTemplateFormModel?
     @State private var newMember = ""
     @State private var showCustomThresholds = false
-    @State private var showOtherDefaults = false
+    @State private var showBadgePolicy = false
+    @State private var showInactiveBehavior = false
+    @State private var showTeamOpsThresholds = false
     @State private var showRefreshPolicies = false
+    @State private var pendingDelete: PendingProfileDelete?
+    @State private var copiedIdentifier = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1217,7 +1341,11 @@ struct ProfilesSettingsWorkspace: View {
                         case .basicAndTeam:
                             basicAndTeam(selected)
                         case .viewsAndMenuBar:
-                            SettingsViewsSection(model: viewsModel, isProfileTransaction: true)
+                            SettingsViewsSection(
+                                model: viewsModel,
+                                isProfileTransaction: true,
+                                recommendedViewsContext: model.recommendedViewsContext
+                            )
                         case .advanced:
                             advanced(selected)
                         }
@@ -1248,6 +1376,7 @@ struct ProfilesSettingsWorkspace: View {
         .onAppear(perform: adoptViewsDraft)
         .onChange(of: viewsModel.draft) { _ in adoptViewsDraft() }
         .onChange(of: model.selectedProfileID) { selectedID in
+            copiedIdentifier = false
             guard let selectedID, viewsModel.editingProfileID != selectedID else { return }
             onProfileSelected(selectedID)
         }
@@ -1269,6 +1398,29 @@ struct ProfilesSettingsWorkspace: View {
                 .accessibilityIdentifier("settings-profile-switch-cancel")
         } message: {
             Text("Save or discard this profile before opening another one.")
+        }
+        .confirmationDialog(
+            "Delete “\(pendingDelete?.name ?? "profile")”?",
+            isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { if !$0 { pendingDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Delete Profile", role: .destructive) {
+                guard let request = pendingDelete else { return }
+                pendingDelete = nil
+                model.deleteProfile(
+                    id: request.id,
+                    expectedRevision: request.revision,
+                    confirmedActiveID: request.activeProfileID
+                )
+            }
+            .accessibilityIdentifier("settings-profile-delete-confirm")
+            Button("Cancel", role: .cancel) { pendingDelete = nil }
+                .accessibilityIdentifier("settings-profile-delete-cancel")
+        } message: {
+            Text("This removes the profile and its saved Views. This action cannot be undone.")
         }
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
@@ -1317,6 +1469,13 @@ struct ProfilesSettingsWorkspace: View {
         var id: String { rawValue }
     }
 
+    private struct PendingProfileDelete {
+        let id: String
+        let name: String
+        let revision: UInt64
+        let activeProfileID: String
+    }
+
     private func adoptViewsDraft() {
         guard viewsModel.editingProfileID == model.selectedProfileID,
               model.draft?.views != viewsModel.draft else { return }
@@ -1354,8 +1513,15 @@ struct ProfilesSettingsWorkspace: View {
         if let selected = model.selectedProfile {
             Menu {
                 ForEach(model.profiles, id: \.id) { profile in
-                    Button(profileSwitcherTitle(profile)) {
+                    Button {
                         requestSelect(profile.id)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(accentColor(profile.accent))
+                                .frame(width: 8, height: 8)
+                            Text(profileSwitcherTitle(profile))
+                        }
                     }
                     .accessibilityIdentifier("settings-profile-switch-item-\(profile.id)")
                 }
@@ -1419,6 +1585,12 @@ struct ProfilesSettingsWorkspace: View {
             if let selected = model.selectedProfileID {
                 Button("Export Profile…") { packageModel.export(selected) }
                     .accessibilityIdentifier("settings-profiles-export")
+                Divider()
+                Button("Duplicate") {
+                    model.duplicateSelectedProfile()
+                }
+                .disabled(model.hasUnsavedWork || model.isReadOnly)
+                .accessibilityIdentifier("settings-profiles-duplicate")
             }
             if model.selectedProfileID != nil, model.activeProfileID != model.selectedProfileID {
                 Divider()
@@ -1467,82 +1639,163 @@ struct ProfilesSettingsWorkspace: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("settings-profile-sections")
         .padding(.horizontal, 20)
-        .padding(.vertical, 10)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
     }
 
     private func basicAndTeam(_ profile: Profile) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 16) {
             GroupBox("Basic") {
                 VStack(alignment: .leading, spacing: 10) {
                     ProfileLabeledRow("Identifier") {
-                        Text(profile.id)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
+                        HStack(spacing: 8) {
+                            Text(profile.id)
+                                .font(.system(.body, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(profile.id, forType: .string)
+                                copiedIdentifier = true
+                            } label: {
+                                Label(copiedIdentifier ? "Copied" : "Copy", systemImage: copiedIdentifier ? "checkmark" : "doc.on.doc")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Copy identifier")
+                            .accessibilityLabel("Copy identifier")
+                            .accessibilityIdentifier("settings-profile-copy-identifier")
+                        }
                     }
-                    ProfileLabeledRow("Name") {
+                    ProfileLabeledRow("Name", required: true) {
                         TextField("Name", text: basicBinding(\.name), prompt: Text("e.g. Team backend"))
                             .labelsHidden()
                             .textFieldStyle(.roundedBorder)
                             .accessibilityLabel("Name")
                             .accessibilityIdentifier("settings-profile-name")
                     }
-                    ProfileLabeledRow("SF Symbol") {
-                        TextField("", text: optionalBinding(\.icon), prompt: Text("e.g. person.3.fill"))
-                            .labelsHidden()
-                            .textFieldStyle(.roundedBorder)
-                            .accessibilityLabel("SF Symbol")
-                            .accessibilityIdentifier("settings-profile-icon")
+                    ProfileLabeledRow("Icon") {
+                        HStack(spacing: 8) {
+                            Image(systemName: iconPreviewName(profile, draftIcon: model.draft?.basics.icon))
+                                .font(.system(size: 20))
+                                .frame(width: 24, height: 24)
+                                .accessibilityLabel("Icon preview")
+                                .accessibilityIdentifier("settings-profile-icon-preview")
+                            TextField("", text: optionalBinding(\.icon), prompt: Text("SF Symbol, e.g. person.3.fill"))
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .accessibilityLabel("SF Symbol")
+                                .accessibilityIdentifier("settings-profile-icon")
+                        }
                     }
-                    ProfileLabeledRow("Accent") {
-                        TextField(
-                            "",
-                            text: optionalBinding(\.accent),
-                            prompt: Text("color name or #RRGGBB (e.g. mint, #3E86F5)")
-                        )
-                        .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                        .accessibilityLabel("Accent")
-                        .accessibilityIdentifier("settings-profile-accent")
-                    }
-                    ProfileLabeledRow("Notifications") {
-                        Toggle("Focus mute notifications", isOn: Binding(
-                            get: { model.draft?.basics.notificationMode == .focusMute },
-                            set: { enabled in
-                                model.updateDraft {
-                                    $0.basics.notificationMode = enabled ? .focusMute : .normal
+                    ProfileLabeledRow("Accent Color") {
+                        HStack(spacing: 10) {
+                            HStack(spacing: 6) {
+                                ForEach(accentSwatches, id: \.self) { name in
+                                    Button {
+                                        model.updateDraft { $0.basics.accent = name }
+                                    } label: {
+                                        Circle()
+                                            .fill(Color(nsColor: ProfileAccent.color(for: name) ?? .controlAccentColor))
+                                            .frame(width: 16, height: 16)
+                                            .overlay(
+                                                Circle()
+                                                    .stroke(Color.primary.opacity(0.7), lineWidth: isSelectedAccent(name) ? 2 : 0)
+                                                    .padding(-3)
+                                            )
+                                            .frame(width: 22, height: 22)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(name.capitalized)
+                                    .accessibilityLabel("Accent color \(name)")
+                                    .accessibilityAddTraits(isSelectedAccent(name) ? .isSelected : [])
+                                    .accessibilityIdentifier("settings-profile-accent-swatch-\(name)")
                                 }
                             }
-                        ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .accessibilityIdentifier("settings-profile-focus-mute")
+                            .fixedSize()
+                            TextField(
+                                "",
+                                text: optionalBinding(\.accent),
+                                prompt: Text("Hex or name, e.g. #3E86F5")
+                            )
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Accent Color")
+                            .accessibilityIdentifier("settings-profile-accent")
+                        }
+                    }
+                    ProfileLabeledRow("Notifications") {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Picker("Notifications", selection: Binding(
+                                get: { model.draft?.basics.notificationMode ?? .normal },
+                                set: { mode in
+                                    model.updateDraft { $0.basics.notificationMode = mode }
+                                }
+                            )) {
+                                Text("Normal").tag(NotificationMode.normal)
+                                Text("Focus Mute").tag(NotificationMode.focusMute)
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                            .accessibilityLabel("Notifications")
+                            .accessibilityIdentifier("settings-profile-focus-mute")
+                            Text("Focus Mute silences notifications from this profile without stopping its PR state from updating.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
                 .padding(.vertical, 6)
             }
+
             if profile.kind == .team {
                 teamEditor(profile)
             }
         }
     }
 
+    private var accentSwatches: [String] {
+        ["blue", "teal", "green", "yellow", "orange", "red", "purple"]
+    }
+
+    private func isSelectedAccent(_ name: String) -> Bool {
+        let current = (model.draft?.basics.accent ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return current.caseInsensitiveCompare(name) == .orderedSame
+    }
+
+    private func iconPreviewName(_ profile: Profile, draftIcon: String?) -> String {
+        let raw = (draftIcon ?? profile.icon ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty, NSImage(systemSymbolName: raw, accessibilityDescription: nil) != nil {
+            return raw
+        }
+        return profile.kind == .team ? "person.3.fill" : "person.fill"
+    }
+
     private func teamEditor(_ profile: Profile) -> some View {
         let context = model.draft?.team?.context ?? profile.teamContext
             ?? TeamContext(memberSource: .manual)
+        let memberLogins = visibleTeamLogins(context)
         return VStack(alignment: .leading, spacing: 12) {
-            GroupBox("GitHub team") {
+            GroupBox("Team Roster") {
                 VStack(alignment: .leading, spacing: 10) {
-                    ProfileLabeledRow("Members come from") {
-                        Picker("Members come from", selection: teamBinding(\.memberSource, fallback: context.memberSource)) {
-                            Text("Hand-written list").tag(MemberSource.manual)
-                            Text("GitHub team").tag(MemberSource.githubTeam)
-                            Text("Both").tag(MemberSource.hybrid)
+                    ProfileLabeledRow("Source") {
+                        Picker("Source", selection: teamBinding(\.memberSource, fallback: context.memberSource)) {
+                            Text("Manual").tag(MemberSource.manual)
+                            Text("GitHub Team").tag(MemberSource.githubTeam)
+                            Text("Hybrid").tag(MemberSource.hybrid)
                         }
                         .labelsHidden()
                         .pickerStyle(.segmented)
+                        .accessibilityLabel("Source")
+                        .accessibilityIdentifier("settings-profile-team-source")
                     }
                     if context.memberSource != .manual {
-                        ProfileLabeledRow("Organization") {
+                        Text("GitHub Team")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        ProfileLabeledRow("Organization", required: true) {
                             CandidateField(
                                 prompt: "e.g. Kong",
                                 text: Binding(
@@ -1556,9 +1809,9 @@ struct ProfilesSettingsWorkspace: View {
                                 identifier: "settings-profile-team-org"
                             )
                         }
-                        ProfileLabeledRow("GitHub team") {
+                        ProfileLabeledRow("Team Slug", required: true) {
                             CandidateField(
-                                prompt: "team slug",
+                                prompt: "e.g. backend",
                                 text: Binding(
                                     get: { context.githubTeam?.slug ?? "" },
                                     set: { setTeamSlug($0, context: context) }
@@ -1570,77 +1823,127 @@ struct ProfilesSettingsWorkspace: View {
                                 identifier: "settings-profile-team-slug"
                             )
                         }
-                    }
-                    ProfileLabeledRow("Sync") {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(teamSyncSummary(context.githubTeam))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityIdentifier("settings-profile-team-sync-status")
-                            if context.memberSource != .manual {
-                                Button(model.isRefreshingRoster ? "Syncing…" : "Sync now") {
+                        ProfileLabeledRow("Sync") {
+                            HStack(spacing: 8) {
+                                Text(teamSyncSummary(context.githubTeam))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .accessibilityIdentifier("settings-profile-team-sync-status")
+                                Spacer(minLength: 4)
+                                Button(model.isRefreshingRoster ? "Syncing…" : "Sync Now") {
                                     Task { await model.syncTeamRoster() }
                                 }
                                 .disabled(model.isRefreshingRoster)
+                                .fixedSize()
                                 .accessibilityIdentifier("settings-profile-team-sync")
                             }
                         }
                     }
-                }
-                .padding(.vertical, 6)
-            }
-
-            GroupBox("Members and SLA overrides") {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(context.members, id: \.login) { member in
-                        memberRow(member.login, context: context)
-                    }
-                    ProfileLabeledRow("Add member") {
-                        HStack(spacing: 8) {
-                            CandidateField(
-                                prompt: "GitHub login",
-                                text: $newMember,
-                                candidates: inputCandidates.members(
-                                    inTeamSlug: context.githubTeam?.slug ?? "",
-                                    organization: context.githubTeam?.org ?? "",
-                                    draftMembers: context.members.map(\.login)
-                                ),
-                                identifier: "settings-profile-team-new-member"
-                            )
-                            Button("Add") {
-                                addMember(newMember, context: context)
+                    ProfileLabeledRow("Members") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                CandidateField(
+                                    prompt: "Add by GitHub login…",
+                                    text: $newMember,
+                                    candidates: inputCandidates.members(
+                                        inTeamSlug: context.githubTeam?.slug ?? "",
+                                        organization: context.githubTeam?.org ?? "",
+                                        draftMembers: context.members.map(\.login)
+                                    ),
+                                    identifier: "settings-profile-team-new-member"
+                                )
+                                Button("Add") {
+                                    addMember(newMember, context: context)
+                                }
+                                .disabled(newMember.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                .fixedSize()
+                                .accessibilityIdentifier("settings-profile-team-add-member")
                             }
-                            .disabled(newMember.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            .accessibilityIdentifier("settings-profile-team-add-member")
+                            if memberLogins.isEmpty {
+                                Text(context.memberSource == .manual
+                                    ? "A hand-written roster needs at least one member."
+                                    : "No members yet. Sync the team or add a login above.")
+                                    .font(.caption)
+                                    .foregroundStyle(context.memberSource == .manual ? .orange : .secondary)
+                            } else if memberLogins.count > 6 {
+                                ScrollView(.vertical) {
+                                    memberRows(memberLogins, context: context)
+                                        .padding(.trailing, 4)
+                                }
+                                .frame(maxHeight: 200)
+                                .accessibilityIdentifier("settings-profile-team-members-scroll")
+                            } else {
+                                memberRows(memberLogins, context: context)
+                            }
                         }
                     }
-                    if context.memberSource == .manual && context.members.isEmpty {
-                        Text("A hand-written roster needs at least one member.")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
                 }
                 .padding(.vertical, 6)
             }
 
-            if let display = resolvedDisplay(model.draft?.team?.context ?? profile.teamContext) {
-                TeamMembersSettingsSection(display: display)
+        }
+    }
+
+    private func memberRows(_ logins: [String], context: TeamContext) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(logins, id: \.self) { login in
+                memberRow(login, context: context)
             }
         }
     }
 
+    private func visibleTeamLogins(_ context: TeamContext) -> [String] {
+        ProfileTeamRosterEditing.visibleLogins(in: context, now: Date())
+    }
+
+    private func memberSourceBadge(_ login: String, context: TeamContext) -> String {
+        let inManual = context.members.contains { $0.login.caseInsensitiveCompare(login) == .orderedSame }
+        let inRemote = context.githubTeam?.logins.contains { $0.caseInsensitiveCompare(login) == .orderedSame } == true
+        if context.memberSource == .manual { return "Manual" }
+        if case .failed = TeamSyncOutcome.derive(
+            lastFailure: context.githubTeam?.lastFailure,
+            lastSyncedAt: context.githubTeam?.lastSyncedAt
+        ) {
+            return "Manual"
+        }
+        if context.memberSource == .githubTeam {
+            return inRemote && context.githubTeam?.logins.isEmpty == false ? "GitHub" : "Manual"
+        }
+        if inManual && inRemote { return "Both" }
+        return inRemote ? "GitHub" : "Manual"
+    }
+
     private func memberRow(_ login: String, context: TeamContext) -> some View {
-        HStack(spacing: 8) {
-            Text(login)
-                .frame(width: 150, alignment: .leading)
-            Text("SLA hours")
+        let hours = slaBinding(login, context: context).wrappedValue
+        return HStack(spacing: 8) {
+            Text("@\(login)")
+                .fontWeight(.medium)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Text(memberSourceBadge(login, context: context))
+                .font(.caption2)
                 .foregroundStyle(.secondary)
-            TextField("", value: slaBinding(login, context: context), format: .number, prompt: Text("24"))
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 80)
-                .accessibilityLabel("SLA hours for \(login)")
-                .accessibilityIdentifier("settings-profile-team-sla-\(login)")
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color.secondary.opacity(0.12)))
+                .fixedSize()
+            Spacer(minLength: 4)
+            Menu {
+                Button("No SLA override") { setMemberSLA(nil, login: login, context: context) }
+                Divider()
+                ForEach(slaChoices(for: hours), id: \.self) { value in
+                    Button("\(value) hours") { setMemberSLA(value, login: login, context: context) }
+                        .accessibilityIdentifier("settings-profile-team-sla-option-\(login)-\(value)")
+                }
+            } label: {
+                Text(hours.map { "SLA \($0)h" } ?? "SLA default")
+                    .lineLimit(1)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .accessibilityLabel("SLA for \(login)")
+            .accessibilityIdentifier("settings-profile-team-sla-\(login)")
             Button {
                 updateTeam(context) { value in
                     value.members.removeAll { $0.login.caseInsensitiveCompare(login) == .orderedSame }
@@ -1649,26 +1952,57 @@ struct ProfilesSettingsWorkspace: View {
                     }
                 }
             } label: {
-                Image(systemName: "minus.circle")
+                Image(systemName: "trash")
+                    .foregroundStyle(.secondary)
             }
             .buttonStyle(.borderless)
+            .help("Remove @\(login)")
+            .accessibilityLabel("Remove \(login)")
+            .accessibilityIdentifier("settings-profile-team-remove-\(login)")
+            .disabled(isRemoteOnlyMember(login, context: context))
         }
+        .padding(.vertical, 3)
+    }
+
+    private func slaChoices(for current: Int?) -> [Int] {
+        var values = [4, 8, 12, 24, 48]
+        if let current, !values.contains(current) { values.append(current); values.sort() }
+        return values
+    }
+
+    private func setMemberSLA(_ hours: Int?, login: String, context: TeamContext) {
+        updateTeam(context) { team in
+            let key = team.memberOverrides.keys.first { $0.caseInsensitiveCompare(login) == .orderedSame } ?? login
+            var override = team.memberOverrides[key] ?? MemberOverride()
+            override.slaHours = hours
+            team.memberOverrides[key] = override
+        }
+    }
+
+    private func isRemoteOnlyMember(_ login: String, context: TeamContext) -> Bool {
+        let isManual = context.members.contains { $0.login.caseInsensitiveCompare(login) == .orderedSame }
+        let isRemote = context.memberSource != .manual
+            && context.githubTeam?.logins.contains { $0.caseInsensitiveCompare(login) == .orderedSame } == true
+        return isRemote && !isManual
     }
 
     private func advanced(_ profile: Profile) -> some View {
         guard model.draft != nil else { return AnyView(EmptyView()) }
         return AnyView(VStack(alignment: .leading, spacing: 12) {
-            GroupBox("Blocker defaults") {
-                VStack(alignment: .leading, spacing: 8) {
-                    ProfileLabeledRow("Preset") {
-                        Picker("Preset", selection: presetBinding) {
-                            Text("Relaxed · 48h").tag(BlockerRulesPreset.relaxed)
-                            Text("Standard · 24h").tag(BlockerRulesPreset.standard)
-                            Text("Release Watch · 12h").tag(BlockerRulesPreset.releaseWatch)
-                        }
-                        .labelsHidden()
-                        .frame(maxWidth: .infinity, alignment: .leading)
+            GroupBox {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Blocker Rules")
+                        .font(.headline)
+                    Picker("Blocker rules preset", selection: presetBinding) {
+                        Text("Relaxed (48h)").tag(BlockerRulesPreset.relaxed)
+                        Text("Standard (24h)").tag(BlockerRulesPreset.standard)
+                        Text("Strict Release (12h)").tag(BlockerRulesPreset.releaseWatch)
                     }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityLabel("Blocker Rules")
+                    .accessibilityIdentifier("settings-profile-blocker-preset")
                     DisclosureGroup("Custom Thresholds", isExpanded: $showCustomThresholds) {
                         blockerRulesEditor
                     }
@@ -1677,102 +2011,187 @@ struct ProfilesSettingsWorkspace: View {
                 .padding(.vertical, 6)
             }
 
-            DisclosureGroup("Other defaults", isExpanded: $showOtherDefaults) {
-                VStack(alignment: .leading, spacing: 8) {
-                    ProfileLabeledRow("Badge policy") {
-                        Toggle("Use a custom badge policy", isOn: Binding(
-                            get: { model.draft?.advanced.badgePolicy != nil },
-                            set: { enabled in
-                                model.updateDraft {
-                                    $0.advanced.badgePolicy = enabled
-                                        ? ($0.advanced.badgePolicy ?? BadgePolicy())
-                                        : nil
-                                }
-                            }
-                        ))
-                        .labelsHidden()
-                    }
-                    if let policy = model.draft?.advanced.badgePolicy {
-                        ProfileLabeledRow("Badge count") {
-                            Picker("Badge count", selection: Binding(
-                                get: { policy.countMode },
-                                set: { mode in
-                                    model.updateDraft { $0.advanced.badgePolicy?.countMode = mode }
-                                }
-                            )) {
-                                Text("Action required").tag(BadgeCountMode.actionRequired)
-                                Text("All open").tag(BadgeCountMode.allOpen)
-                                Text("Blocked only").tag(BadgeCountMode.blockedOnly)
-                            }
-                            .labelsHidden()
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        ProfileLabeledRow("Included view IDs") {
-                            TextField("", text: badgeIDsBinding, prompt: Text("Comma-separated IDs"))
-                                .labelsHidden()
-                                .textFieldStyle(.roundedBorder)
-                                .accessibilityLabel("Included view IDs")
-                        }
-                    }
-                    ProfileLabeledRow("Inactive polling") {
-                        Picker("Inactive polling", selection: inactiveBinding(\.polling, fallback: .suspend)) {
-                            Text("Suspend").tag(InactivePolling.suspend)
-                            Text("Continue").tag(InactivePolling.continue)
-                        }
-                        .labelsHidden()
-                    }
-                    ProfileLabeledRow("Inactive badges") {
-                        Picker("Inactive badges", selection: inactiveBinding(\.badge, fallback: .exclude)) {
-                            Text("Exclude").tag(InactiveBadge.exclude)
-                            Text("Include").tag(InactiveBadge.include)
-                        }
-                        .labelsHidden()
-                    }
-                    ProfileLabeledRow("Inactive notifications") {
-                        Picker("Inactive notifications", selection: inactiveBinding(\.notifications, fallback: .mute)) {
-                            Text("Mute").tag(InactiveNotifications.mute)
-                            Text("Allow").tag(InactiveNotifications.allow)
-                        }
-                        .labelsHidden()
-                    }
-                    if profile.kind == .team, let team = model.draft?.team?.context {
-                        Text("Team review-load and CI thresholds")
-                            .font(.caption.weight(.medium))
-                        ProfileLabeledRow("Overdue review hours") {
-                            numberField(
-                                "Overdue review hours",
-                                teamIntBinding(\.loadThresholds.overdueReviewHours, fallback: team.loadThresholds.overdueReviewHours)
-                            )
-                        }
-                        ProfileLabeledRow("Busy open reviews") {
-                            numberField(
-                                "Busy open reviews",
-                                teamIntBinding(\.loadThresholds.busyOpenReviews, fallback: team.loadThresholds.busyOpenReviews)
-                            )
-                        }
-                        ProfileLabeledRow("Common-cause CI failures") {
-                            numberField(
-                                "Common-cause CI failures",
-                                teamIntBinding(\.ciCommonCauseThreshold, fallback: team.ciCommonCauseThreshold)
-                            )
-                        }
-                        ProfileLabeledRow("Triage message") {
-                            TextField("", text: teamStringBinding(\.nudgeTemplate, fallback: team.nudgeTemplate))
-                                .labelsHidden()
-                                .textFieldStyle(.roundedBorder)
-                                .accessibilityLabel("Triage message")
-                        }
-                    }
-                }
-                .padding(.vertical, 6)
+            DisclosureGroup("Menu Bar Badge Policy", isExpanded: $showBadgePolicy) {
+                badgePolicyEditor
             }
-            .accessibilityIdentifier("settings-profile-other-defaults")
+            .accessibilityIdentifier("settings-profile-badge-policy")
+
+            DisclosureGroup("Inactive Profile Behavior", isExpanded: $showInactiveBehavior) {
+                inactiveBehaviorEditor
+            }
+            .accessibilityIdentifier("settings-profile-inactive-behavior")
+
+            if profile.kind == .team {
+                DisclosureGroup("Team Ops Thresholds", isExpanded: $showTeamOpsThresholds) {
+                    teamOpsThresholdsEditor
+                }
+                .accessibilityIdentifier("settings-profile-teamops-thresholds")
+            }
 
             DisclosureGroup("Per-view refresh policy", isExpanded: $showRefreshPolicies) {
                 refreshPolicyEditor
             }
             .accessibilityIdentifier("settings-profile-refresh-policies")
+
+            if profile.id != "personal-default" {
+                HStack {
+                    Spacer(minLength: 0)
+                    Button("Delete Profile…", role: .destructive) {
+                        pendingDelete = PendingProfileDelete(
+                            id: profile.id,
+                            name: model.draft?.basics.name ?? profile.name,
+                            revision: model.draft?.baseRevision ?? 0,
+                            activeProfileID: model.activeProfileID
+                        )
+                    }
+                    .disabled(model.hasUnsavedWork || model.isReadOnly)
+                    .help(model.hasUnsavedWork ? "Save or discard changes before deleting this profile." : "Delete this profile")
+                    .accessibilityIdentifier("settings-profile-delete")
+                }
+                .padding(.top, 4)
+            }
         })
+    }
+
+    private var badgePolicyEditor: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ProfileLabeledRow("Custom badge") {
+                Toggle("Use a custom badge policy", isOn: Binding(
+                    get: { model.draft?.advanced.badgePolicy != nil },
+                    set: { enabled in
+                        model.updateDraft {
+                            $0.advanced.badgePolicy = enabled
+                                ? ($0.advanced.badgePolicy ?? BadgePolicy())
+                                : nil
+                        }
+                    }
+                ))
+                .labelsHidden()
+                .accessibilityLabel("Use a custom badge policy")
+                .accessibilityIdentifier("settings-profile-badge-custom")
+            }
+            if let policy = model.draft?.advanced.badgePolicy {
+                ProfileLabeledRow("Count Mode") {
+                    Picker("Count Mode", selection: Binding(
+                        get: { policy.countMode },
+                        set: { mode in
+                            model.updateDraft { $0.advanced.badgePolicy?.countMode = mode }
+                        }
+                    )) {
+                        Text("Action required").tag(BadgeCountMode.actionRequired)
+                        Text("All open").tag(BadgeCountMode.allOpen)
+                        Text("Blocked only").tag(BadgeCountMode.blockedOnly)
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("settings-profile-badge-count-mode")
+                }
+                ProfileLabeledRow("Views") {
+                    let views = model.draft?.views ?? []
+                    VStack(alignment: .leading, spacing: 4) {
+                        if views.isEmpty {
+                            Text("No views in this profile yet.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(views, id: \.id) { view in
+                                Toggle(isOn: badgeViewBinding(view.id)) {
+                                    Text(LocalizedStringKey(view.titleKey ?? view.name))
+                                }
+                                .toggleStyle(.checkbox)
+                                .accessibilityIdentifier("settings-profile-badge-view-\(view.id)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    private var inactiveBehaviorEditor: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ProfileLabeledRow("Background refresh") {
+                Toggle("Keep refreshing in the background", isOn: Binding(
+                    get: { (model.draft?.advanced.inactiveBehavior.polling ?? .suspend) == .continue },
+                    set: { enabled in
+                        model.updateDraft { $0.advanced.inactiveBehavior.polling = enabled ? .continue : .suspend }
+                    }
+                ))
+                .labelsHidden()
+                .accessibilityLabel("Background refresh")
+                .accessibilityIdentifier("settings-profile-inactive-background-refresh")
+            }
+            ProfileLabeledRow("Digest") {
+                Toggle("Allow digest notifications", isOn: Binding(
+                    get: { (model.draft?.advanced.inactiveBehavior.notifications ?? .mute) == .allow },
+                    set: { enabled in
+                        model.updateDraft { $0.advanced.inactiveBehavior.notifications = enabled ? .allow : .mute }
+                    }
+                ))
+                .labelsHidden()
+                .accessibilityLabel("Digest notifications")
+                .accessibilityIdentifier("settings-profile-inactive-digest")
+            }
+            ProfileLabeledRow("Menu bar badge") {
+                Toggle("Include in the menu bar badge", isOn: Binding(
+                    get: { (model.draft?.advanced.inactiveBehavior.badge ?? .exclude) == .include },
+                    set: { enabled in
+                        model.updateDraft { $0.advanced.inactiveBehavior.badge = enabled ? .include : .exclude }
+                    }
+                ))
+                .labelsHidden()
+                .accessibilityLabel("Include in the menu bar badge")
+                .accessibilityIdentifier("settings-profile-inactive-badge")
+            }
+            Text("Inactive profiles stay quiet by default. Background refresh, badges and digest notifications use extra GitHub quota and battery; digests are still sent at most once every 30 minutes and only when there is new work.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("settings-profile-inactive-quota-note")
+        }
+        .padding(.vertical, 6)
+    }
+
+    private var teamOpsThresholdsEditor: some View {
+        let team = model.draft?.team?.context ?? TeamContext(memberSource: .manual)
+        return VStack(alignment: .leading, spacing: 10) {
+            ProfileLabeledRow("Overdue review hours") {
+                numberField(
+                    "Overdue review hours",
+                    teamIntBinding(\.loadThresholds.overdueReviewHours, fallback: team.loadThresholds.overdueReviewHours)
+                )
+                .accessibilityIdentifier("settings-profile-teamops-overdue-hours")
+            }
+            ProfileLabeledRow("Busy open reviews") {
+                numberField(
+                    "Busy open reviews",
+                    teamIntBinding(\.loadThresholds.busyOpenReviews, fallback: team.loadThresholds.busyOpenReviews)
+                )
+                .accessibilityIdentifier("settings-profile-teamops-busy-reviews")
+            }
+            ProfileLabeledRow("CI common cause") {
+                numberField(
+                    "Common-cause CI failures",
+                    teamIntBinding(\.ciCommonCauseThreshold, fallback: team.ciCommonCauseThreshold)
+                )
+                .accessibilityIdentifier("settings-profile-teamops-ci-common-cause")
+            }
+            ProfileLabeledRow("Nudge template") {
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField("", text: teamStringBinding(\.nudgeTemplate, fallback: team.nudgeTemplate))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("Nudge template")
+                        .accessibilityIdentifier("settings-profile-teamops-nudge")
+                    Text("Variables: {login}, {repo}, {number}. The CI common-cause alert needs this many pull requests.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(.vertical, 6)
     }
 
     private var refreshPolicyEditor: some View {
@@ -1875,10 +2294,10 @@ struct ProfilesSettingsWorkspace: View {
     }
 
     private func numberField(_ title: LocalizedStringKey, _ value: Binding<Int>) -> some View {
-        TextField("", value: value, format: .number)
+        TextField("", value: value, format: .number, prompt: Text("e.g. 24"))
             .labelsHidden()
             .textFieldStyle(.roundedBorder)
-            .frame(maxWidth: 140, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityLabel(Text(title))
     }
 
@@ -1935,16 +2354,6 @@ struct ProfilesSettingsWorkspace: View {
         )
     }
 
-    private func inactiveBinding<Value>(
-        _ keyPath: WritableKeyPath<InactiveBehavior, Value>,
-        fallback: Value
-    ) -> Binding<Value> {
-        Binding(
-            get: { model.draft?.advanced.inactiveBehavior[keyPath: keyPath] ?? fallback },
-            set: { value in model.updateDraft { $0.advanced.inactiveBehavior[keyPath: keyPath] = value } }
-        )
-    }
-
     private func teamIntBinding(
         _ keyPath: WritableKeyPath<TeamContext, Int>,
         fallback: Int
@@ -1965,13 +2374,19 @@ struct ProfilesSettingsWorkspace: View {
         )
     }
 
-    private var badgeIDsBinding: Binding<String> {
+    private func badgeViewBinding(_ viewID: String) -> Binding<Bool> {
         Binding(
-            get: { model.draft?.advanced.badgePolicy?.includeViewIds.joined(separator: ", ") ?? "" },
-            set: { value in
+            get: { model.draft?.advanced.badgePolicy?.includeViewIds.contains(viewID) == true },
+            set: { included in
                 model.updateDraft {
                     var policy = $0.advanced.badgePolicy ?? BadgePolicy()
-                    policy.includeViewIds = value.split(whereSeparator: { ", \n\t".contains($0) }).map(String.init)
+                    if included {
+                        if !policy.includeViewIds.contains(viewID) {
+                            policy.includeViewIds.append(viewID)
+                        }
+                    } else {
+                        policy.includeViewIds.removeAll { $0 == viewID }
+                    }
                     $0.advanced.badgePolicy = policy
                 }
             }
@@ -2023,10 +2438,8 @@ struct ProfilesSettingsWorkspace: View {
     }
 
     private func addMember(_ raw: String, context: TeamContext) {
-        let login = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !login.isEmpty,
-              !context.members.contains(where: { $0.login.caseInsensitiveCompare(login) == .orderedSame }) else { return }
-        updateTeam(context) { $0.members.append(TeamMemberEntry(login: login)) }
+        guard let updated = ProfileTeamRosterEditing.addingMember(raw, to: context) else { return }
+        updateTeam(context) { $0 = updated }
         newMember = ""
     }
 
@@ -2037,15 +2450,6 @@ struct ProfilesSettingsWorkspace: View {
         }
         guard let at = cache.lastSyncedAt else { return "Never synced." }
         return "Last synced \(at.formatted(date: .abbreviated, time: .shortened)): \(cache.logins.count) members."
-    }
-
-    private func resolvedDisplay(_ context: TeamContext?) -> TeamMembersDisplay? {
-        guard let context else { return nil }
-        return TeamMembersDisplay(resolveTeamMembers(
-            context,
-            sync: TeamSyncOutcome.derive(lastFailure: context.githubTeam?.lastFailure, lastSyncedAt: context.githubTeam?.lastSyncedAt),
-            now: Date()
-        ))
     }
 
     private func requestSelect(_ id: String) {

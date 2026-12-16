@@ -4,8 +4,8 @@ import ServiceManagement
 enum SettingsWindowMetrics {
     /// Wide enough for the six-item sidebar plus the full-width profile editor without clipping
     /// the section picker, the form fields or the bottom Save button.
-    static let width: CGFloat = 800
-    static let height: CGFloat = 640
+    static let width: CGFloat = 780
+    static let height: CGFloat = 580
     static let sidebarWidth: CGFloat = 180
 }
 
@@ -474,6 +474,7 @@ struct SettingsView: View {
     var onSavedViewsChanged: (() -> Void)? = nil
     /// Commits a profile selection through the same activation entry as the panel switcher.
     var activateProfile: ((String) -> ProfileSwitch.Receipt?)? = nil
+    var activateDeletedProfile: ((ProfilesDocument) -> Void)? = nil
     /// Injected by the app so the Views page reuses its own read-only evaluation for previews.
     var savedViewsPreview: SettingsViewsModel.PreviewProvider? = nil
     /// Injected by the app so a typed milestone number can be turned into the title filtering
@@ -509,6 +510,7 @@ struct SettingsView: View {
     var body: some View {
         SettingsContent(onSavedViewsChanged: onSavedViewsChanged,
                         activateProfile: activateProfile,
+                        activateDeletedProfile: activateDeletedProfile,
                         draft: $draft, status: status, navigation: navigation, actions: actions,
                         raftExternalAgentIntegration: RaftExternalAgentIntegration.shared,
                         savedViewsPreview: savedViewsPreview,
@@ -877,6 +879,7 @@ struct SettingsContent: View {
     var onSavedViewsChanged: (() -> Void)? = nil
     /// Uses AppDelegate's shared profile activation path, including the new-profile refresh round.
     var activateProfile: ((String) -> ProfileSwitch.Receipt?)? = nil
+    var activateDeletedProfile: ((ProfilesDocument) -> Void)? = nil
     @Binding var draft: SettingsDraft
     var status: SettingsStatus
     @ObservedObject var navigation: SettingsNavigation
@@ -970,9 +973,10 @@ struct SettingsContent: View {
             }
             .listStyle(.sidebar)
             .frame(width: SettingsWindowMetrics.sidebarWidth)
+            .overlay(alignment: .trailing) {
+                Divider()
+            }
             .accessibilityIdentifier("settings-sidebar")
-
-            Divider()
 
             VStack(spacing: 0) {
                 // Profiles carries its own single-line context bar at the top of the right pane;
@@ -988,7 +992,16 @@ struct SettingsContent: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 Divider()
 
-                HStack {
+                HStack(spacing: 12) {
+                    if settingsHasUnsavedChanges {
+                        Label("Unsaved changes", systemImage: "exclamationmark.circle.fill")
+                            .font(.callout)
+                            .foregroundStyle(.orange)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .accessibilityIdentifier("settings-window-unsaved")
+                    }
+                    Spacer(minLength: 8)
                     Button("Cancel", role: .cancel) {
                         if viewsLeave.requestLeave(to: .close) {
                             showLeaveConfirmation = true
@@ -1000,8 +1013,8 @@ struct SettingsContent: View {
                         }
                     }
                         .keyboardShortcut(.cancelAction)
+                        .fixedSize()
                         .accessibilityIdentifier("settings-window-cancel")
-                    Spacer()
                     Button("Save") {
                         guard saveAllProfileSettingsWork() else { return }
                         actions.save(draft)
@@ -1009,12 +1022,18 @@ struct SettingsContent: View {
                         .keyboardShortcut(.defaultAction)
                         .buttonStyle(.borderedProminent)
                         .disabled(showPATSwitchSheet || profileSettings.form != nil)
+                        .fixedSize()
                         .accessibilityIdentifier("settings-window-save")
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(
+                minWidth: SettingsWindowMetrics.width - SettingsWindowMetrics.sidebarWidth,
+                maxWidth: .infinity,
+                maxHeight: .infinity
+            )
         }
         .frame(minWidth: SettingsWindowMetrics.width, minHeight: SettingsWindowMetrics.height)
         .onChange(of: navigation.tab) { tab in
@@ -1051,6 +1070,7 @@ struct SettingsContent: View {
             profilesWorkspace.onRosterCommitted = onSavedViewsChanged
             profilesWorkspace.onProfileCommitted = onSavedViewsChanged
             profilesWorkspace.profileActivator = activateProfile
+            profilesWorkspace.activateDeletedProfile = activateDeletedProfile
             // Its Organization and Team fields read the same account directories the milestone
             // editor does — one session cache, not a second one per page.
             teamMembers.directory = directory
@@ -1455,6 +1475,15 @@ struct SettingsContent: View {
         case .workspacePages:
             navigation.discardWorkspaceWork()
         }
+    }
+
+    private var settingsHasUnsavedChanges: Bool {
+        guard navigation.tab == .profiles else { return navigation.hasUnsavedWindowWork }
+        return profileSettings.form != nil
+            || profileSettings.hasUnsavedWork
+            || profilesWorkspace.hasUnsavedWork
+            || viewsModel?.hasUnsavedWork == true
+            || teamMembers.hasChanges
     }
 
     @ViewBuilder
@@ -2893,9 +2922,12 @@ final class SettingsViewsModel: ObservableObject {
     /// 400pt preview reads the same draft, Cancel restores the saved catalog, and nothing reaches
     /// the store until Save — the same path every other edit on this page takes.
     @discardableResult
-    func applyRecommendedViews(preset requestedPreset: RecommendedViews.Preset? = nil) -> Bool {
+    func applyRecommendedViews(
+        preset requestedPreset: RecommendedViews.Preset? = nil,
+        context suppliedContext: RecommendedViews.Context? = nil
+    ) -> Bool {
         guard !isReadOnly else { return false }
-        let context = store.editingProfileContext
+        let context = suppliedContext ?? store.editingProfileContext
         let preset = requestedPreset ?? context?.preset ?? .personal
         let next = RecommendedViews.applying(
             to: draft,
@@ -3575,6 +3607,7 @@ struct SettingsViewsSection: View {
     /// window's own Save and close button have to reach the same model.
     @ObservedObject var model: SettingsViewsModel
     var isProfileTransaction = false
+    var recommendedViewsContext: RecommendedViews.Context? = nil
 
     @ViewBuilder
     var body: some View {
@@ -3612,7 +3645,11 @@ struct SettingsViewsSection: View {
                         .font(.headline)
                     Spacer(minLength: 8)
                     Button("Apply Recommended Views") {
-                        model.applyRecommendedViews()
+                        if let recommendedViewsContext {
+                            model.applyRecommendedViews(context: recommendedViewsContext)
+                        } else {
+                            model.applyRecommendedViews()
+                        }
                     }
                     .disabled(model.isReadOnly)
                     .help("Update this profile's draft with recommended menu bar views")
