@@ -411,15 +411,19 @@ enum CIFailureClassification {
     /// The event names the check the monitor saw. A GraphQL check run or status context keeps its node
     /// id (`check-…`, `status-…`), which is the rollup entry's own id.
     ///
-    /// An Actions job carries `job-<REST job id>`, and that number is **not** a check-run id: the job's
-    /// own entry in the same capture holds the check-run id parsed from its `check_run_url`
-    /// (`databaseID`). So a job resolves in two hops — job id → that job's check-run id → the rollup
-    /// entry with the same check-run id for the same head — and any hop with zero or several candidates
-    /// is unknown, not a guess.
+    /// An Actions job carries `job-<REST job id>`, and that number is **not** a check-run id. The job
+    /// itself is read separately from the rollup and lives only in this pass's full `.ci` observation
+    /// (`observationChecks`); the Saved Views capture's `checks` hold just the standalone GraphQL checks
+    /// and statuses. So a job resolves in two hops — job id → that job's check-run id (parsed from its
+    /// `check_run_url`, the entry's `databaseID`) in the observation → the rollup entry with the same
+    /// check-run id for the same head in the capture — and any hop with zero or several candidates is
+    /// unknown, not a guess. `observationChecks` must be the same-round, same-head, complete `.ci`
+    /// observation for this pull request; a nil or mismatched head still leaves the answer unknown.
     static func requiredness(
         checkID: String?,
         headOID: String?,
-        capture: MonitorCICapture?
+        capture: MonitorCICapture?,
+        observationChecks: [MonitorCheckRun]?
     ) -> CIFailureRequiredness? {
         guard let capture,
               let headOID, !headOID.isEmpty,
@@ -429,7 +433,11 @@ enum CIFailureClassification {
             guard let entryHead = entry.headOID else { return true }
             return entryHead == headOID
         }
-        guard let entry = matchedEntry(checkID: checkID, in: entries, jobs: capture.checks) else { return nil }
+        let sameHeadChecks = (observationChecks ?? []).filter { check in
+            guard let checkHead = check.headOID else { return true }
+            return checkHead == headOID
+        }
+        guard let entry = matchedEntry(checkID: checkID, in: entries, observationChecks: sameHeadChecks) else { return nil }
         switch entry.isRequired {
         case .some(true):
             return .required
@@ -443,19 +451,19 @@ enum CIFailureClassification {
     private static func matchedEntry(
         checkID: String?,
         in entries: [MonitorCheckRun],
-        jobs: [MonitorCheckRun]
+        observationChecks: [MonitorCheckRun]
     ) -> MonitorCheckRun? {
         guard let checkID, !checkID.isEmpty else { return nil }
         if checkID.hasPrefix("job-") {
-            // `job-<REST job id>` names the job entry itself. Its `databaseID` is the check-run id the
-            // capture parsed from that job's `check_run_url`; two jobs pointing at one check run is an
-            // ambiguity (a re-run leaves both), so neither may borrow the entry.
-            let jobsByID = jobs.filter { $0.origin == .actionsJob && $0.id == checkID }
+            // First hop: `job-<REST job id>` names the job entry in the observation. Its `databaseID`
+            // is the check-run id parsed from that job's `check_run_url`.
+            let jobsByID = observationChecks.filter { $0.origin == .actionsJob && $0.id == checkID }
             guard jobsByID.count == 1, let checkRunID = jobsByID[0].databaseID else { return nil }
-            // A re-run leaves several jobs pointing at one check run; the entry could then describe
-            // another attempt, so no job is allowed to borrow it.
-            let claimants = jobs.filter { $0.origin == .actionsJob && $0.databaseID == checkRunID }
+            // A re-run leaves several jobs pointing at one check run; then no job may borrow the entry
+            // because it could describe another attempt.
+            let claimants = observationChecks.filter { $0.origin == .actionsJob && $0.databaseID == checkRunID }
             guard claimants.count == 1 else { return nil }
+            // Second hop: the rollup entry whose check-run id matches, for the same head.
             let matches = entries.filter { $0.databaseID == checkRunID }
             return matches.count == 1 ? matches[0] : nil
         }

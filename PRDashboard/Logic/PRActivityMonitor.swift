@@ -1398,6 +1398,11 @@ final class PRActivityMonitor: ObservableObject {
     /// same rollup Saved Views already evaluated, and a restart simply falls back to "unknown" rather
     /// than rebuilding requiredness from a later read.
     private var latestCICaptures: [String: MonitorCICapture] = [:]
+    /// This pass's full `.ci` observation checks, by PR node id. The Saved Views capture's `checks` hold
+    /// only the standalone GraphQL checks and statuses, so an Actions job exists solely here; the
+    /// requiredness hop reads the job's check-run id from this list, then the rollup entry from the
+    /// capture. Transient like the captures — a restart falls back to "unknown".
+    private var latestCIObservationChecks: [String: [MonitorCheckRun]] = [:]
     private var viewer: MonitorViewerIdentity?
     private var generation = 0
     private var isRunning = false
@@ -1490,6 +1495,7 @@ final class PRActivityMonitor: ObservableObject {
         viewer = nil
         state = nil
         latestCICaptures = [:]
+        latestCIObservationChecks = [:]
         storeErrorMessage = nil
         publish()
     }
@@ -1623,6 +1629,7 @@ final class PRActivityMonitor: ObservableObject {
         let targets = observationTargets(from: candidate.monitoredPRs, now: now)
         // A pass that observes nothing captured nothing: the old evidence belongs to an earlier round.
         latestCICaptures = [:]
+        latestCIObservationChecks = [:]
         var newEvents: [PRActivityEvent] = []
         if !targets.isEmpty {
             let outcome = await acquisition.fetchMonitorObservations(
@@ -1636,6 +1643,16 @@ final class PRActivityMonitor: ObservableObject {
             // head that is no longer read cannot answer about a revision nobody is looking at.
             latestCICaptures = Dictionary(
                 outcome.captures.map { ($0.prNodeID, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            // The Actions jobs Saved Views' capture does not carry live only in this pass's `.ci`
+            // observation. Keep the complete, this-pass checks by PR so the requiredness hop can read a
+            // job's check-run id; an incomplete observation is dropped so it cannot answer at all.
+            latestCIObservationChecks = Dictionary(
+                outcome.observations.compactMap { pr -> (String, [MonitorCheckRun])? in
+                    guard let ci = pr.observation(for: .ci), ci.isComplete, let payload = ci.payload?.ci else { return nil }
+                    return (pr.prNodeID, payload.checks)
+                },
                 uniquingKeysWith: { first, _ in first }
             )
             // Handed to whoever needs this pass's evidence. Saved Views maps it into the evaluation
@@ -1656,9 +1673,10 @@ final class PRActivityMonitor: ObservableObject {
             viewer: identity,
             now: now
         )
-        // After the items exist, so this pass's new failures are judged too.
-        absorbProvenNonRequiredCI(in: &candidate, now: now)
         candidate.events.append(contentsOf: newEvents)
+        // After both the new events and their items exist, so a failure discovered on this very pass
+        // is judged — and persisted — on this very pass.
+        absorbProvenNonRequiredCI(in: &candidate, now: now)
         candidate.actionItems = PRActivityEngine.retireActionItems(
             candidate.actionItems,
             prs: candidate.monitoredPRs,
@@ -1684,6 +1702,10 @@ final class PRActivityMonitor: ObservableObject {
             publish(errorMessage: storeErrorMessage ?? String(localized: "Activity history could not be saved."))
             return
         }
+        // Background sync that produced a new status change belongs in All Events. Only events derived
+        // by this pass are offered, so an unchanged poll writes nothing, and the ledger upserts by the
+        // upstream source id, so a re-read of the same change cannot add a second row.
+        recordStatusObservations(newEvents, in: candidate, at: now)
         let unhealthy = candidate.monitoredPRs.reduce(0) { $0 + $1.unhealthySources.count }
         let reasonHistogram = Dictionary(grouping: candidate.monitoredPRs.flatMap { $0.unhealthySources.values }, by: \.kind)
             .map { "\($0.key.rawValue)=\($0.value.count)" }
@@ -2171,10 +2193,17 @@ final class PRActivityMonitor: ObservableObject {
                     events: current.events,
                     items: current.actionItems
                 ), trimmed.coveredEventIDs != batch.coveredEventIDs {
-                    commitBookkeeping(for: sendAccount) { candidate in
+                    // The narrowed coverage must be on disk before anything is sent: if this write
+                    // fails, sending would leave a queued batch that still carries the interception, and
+                    // a retry would resurrect it. Stop this pass instead — the channel stays pending.
+                    let saved = commitBookkeeping(for: sendAccount) { candidate in
                         guard let index = candidate.digest.batches.firstIndex(where: { $0.id == batchID }) else { return }
                         candidate.digest.batches[index].coveredEventIDs = trimmed.coveredEventIDs
                         candidate.digest.batches[index].entries = trimmed.entries
+                    }
+                    guard saved else {
+                        logger.error("Could not record the narrowed coverage for batch \(batchID, privacy: .public); delivery postponed")
+                        return
                     }
                     continue
                 }
@@ -2226,6 +2255,14 @@ final class PRActivityMonitor: ObservableObject {
                     let message = retryAfter.map { String(localized: "Slack rate limited; retry after \(Int($0))s.") }
                         ?? String(localized: "Slack rate limited.")
                     mark(delivery: pendingIndex, in: batchID, account: sendAccount, status: .failed, message: message, receipt: nil)
+                    recordFailedDelivery(
+                        entries: sendable.entries,
+                        batch: sendable,
+                        channel: delivery.channel,
+                        message: message,
+                        state: current,
+                        at: clock()
+                    )
                 case .responseLost:
                     mark(
                         delivery: pendingIndex,
@@ -2239,6 +2276,14 @@ final class PRActivityMonitor: ObservableObject {
                     mark(delivery: pendingIndex, in: batchID, account: sendAccount, status: .unknown, message: String(localized: "Delivery cancelled."), receipt: nil)
                 default:
                     mark(delivery: pendingIndex, in: batchID, account: sendAccount, status: .failed, message: error.localizedDescription, receipt: nil)
+                    recordFailedDelivery(
+                        entries: sendable.entries,
+                        batch: sendable,
+                        channel: delivery.channel,
+                        message: error.localizedDescription,
+                        state: current,
+                        at: clock()
+                    )
                 }
             } catch {
                 mark(
@@ -2254,6 +2299,40 @@ final class PRActivityMonitor: ObservableObject {
     }
 
     // MARK: Notification ledger
+
+    /// Records the background status changes a pass actually produced — a check recovering, a rerun
+    /// starting — so they appear in `All Events`. They are never delivered (`wasSent` stays false) and
+    /// carry no suppression decision, because nothing was intercepted: they are simply what the sync
+    /// saw. Only newly derived events reach here, so an unchanged poll writes nothing, and the record is
+    /// keyed by the upstream source event, so the same change cannot become a second row.
+    private func recordStatusObservations(
+        _ newEvents: [PRActivityEvent],
+        in state: PRActivityAccountState,
+        at date: Date
+    ) {
+        guard let record = onNotificationDecisions else { return }
+        let statusEvents = newEvents.filter(\.kind.isStatusOnly)
+        guard !statusEvents.isEmpty else { return }
+        let eventsByID = Dictionary(state.events.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var events: [NotificationEvent] = []
+        for event in statusEvents {
+            guard let monitored = state.monitoredPRs.first(where: { $0.prNodeID == event.prNodeID }) else { continue }
+            // `isStatusOnly` kinds have no action item, so their heading is the generic one and the
+            // rule line names the change itself.
+            events.append(contentsOf: notificationEvents(
+                forEventIDs: [event.id],
+                prNodeID: event.prNodeID,
+                monitored: monitored,
+                reason: .other,
+                ruleHit: event.kind.rawValue,
+                deliveries: [],
+                at: event.occurredAt,
+                eventsByID: eventsByID
+            ))
+        }
+        guard !events.isEmpty else { return }
+        record(events, date, state.account)
+    }
 
     /// CI failures among these events that this pass proved are non-required, with the reason to record.
     /// Only a failure with a matching capture entry for the same PR and head counts; anything else is
@@ -2275,7 +2354,8 @@ final class PRActivityMonitor: ObservableObject {
             if CIFailureClassification.requiredness(
                 checkID: event.revision.checkID,
                 headOID: event.revision.headOID,
-                capture: latestCICaptures[event.prNodeID]
+                capture: latestCICaptures[event.prNodeID],
+                observationChecks: latestCIObservationChecks[event.prNodeID]
             ) == .optional {
                 result[id] = .optionalCI
             }
@@ -2302,7 +2382,7 @@ final class PRActivityMonitor: ObservableObject {
                     monitored: monitored,
                     reason: notificationReason(for: item.reasons),
                     ruleHit: item.reasons.map(\.rawValue).sorted().joined(separator: ", "),
-                    delivery: NotificationDeliveryRecord(channel: .macOS, outcome: .suppressed(suppression)),
+                    deliveries: [NotificationDeliveryRecord(channel: .macOS, outcome: .suppressed(suppression))],
                     at: date,
                     eventsByID: eventsByID
                 ))
@@ -2327,7 +2407,8 @@ final class PRActivityMonitor: ObservableObject {
                 if CIFailureClassification.requiredness(
                     checkID: event.revision.checkID,
                     headOID: event.revision.headOID,
-                    capture: latestCICaptures[event.prNodeID]
+                    capture: latestCICaptures[event.prNodeID],
+                    observationChecks: latestCIObservationChecks[event.prNodeID]
                 ) == .optional {
                     proven.insert(id)
                 }
@@ -2361,7 +2442,7 @@ final class PRActivityMonitor: ObservableObject {
                     monitored: monitored,
                     reason: notificationReason(for: itemReasons),
                     ruleHit: itemReasons.map(\.rawValue).sorted().joined(separator: ", "),
-                    delivery: NotificationDeliveryRecord(channel: .macOS, outcome: .suppressed(suppression)),
+                    deliveries: [NotificationDeliveryRecord(channel: .macOS, outcome: .suppressed(suppression))],
                     at: date,
                     eventsByID: eventsByID
                 ))
@@ -2413,7 +2494,7 @@ final class PRActivityMonitor: ObservableObject {
         monitored: MonitoredPR,
         reason: NotificationEventReason,
         ruleHit: String?,
-        delivery: NotificationDeliveryRecord,
+        deliveries: [NotificationDeliveryRecord],
         at date: Date,
         eventsByID: [String: PRActivityEvent]
     ) -> [NotificationEvent] {
@@ -2429,7 +2510,7 @@ final class PRActivityMonitor: ObservableObject {
                 ruleHit: ruleHit,
                 isSelf: event?.isFromViewer ?? false,
                 isBot: event?.isBotActor ?? false,
-                deliveries: [delivery],
+                deliveries: deliveries,
                 resolution: .active
             )
         }
@@ -2457,7 +2538,7 @@ final class PRActivityMonitor: ObservableObject {
                 monitored: monitored,
                 reason: notificationReason(for: item.reasons),
                 ruleHit: item.reasons.map(\.rawValue).sorted().joined(separator: ", "),
-                delivery: delivery,
+                deliveries: [delivery],
                 at: date,
                 eventsByID: eventsByID
             ))
@@ -2476,16 +2557,56 @@ final class PRActivityMonitor: ObservableObject {
         state: PRActivityAccountState,
         at date: Date
     ) {
+        recordChannelReceipt(
+            entries: entries,
+            batch: batch,
+            channel: channel,
+            outcome: .sent(receipt: receipt.messageTimestamp ?? batch.id),
+            state: state,
+            at: date
+        )
+    }
+
+    /// Records that a channel was tried and did not get through, for the events the attempt would have
+    /// covered. A `failed` row is not evidence of delivery — `wasSent` stays false — so it only adds an
+    /// explanation in `All Events`; the ledger keeps an already-`sent` row on this channel. Scoped to the
+    /// sending account and attributed by each event's own PR, using the same per-source classification as
+    /// the delivery and suppression paths so one source keeps one ledger key throughout.
+    private func recordFailedDelivery(
+        entries: [DigestEntry],
+        batch: DigestBatch,
+        channel: DigestChannel,
+        message: String,
+        state: PRActivityAccountState,
+        at date: Date
+    ) {
+        recordChannelReceipt(
+            entries: entries,
+            batch: batch,
+            channel: channel,
+            outcome: .failed(message: message),
+            state: state,
+            at: date
+        )
+    }
+
+    private func recordChannelReceipt(
+        entries: [DigestEntry],
+        batch: DigestBatch,
+        channel: DigestChannel,
+        outcome: NotificationDeliveryRecord.Outcome,
+        state: PRActivityAccountState,
+        at date: Date
+    ) {
         guard let record = onNotificationDecisions, !entries.isEmpty else { return }
         let channelName: NotificationChannel = channel == .slack ? .slack : .macOS
-        let outcome = NotificationDeliveryRecord.Outcome.sent(receipt: receipt.messageTimestamp ?? batch.id)
         let eventsByID = Dictionary(state.events.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let delivery = NotificationDeliveryRecord(channel: channelName, outcome: outcome)
         let reasonsByEventID = sourceReasonsByEventID(in: state)
         // Only the events the channel actually covered, attributed by the event's own PR. An event
         // that was already announced, filtered by a rule, or removed before sending is not in
-        // `coveredEventIDs` and must never be rewritten as `sent`; and a covered event belongs to the
-        // entry whose PR it names, never to whichever entry happens to be iterating.
+        // `coveredEventIDs` and must never be rewritten as sent or failed; and a covered event belongs
+        // to the entry whose PR it names, never to whichever entry happens to be iterating.
         var coveredByPR: [String: [String]] = [:]
         for id in batch.coveredEventIDs {
             guard let event = eventsByID[id] else { continue }
@@ -2508,7 +2629,7 @@ final class PRActivityMonitor: ObservableObject {
                     monitored: monitored,
                     reason: notificationReason(for: reasons),
                     ruleHit: reasons.map(\.rawValue).sorted().joined(separator: ", "),
-                    delivery: delivery,
+                    deliveries: [delivery],
                     at: date,
                     eventsByID: eventsByID
                 ))
@@ -2565,22 +2686,25 @@ final class PRActivityMonitor: ObservableObject {
     /// still bound it commits in memory and publishes; if the person switched away while the channel
     /// was in flight, it updates only that account's stored history on disk. The newly bound account's
     /// state, digest batches and announced set are never touched by another account's delivery.
-    private func commitBookkeeping(for account: MonitorAccountKey, _ mutate: (inout PRActivityAccountState) -> Void) {
+    @discardableResult
+    private func commitBookkeeping(for account: MonitorAccountKey, _ mutate: (inout PRActivityAccountState) -> Void) -> Bool {
         if let bound = state, bound.account.isSameAccount(as: account) {
-            guard var candidate = state else { return }
+            guard var candidate = state else { return false }
             mutate(&candidate)
             candidate.updatedAt = clock()
-            guard commit(candidate) else { return }
+            guard commit(candidate) else { return false }
             publish()
-            return
+            return true
         }
         do {
-            guard var stored = try store.load(account: account) else { return }
+            guard var stored = try store.load(account: account) else { return false }
             mutate(&stored)
             stored.updatedAt = clock()
             try store.persist(stored)
+            return true
         } catch {
             logger.error("Delivery bookkeeping for a switched account could not be saved: \(error.localizedDescription, privacy: .public)")
+            return false
         }
     }
 
@@ -2797,8 +2921,9 @@ final class PRActivityMonitor: ObservableObject {
     }
 
     /// Test seam: the CI captures a pass read, for the delivery decision.
-    func setCICapturesForTesting(_ captures: [MonitorCICapture]) {
+    func setCICapturesForTesting(_ captures: [MonitorCICapture], jobs: [String: [MonitorCheckRun]] = [:]) {
         latestCICaptures = Dictionary(captures.map { ($0.prNodeID, $0) }, uniquingKeysWith: { first, _ in first })
+        latestCIObservationChecks = jobs
     }
 
     func loadStateForTesting(account: MonitorAccountKey) -> Bool {
