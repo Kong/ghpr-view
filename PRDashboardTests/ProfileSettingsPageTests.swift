@@ -672,13 +672,19 @@ final class ProfileSettingsPageTests: XCTestCase {
     func testWorkspaceDeletingWithDanglingActivePointerRefreshesTheRepairedProfile() throws {
         let store = store()
         let dangling = ProfilesDocument(
-            activeProfileID: "removed-profile",
+            activeProfileID: ProfilesDocument.defaultProfileID,
             profiles: [
                 Profile(id: ProfilesDocument.defaultProfileID, name: "Personal", kind: .personal),
                 Profile(id: "team", name: "Team", kind: .team, teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")]))
             ]
         )
-        let written = try store.applyProfiles(dangling, expectedRevision: store.snapshot().revision)
+        var object = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: ProfilesCodec.encode(dangling)) as? [String: Any]
+        )
+        object["activeProfileID"] = "removed-profile"
+        let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: store.fileURL)
+        let written = store.snapshot()
         let model = ProfilesSettingsWorkspaceModel(store: store)
         XCTAssertTrue(model.selectProfile("team"))
         var activated: [ProfilesDocument] = []
