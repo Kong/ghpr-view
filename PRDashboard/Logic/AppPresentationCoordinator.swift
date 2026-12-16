@@ -21,6 +21,15 @@ struct ProfileSettingsRoute: Equatable, Sendable {
     let profileID: String
     let section: ProfileSettingsSection
     let recommendedPreset: RecommendedViews.Preset?
+
+    var legacyTab: SettingsTab {
+        switch intent {
+        case .editTeam:
+            return .team
+        case .manageProfiles, .editViews, .applyRecommendedViews:
+            return section.legacyTab
+        }
+    }
 }
 
 struct ProfileSettingsRouteRequest: Equatable, Sendable {

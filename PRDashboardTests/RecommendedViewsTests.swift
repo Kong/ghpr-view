@@ -285,6 +285,14 @@ final class RecommendedViewsTests: XCTestCase {
             )
         )
         XCTAssertEqual(
+            ProfileSettingsRouting.resolve(.manageProfiles, in: document)?.legacyTab,
+            .profiles
+        )
+        XCTAssertEqual(
+            ProfileSettingsRouting.resolve(.editTeam, in: document)?.legacyTab,
+            .team
+        )
+        XCTAssertEqual(
             ProfileSettingsRouting.resolve(.editViews, in: document),
             ProfileSettingsRoute(
                 intent: .editViews,
@@ -294,6 +302,10 @@ final class RecommendedViewsTests: XCTestCase {
             )
         )
         XCTAssertEqual(
+            ProfileSettingsRouting.resolve(.editViews, in: document)?.legacyTab,
+            .views
+        )
+        XCTAssertEqual(
             ProfileSettingsRouting.resolve(.applyRecommendedViews, in: document),
             ProfileSettingsRoute(
                 intent: .applyRecommendedViews,
@@ -301,6 +313,10 @@ final class RecommendedViewsTests: XCTestCase {
                 section: .viewsAndMenuBar,
                 recommendedPreset: .team
             )
+        )
+        XCTAssertEqual(
+            ProfileSettingsRouting.resolve(.applyRecommendedViews, in: document)?.legacyTab,
+            .views
         )
         XCTAssertNil(
             ProfileSettingsRouting.resolve(
@@ -405,18 +421,22 @@ final class RecommendedViewsTests: XCTestCase {
     }
 
     @MainActor
-    func testCancelledOrRefusedProfileFormRouteEndsWithoutLosingDraftOrReplaying() {
+    func testCancelledOrRefusedRecommendedRouteEndsWithoutChangingDraftOrReplaying() throws {
         let route = ProfileSettingsRoute(
-            intent: .editViews,
-            profileID: "team",
+            intent: .applyRecommendedViews,
+            profileID: "team-kong",
             section: .viewsAndMenuBar,
-            recommendedPreset: nil
+            recommendedPreset: .team
         )
+        let store = profileStore()
+        _ = try seed(store)
+        let views = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
+        let savedDraft = views.draft
         let navigation = SettingsNavigation()
-        var formIsDirty = true
+        let formIsDirty = true
         var saveCount = 0
-        navigation.profileExists = { $0 == "team" }
-        navigation.activeProfileID = { "team" }
+        navigation.profileExists = { $0 == "team-kong" }
+        navigation.activeProfileID = { "team-kong" }
         navigation.hasUnsavedProfileWork = { formIsDirty }
         navigation.saveProfileWork = {
             saveCount += 1
@@ -431,6 +451,7 @@ final class RecommendedViewsTests: XCTestCase {
         XCTAssertTrue(formIsDirty)
         XCTAssertNil(navigation.pendingProfileSettingsRoute)
         XCTAssertEqual(saveCount, 0)
+        XCTAssertNil(navigation.pendingRecommendedViewsApply)
 
         let refused = navigation.requestProfileSettingsRoute(route)
         XCTAssertEqual(
@@ -439,26 +460,35 @@ final class RecommendedViewsTests: XCTestCase {
         )
         XCTAssertTrue(formIsDirty, "a rejected write leaves the form input in place")
         XCTAssertNil(navigation.pendingProfileSettingsRoute, "a rejected attempt cannot replay on reopen")
+        XCTAssertNil(navigation.pendingRecommendedViewsApply)
         XCTAssertEqual(saveCount, 1)
         XCTAssertEqual(
             navigation.answerProfileSettingsRoute(refused, owner: .profileForm, answer: .save),
             .superseded
         )
+
+        let reopened = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
+        XCTAssertEqual(RecommendedViewsApplyHandler.handle(navigation, model: reopened), .noRequest)
+        XCTAssertEqual(reopened.draft, savedDraft)
     }
 
     @MainActor
-    func testProfileSettingsRouteDoesNotSaveWhenTargetDisappearsOrRequestIsSuperseded() {
+    func testProfileSettingsRouteDoesNotSaveWhenTargetDisappearsOrRequestIsSuperseded() throws {
+        let store = profileStore()
+        _ = try seed(store)
         let route = ProfileSettingsRoute(
-            intent: .manageProfiles,
-            profileID: "team",
-            section: .basicAndTeam,
-            recommendedPreset: nil
+            intent: .applyRecommendedViews,
+            profileID: "team-kong",
+            section: .viewsAndMenuBar,
+            recommendedPreset: .team
         )
+        let views = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
+        let savedDraft = views.draft
         let navigation = SettingsNavigation()
         var targetExists = true
         var saveCount = 0
-        navigation.profileExists = { _ in targetExists }
-        navigation.activeProfileID = { "team" }
+        navigation.profileExists = { $0 == "team-kong" && targetExists }
+        navigation.activeProfileID = { "team-kong" }
         navigation.saveProfileWork = {
             saveCount += 1
             return true
@@ -472,6 +502,7 @@ final class RecommendedViewsTests: XCTestCase {
         )
         XCTAssertEqual(saveCount, 0)
         XCTAssertNil(navigation.pendingProfileSettingsRoute)
+        XCTAssertNil(navigation.pendingRecommendedViewsApply)
 
         targetExists = true
         let stale = navigation.requestProfileSettingsRoute(route)
@@ -482,6 +513,17 @@ final class RecommendedViewsTests: XCTestCase {
         )
         XCTAssertEqual(navigation.pendingProfileSettingsRoute, current)
         XCTAssertEqual(saveCount, 0)
+        targetExists = false
+        let deletedAgain = navigation.requestProfileSettingsRoute(route)
+        XCTAssertEqual(
+            navigation.answerProfileSettingsRoute(deletedAgain, owner: .profileForm, answer: .discard),
+            .profileUnavailable
+        )
+        XCTAssertNil(navigation.pendingProfileSettingsRoute)
+        XCTAssertNil(navigation.pendingRecommendedViewsApply)
+        let reopened = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
+        XCTAssertEqual(RecommendedViewsApplyHandler.handle(navigation, model: reopened), .noRequest)
+        XCTAssertEqual(reopened.draft, savedDraft)
     }
 
     func testProfileSettingsRouteCancellationOnlyClearsItsOwnSerial() {

@@ -1191,7 +1191,7 @@ struct SettingsContent: View {
             profileSettings.show()
             if route.intent == .editTeam { teamMembers.revisit() }
         }
-        navigation.tab = route.section.legacyTab
+        navigation.tab = route.legacyTab
     }
 
     private func cancelProfileSettingsRoute(
