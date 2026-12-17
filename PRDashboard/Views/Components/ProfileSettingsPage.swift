@@ -1548,7 +1548,8 @@ struct ProfilesSettingsWorkspace: View {
                     title: { profileSwitcherTitle($0) },
                     onSelect: { requestSelect($0) }
                 )
-                .frame(maxWidth: .infinity, minHeight: 32)
+                .frame(maxWidth: .infinity)
+                .frame(height: 32)
             }
             .padding(.horizontal, 8)
             .background(
@@ -2527,6 +2528,10 @@ private struct ProfileSwitcherTrigger: NSViewRepresentable {
     }
 
     final class TriggerButton: NSButton {
+        override var intrinsicContentSize: NSSize {
+            NSSize(width: NSView.noIntrinsicMetric, height: 32)
+        }
+
         override func hitTest(_ point: NSPoint) -> NSView? {
             guard let superview else { return nil }
             let local = convert(point, from: superview)
@@ -2547,6 +2552,8 @@ private struct ProfileSwitcherTrigger: NSViewRepresentable {
         button.setAccessibilityElement(true)
         button.setAccessibilityRole(.menuButton)
         button.setAccessibilityIdentifier("settings-profile-switcher")
+        button.setContentHuggingPriority(.required, for: .vertical)
+        button.setContentCompressionResistancePriority(.required, for: .vertical)
         return button
     }
 

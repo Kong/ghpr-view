@@ -1590,7 +1590,13 @@ final class MacOSUIUXTests: XCTestCase {
             "The closed profile switcher identifies the active profile")
         XCTAssertGreaterThan(context.frame.width, 300,
             "The closed profile switcher exposes a full-row hit target, not just its title")
-        XCTAssertGreaterThanOrEqual(context.frame.height, 28)
+        XCTAssertGreaterThanOrEqual(context.frame.height, 24,
+            "The closed profile switcher keeps a single-row height")
+        XCTAssertLessThanOrEqual(context.frame.height, 40,
+            "The closed profile switcher must not stretch the top bar vertically")
+        XCTAssertLessThanOrEqual(
+            sections.frame.minY - profileWorkspace.frame.minY, 90,
+            "The segmented picker stays pinned under the one-line profile bar")
         XCTAssertGreaterThanOrEqual(
             sections.frame.width,
             profileWorkspace.frame.width - 48,
@@ -1601,10 +1607,16 @@ final class MacOSUIUXTests: XCTestCase {
         }
         let firstSegmentMinX = sectionSegments.map(\.frame.minX).min() ?? .greatestFiniteMagnitude
         let lastSegmentMaxX = sectionSegments.map(\.frame.maxX).max() ?? -.greatestFiniteMagnitude
+        let firstSegmentMinY = sectionSegments.map(\.frame.minY).min() ?? .greatestFiniteMagnitude
         XCTAssertEqual(firstSegmentMinX, sections.frame.minX, accuracy: 8,
             "The first rendered segment starts at the picker’s left inset")
         XCTAssertEqual(lastSegmentMaxX, sections.frame.maxX, accuracy: 8,
             "The last rendered segment reaches the picker’s right inset")
+        XCTAssertEqual(firstSegmentMinY, sections.frame.minY, accuracy: 8,
+            "The rendered segments sit inside the picker’s top edge")
+        XCTAssertLessThanOrEqual(
+            firstSegmentMinY - profileWorkspace.frame.minY, 96,
+            "The first segment stays near the top of the content pane")
         for id in [
             "settings-profile-switcher", "settings-profiles-new", "settings-profiles-actions",
             "settings-profile-sections", "settings-profile-name", "settings-profile-icon",
