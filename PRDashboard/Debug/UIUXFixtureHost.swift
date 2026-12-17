@@ -106,7 +106,7 @@ final class UIUXFixtureHost {
         savedViewsFixtureContext = SavedViewsFixtureMode.named(nil).map { SavedViewsAppContext.applyingFixture($0.seed(), rows: model.snapshot.prList) }
         let savedViewsContext = savedViewsFixtureContext.map { context in
             context.panelContext(openViewsSettings: { [weak self] in
-                self?.openSettings(tab: .views)
+                self?.openViewsSettings()
             })
         }
         let panelController = NSHostingController(rootView:
@@ -285,6 +285,20 @@ final class UIUXFixtureHost {
         }
         present(settingsWindow!)
         model.record("Settings window reused; page reset to general")
+    }
+
+    private func openViewsSettings() {
+        let store = ProfileStore()
+        let snapshot = store.snapshot()
+        settingsNavigation.profileExists = { profileID in
+            store.snapshot().document.profile(id: profileID) != nil
+        }
+        settingsNavigation.activeProfileID = {
+            store.snapshot().document.activeProfileID
+        }
+        let route = ProfileSettingsRouting.resolve(.editViews, in: snapshot.document)
+        settingsNavigation.requestProfileSettingsRoute(route)
+        openSettings(tab: .profiles)
     }
 
     private func openActivity(batchID: String? = nil) {

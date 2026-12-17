@@ -1072,6 +1072,10 @@ struct SettingsContent: View {
             handlePendingProfileSettingsRoute()
         }
         .onAppear {
+            if navigation.tab == .profiles {
+                profileSettings.show()
+                profilesWorkspace.show()
+            }
             let model = makeViewsModel(profileID: profilesWorkspace.selectedProfileID)
             // The Team page reads and writes the same profiles file, so its fetch entry point is
             // handed over here rather than found by the page itself.
@@ -1111,7 +1115,6 @@ struct SettingsContent: View {
             // menu follow a create, edit or import without waiting for a restart.
             profileSettings.adoptCommittedProfiles = adoptCommittedProfiles
             profilesWorkspace.adoptCommittedProfiles = adoptCommittedProfiles
-            if navigation.tab == .profiles { profileSettings.show() }
             installViewsModel(model)
             navigation.reloadAfterExternalProfileWrite = {
                 profileSettings.show()

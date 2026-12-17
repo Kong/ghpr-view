@@ -1722,9 +1722,13 @@ struct ProfilesSettingsWorkspace: View {
                     }
                     ProfileLabeledRow("Icon") {
                         HStack(spacing: 8) {
-                            Image(systemName: iconPreviewName(profile, draftIcon: model.draft?.basics.icon))
-                                .font(.system(size: 20))
+                            ZStack {
+                                Image(systemName: iconPreviewName(profile, draftIcon: model.draft?.basics.icon))
+                                    .font(.system(size: 20))
+                                    .accessibilityHidden(true)
+                            }
                                 .frame(width: 24, height: 24)
+                                .accessibilityElement(children: .ignore)
                                 .accessibilityLabel("Icon preview")
                                 .accessibilityIdentifier("settings-profile-icon-preview")
                             TextField("", text: optionalBinding(\.icon), prompt: Text("SF Symbol, e.g. person.3.fill"))

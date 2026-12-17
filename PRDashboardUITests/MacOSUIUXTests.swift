@@ -24,6 +24,10 @@ final class MacOSUIUXTests: XCTestCase {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 
+    private func menuItem(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.menuItems.matching(identifier: id).firstMatch
+    }
+
     private func controlValue(_ element: XCUIElement) -> String? {
         if let text = element.value as? String { return text }
         if let number = element.value as? NSNumber { return number.stringValue }
@@ -1738,7 +1742,7 @@ final class MacOSUIUXTests: XCTestCase {
         selectSettingsPage(app, rawValue: "profiles")
 
         element(app, "settings-profiles-actions").click()
-        element(app, "settings-profiles-duplicate").click()
+        menuItem(app, "settings-profiles-duplicate").click()
         let switcher = element(app, "settings-profile-switcher")
         let duplicateID = try XCTUnwrap(waitForFieldValue(switcher, toDifferFrom: "personal-default"))
         XCTAssertNotEqual(duplicateID, "personal-default")
@@ -1747,7 +1751,7 @@ final class MacOSUIUXTests: XCTestCase {
         XCTAssertEqual((document["profiles"] as? [[String: Any]])?.count, 2)
 
         element(app, "settings-profiles-actions").click()
-        element(app, "settings-profiles-activate").click()
+        menuItem(app, "settings-profiles-activate").click()
         document = try profileDocument(at: file)
         XCTAssertEqual(document["activeProfileID"] as? String, duplicateID)
 
@@ -1764,8 +1768,8 @@ final class MacOSUIUXTests: XCTestCase {
         document = try profileDocument(at: file)
         XCTAssertEqual(document["activeProfileID"] as? String, "personal-default")
         XCTAssertEqual((document["profiles"] as? [[String: Any]])?.count, 1)
-        element(app, "settings-profiles-actions").click()
-        XCTAssertTrue(element(app, "settings-profile-switch-item-personal-default").label.contains("Active"))
+        switcher.click()
+        XCTAssertTrue(menuItem(app, "settings-profile-switch-item-personal-default").label.contains("Active"))
     }
 
     private func waitForFieldValue(_ field: XCUIElement, toBe expected: String) -> String? {
