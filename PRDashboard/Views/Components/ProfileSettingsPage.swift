@@ -1806,10 +1806,11 @@ struct ProfilesSettingsWorkspace: View {
     private func isSelectedAccent(_ name: String) -> Bool {
         let current = (model.draft?.basics.accent ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !current.isEmpty else { return false }
-        // `blue` and `#007AFF` are the same colour here, exactly as they are for automatic
-        // avoidance: the swatch that shows it reads as selected for either spelling.
-        return ProfileAccentPalette.signature(forAccent: current)
-            == ProfileAccentPalette.signature(forAccent: name)
+        // `blue` and the hex AppKit actually draws for it are the same colour here, exactly as they
+        // are for automatic avoidance: the swatch that shows it reads as selected for either
+        // spelling.
+        return !ProfileAccentPalette.signatures(forAccent: current)
+            .isDisjoint(with: ProfileAccentPalette.signatures(forAccent: name))
     }
 
     private func iconPreviewName(_ profile: Profile, draftIcon: String?) -> String {

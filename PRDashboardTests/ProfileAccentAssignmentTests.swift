@@ -13,16 +13,26 @@ final class ProfileAccentAssignmentTests: XCTestCase {
     }
 
     private func signature(of color: NSColor) -> ProfileAccentSignature? {
-        guard let srgb = color.usingColorSpace(.sRGB) else { return nil }
-        func channel(_ value: CGFloat) -> UInt8 {
-            UInt8(max(0, min(255, (value * 255).rounded())))
+        ProfileAccentPalette.signature(ofColor: color)
+    }
+
+    /// The hex a quick colour is actually painted with in the light system appearance. AppKit
+    /// decides this, not a table in the app: on this machine `systemBlue` is `#0088FF` in Aqua.
+    private func drawnHex(for accent: String) -> String {
+        let color = ProfileAccent.color(for: accent)
+        XCTAssertNotNil(color, "\(accent) is part of the vocabulary")
+        var hex = ""
+        NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance {
+            if let color, let signature = signature(of: color) {
+                hex = String(format: "#%02X%02X%02X", signature.red, signature.green, signature.blue)
+            }
         }
-        return ProfileAccentSignature(
-            red: channel(srgb.redComponent),
-            green: channel(srgb.greenComponent),
-            blue: channel(srgb.blueComponent),
-            alpha: channel(srgb.alphaComponent)
-        )
+        return hex
+    }
+
+    private func drawnSignatures(for accent: String) -> Set<ProfileAccentSignature> {
+        guard let color = ProfileAccent.color(for: accent) else { return [] }
+        return ProfileAccentPalette.drawnSignatures(of: color)
     }
 
     /// The signature of the colour the app would draw for an accent string. Named colours are
@@ -63,25 +73,28 @@ final class ProfileAccentAssignmentTests: XCTestCase {
     }
 
     func testANameAndItsHexCountAsTheSameColour() {
+        let blueHex = drawnHex(for: "blue")
+        XCTAssertFalse(blueHex.isEmpty)
         let profiles = [
-            profile("hex", accent: "#007AFF"),
+            profile("hex", accent: blueHex),
             profile("auto")
         ]
         let plan = ProfileAccentAssignment.plan(for: profiles)
 
         XCTAssertNotEqual(plan.accent(forProfileID: "auto"), "blue",
-                          "#007AFF is the canonical blue; an automatic colour must skip it")
+                          "\(blueHex) is what AppKit draws for blue; an automatic colour must skip it")
         XCTAssertEqual(plan.accent(forProfileID: "auto"), "teal")
     }
 
     func testManualAccentIsStoredTrimmedButKeepsItsSpelling() {
-        var stored = profile("manual", accent: "  #34C759 ")
+        let greenHex = drawnHex(for: "green")
+        var stored = profile("manual", accent: "  \(greenHex) ")
         stored.accent = stored.accent?.trimmingCharacters(in: .whitespacesAndNewlines)
         let plan = ProfileAccentAssignment.plan(for: [stored, profile("auto")])
 
-        XCTAssertEqual(plan.accent(forProfileID: "manual"), "#34C759")
+        XCTAssertEqual(plan.accent(forProfileID: "manual"), greenHex)
         XCTAssertNotEqual(plan.accent(forProfileID: "auto"), "green",
-                          "#34C759 is the canonical green; the automatic colour must skip it")
+                          "\(greenHex) is what AppKit draws for green; the automatic colour must skip it")
     }
 
     func testAnUnknownAccentDrawsTheSystemColourAndBlocksNothing() {
@@ -129,14 +142,52 @@ final class ProfileAccentAssignmentTests: XCTestCase {
         }
     }
 
+    func testAnAutomaticColourNeverMatchesWhatAppKitActuallyDraws() throws {
+        for name in ProfileAccentPalette.namedAccentNames {
+            let document = [profile("manual", accent: name), profile("auto")]
+            let plan = ProfileAccentAssignment.plan(for: document)
+            let assigned = try XCTUnwrap(plan.accent(forProfileID: "auto"))
+            XCTAssertTrue(
+                ProfileAccentPalette.signatures(forAccent: assigned)
+                    .isDisjoint(with: drawnSignatures(for: name)),
+                "automatic \(assigned) must not look like \(name) in either appearance"
+            )
+        }
+    }
+
+    func testTheSystemAccentFallbackOccupiesTheColourItDraws() throws {
+        let odd = profile("odd", accent: "chartreuse")
+        let auto = profile("auto")
+        let plan = ProfileAccentAssignment.plan(for: [odd, auto])
+        let assigned = try XCTUnwrap(plan.accent(forProfileID: "auto"))
+
+        XCTAssertTrue(
+            ProfileAccentPalette.signatures(forAccent: assigned)
+                .isDisjoint(with: ProfileAccentPalette.drawnSignatures(of: .controlAccentColor)),
+            "the fallback profile already draws the system accent, so automatic must not repeat it"
+        )
+    }
+
+    func testALongAutomaticListTerminatesWithDistinctColours() {
+        let count = ProfileAccentPalette.quickColorNames.count + 188
+        let profiles = (0..<count).map { profile("auto-\($0)") }
+        let plan = ProfileAccentAssignment.plan(for: profiles)
+        let accents = profiles.compactMap { plan.accent(forProfileID: $0.id) }
+
+        XCTAssertEqual(accents.count, count)
+        let signatures = accents.compactMap { ProfileAccentPalette.signature(forAccent: $0) }
+        XCTAssertEqual(Set(signatures).count, count, "the search never gives up before the window closes")
+    }
+
     // MARK: - Reproducible
 
     func testTheSameDocumentAlwaysProducesTheSamePlan() {
+        let tealHex = drawnHex(for: "teal")
         let profiles = [
             profile("a", accent: "purple"),
             profile("b"),
             profile("c"),
-            profile("d", accent: "#30B0C7")
+            profile("d", accent: tealHex)
         ]
         let first = ProfileAccentAssignment.plan(for: profiles)
         let second = ProfileAccentAssignment.plan(for: profiles)

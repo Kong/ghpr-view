@@ -23,76 +23,82 @@ enum ProfileAccentPalette {
         "orange", "red", "pink", "purple", "indigo", "brown"
     ]
 
-    /// One canonical sRGB value per name `ProfileAccent` understands. Two names may share a value
-    /// (`gray`, `grey`, `graphite` are the same colour); a profile that picks any of them occupies
-    /// that one colour.
-    static let canonicalHexByAccentName: [String: String] = [
-        "blue": "#007AFF",
-        "teal": "#30B0C7",
-        "cyan": "#32ADE6",
-        "green": "#34C759",
-        "mint": "#00C7BE",
-        "yellow": "#FFCC00",
-        "orange": "#FF9500",
-        "red": "#FF3B30",
-        "pink": "#FF2D55",
-        "purple": "#AF52DE",
-        "indigo": "#5856D6",
-        "brown": "#A2845E",
-        "gray": "#8E8E93",
-        "grey": "#8E8E93",
-        "graphite": "#8E8E93"
+    /// Every value `ProfileAccent.color(for:)` treats as a name. What the name *looks like* is asked
+    /// of AppKit, not guessed at: `systemBlue` resolves to different sRGB values per appearance and
+    /// per OS version, and occupancy has to follow the pixels the app actually draws.
+    static let namedAccentNames: Set<String> = [
+        "blue", "teal", "cyan", "green", "mint", "yellow", "orange", "red",
+        "pink", "purple", "indigo", "brown", "gray", "grey", "graphite"
     ]
 
-    /// The dark-appearance value of each system colour. A name occupies both, so a file that spells
-    /// "blue" as `#0A84FF` still blocks the name on a dark-mode machine (and vice versa).
-    private static let darkHexByAccentName: [String: String] = [
-        "blue": "#0A84FF",
-        "teal": "#40C8E0",
-        "cyan": "#64D2FF",
-        "green": "#30D158",
-        "mint": "#63E6E2",
-        "yellow": "#FFD60A",
-        "orange": "#FF9F0A",
-        "red": "#FF453A",
-        "pink": "#FF375F",
-        "purple": "#BF5AF2",
-        "indigo": "#5E5CE6",
-        "brown": "#AC8E68",
-        "gray": "#98989D",
-        "grey": "#98989D",
-        "graphite": "#98989D"
-    ]
+    /// How many generated candidates allocation tries before it stops looking for a free one. The
+    /// search must end: a pathological list that fills every candidate falls back to the next
+    /// deterministic colour instead of looping.
+    static let generatedSearchLimit = 512
 
-    /// The canonical hex of a name, or nil when the name is not part of the vocabulary.
-    static func canonicalHex(forAccentName name: String) -> String? {
-        canonicalHexByAccentName[normalized(name)]
-    }
-
-    /// A signature for a stored accent value (a name or `#RRGGBB` / `#RRGGBBAA`), or nil when the
-    /// value is empty or not a colour this build understands. Nil is also what a caller draws with
-    /// the system accent.
+    /// A single signature for a stored accent value (a name or `#RRGGBB` / `#RRGGBBAA`), or nil
+    /// when the value is empty or not a colour this build understands. A name resolves in the light
+    /// system appearance.
     static func signature(forAccent value: String?) -> ProfileAccentSignature? {
         guard let raw = value.map(normalized), !raw.isEmpty else { return nil }
-        if let canonical = canonicalHexByAccentName[raw] {
-            return signature(forHex: canonical)
+        if namedAccentNames.contains(raw) {
+            guard let color = ProfileAccent.color(for: raw) else { return nil }
+            return resolvedSignature(of: color, appearanceName: .aqua) ?? signature(ofColor: color)
         }
         return signature(forHex: raw)
     }
 
-    /// Every signature one accent spelling stands for: a name stands for both system appearances,
-    /// a hex value for itself. Planning uses this set, so a manual colour blocks the automatic
-    /// assignment whichever spelling either side uses.
+    /// Every signature one accent spelling stands for: a name stands for what AppKit draws in both
+    /// system appearances, a hex value for itself. Planning uses this set, so a manual colour blocks
+    /// the automatic assignment whichever spelling either side uses.
     static func signatures(forAccent value: String?) -> Set<ProfileAccentSignature> {
         guard let raw = value.map(normalized), !raw.isEmpty else { return [] }
-        guard let lightHex = canonicalHexByAccentName[raw] else {
-            return signature(forHex: raw).map { [$0] } ?? []
+        if namedAccentNames.contains(raw) {
+            guard let color = ProfileAccent.color(for: raw) else { return [] }
+            return drawnSignatures(of: color)
         }
+        return signature(forHex: raw).map { [$0] } ?? []
+    }
+
+    /// Every colour AppKit draws for `color` in the light and dark system appearances. The same
+    /// catalog colour has different sRGB values in each, and an automatic profile must avoid both.
+    static func drawnSignatures(of color: NSColor) -> Set<ProfileAccentSignature> {
         var signatures: Set<ProfileAccentSignature> = []
-        for hex in [lightHex, darkHexByAccentName[raw]].compactMap({ $0 }) {
-            if let signature = signature(forHex: hex) { signatures.insert(signature) }
+        for appearanceName in [NSAppearance.Name.aqua, .darkAqua] {
+            if let signature = resolvedSignature(of: color, appearanceName: appearanceName) {
+                signatures.insert(signature)
+            }
+        }
+        if signatures.isEmpty, let fallback = signature(ofColor: color) {
+            signatures.insert(fallback)
         }
         return signatures
+    }
+
+    /// The sRGB signature of a concrete colour, or nil when it cannot be converted.
+    static func signature(ofColor color: NSColor) -> ProfileAccentSignature? {
+        guard let srgb = color.usingColorSpace(.sRGB) else { return nil }
+        func channel(_ value: CGFloat) -> UInt8 {
+            UInt8(max(0, min(255, (value * 255).rounded())))
+        }
+        return ProfileAccentSignature(
+            red: channel(srgb.redComponent),
+            green: channel(srgb.greenComponent),
+            blue: channel(srgb.blueComponent),
+            alpha: channel(srgb.alphaComponent)
+        )
+    }
+
+    private static func resolvedSignature(
+        of color: NSColor,
+        appearanceName: NSAppearance.Name
+    ) -> ProfileAccentSignature? {
+        guard let appearance = NSAppearance(named: appearanceName) else { return nil }
+        var resolved: ProfileAccentSignature?
+        appearance.performAsCurrentDrawingAppearance {
+            resolved = signature(ofColor: color)
+        }
+        return resolved
     }
 
     /// The `index`-th generated colour: the golden angle walks the hue circle, so consecutive
@@ -195,14 +201,7 @@ struct ProfileAccentPlan {
         }) {
             return free
         }
-        var index = 0
-        while true {
-            let candidate = ProfileAccentPalette.generatedAccent(at: index)
-            if ProfileAccentPalette.signatures(forAccent: candidate).isDisjoint(with: occupied) {
-                return candidate
-            }
-            index += 1
-        }
+        return ProfileAccentAssignment.firstFreeGeneratedColor(in: occupied)
     }
 }
 
@@ -231,6 +230,12 @@ enum ProfileAccentAssignment {
             } else {
                 systemFallbackIDs.insert(profile.id)
             }
+        }
+
+        // A profile this build does not understand draws the system accent. That colour is on
+        // screen, so an automatic profile must not be assigned something that looks the same.
+        if !systemFallbackIDs.isEmpty {
+            occupied.formUnion(ProfileAccentPalette.drawnSignatures(of: .controlAccentColor))
         }
 
         var claimed: Set<ProfileAccentSignature> = []
@@ -279,16 +284,17 @@ enum ProfileAccentAssignment {
         }
     }
 
-    private static func firstFreeGeneratedColor(
+    fileprivate static func firstFreeGeneratedColor(
         in occupied: Set<ProfileAccentSignature>
     ) -> String {
-        var index = 0
-        while true {
+        for index in 0..<ProfileAccentPalette.generatedSearchLimit {
             let candidate = ProfileAccentPalette.generatedAccent(at: index)
             if ProfileAccentPalette.signatures(forAccent: candidate).isDisjoint(with: occupied) {
                 return candidate
             }
-            index += 1
         }
+        // Every candidate in the search window is taken. A distinguishable colour matters less than
+        // finishing, so hand back the next deterministic candidate instead of searching forever.
+        return ProfileAccentPalette.generatedAccent(at: ProfileAccentPalette.generatedSearchLimit)
     }
 }
