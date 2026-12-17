@@ -1380,6 +1380,7 @@ struct ProfilesSettingsWorkspace: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings-profiles-workspace")
         .onAppear(perform: adoptViewsDraft)
         .onChange(of: viewsModel.draft) { _ in adoptViewsDraft() }
