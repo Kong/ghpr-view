@@ -695,4 +695,235 @@ final class ProfilesServiceTests: XCTestCase {
         XCTAssertEqual(landed.badgePolicy?.includeViewIds, [], "and contributes no badge")
         XCTAssertEqual(landed.teamContext, team.teamContext)
     }
+
+    // MARK: - profile_apply / import --revision (#83)
+
+    private func packageText(for profile: Profile) throws -> String {
+        let data = try ProfilesCodec.encode(
+            ProfileStore.Package(
+                schemaVersion: 2,
+                exportedAt: now,
+                sourceProfileID: profile.id,
+                profile: ProfileStore.Package.Payload(profile)
+            )
+        )
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The revision on `profile_import` is optional; when the CLI sends one it reaches the same
+    /// lock and CAS as every other write. A stale pin is a conflict before anything is added, the
+    /// bytes stay identical and the app is not told a write happened.
+    func testImportWithAStaleRevisionAddsNothingKeepsTheBytesAndDoesNotRefresh() throws {
+        let store = store()
+        _ = try seed(document(), store: store)
+        let exported = respond(
+            LocalAPIRequest(command: .profileExport, profileID: "team-kong"),
+            store: store
+        )
+        let package = try XCTUnwrap(exported.package)
+        let before = store.snapshot()
+        let bytesBefore = try Data(contentsOf: directory.appendingPathComponent(ProfilesDocument.fileName))
+        var adopted: [UInt64] = []
+
+        let stale = ProfilesService.respond(
+            to: LocalAPIRequest(
+                command: .profileImport,
+                expectedRevision: before.revision &+ 1,
+                package: package
+            ),
+            command: .profileImport,
+            store: store,
+            prs: { self.collection(openSetComplete: true) },
+            now: now,
+            onProfilesWritten: { adopted.append($0.revision) }
+        )
+
+        XCTAssertFalse(stale.ok)
+        XCTAssertEqual(stale.error?.code, LocalAPIErrorCode.profileRevisionConflict.rawValue)
+        XCTAssertEqual(stale.error?.details?.revision, before.revision)
+        XCTAssertEqual(store.snapshot().document.profiles.map(\.id), ["personal-default", "team-kong"])
+        XCTAssertEqual(
+            try Data(contentsOf: directory.appendingPathComponent(ProfilesDocument.fileName)),
+            bytesBefore
+        )
+        XCTAssertTrue(adopted.isEmpty, "a refused import must not make Settings refresh")
+
+        let accepted = ProfilesService.respond(
+            to: LocalAPIRequest(
+                command: .profileImport,
+                expectedRevision: before.revision,
+                package: package
+            ),
+            command: .profileImport,
+            store: store,
+            prs: { self.collection(openSetComplete: true) },
+            now: now,
+            onProfilesWritten: { adopted.append($0.revision) }
+        )
+        XCTAssertTrue(accepted.ok, accepted.error?.message ?? "")
+        XCTAssertEqual(accepted.importedProfileID, "team-kong-imported")
+        XCTAssertEqual(adopted, [try XCTUnwrap(accepted.profiles).revision])
+        XCTAssertEqual(adopted.first, store.revision())
+    }
+
+    func testApplyRequiresAPinnedRevisionATargetAndAPackage() throws {
+        let store = store()
+        let revision = try seed(document(), store: store)
+        let text = try packageText(for: try XCTUnwrap(store.snapshot().document.profile(id: "team-kong")))
+
+        let noRevision = respond(
+            LocalAPIRequest(command: .profileApply, profileID: "team-kong", package: text),
+            store: store
+        )
+        XCTAssertFalse(noRevision.ok)
+        XCTAssertEqual(noRevision.error?.code, LocalAPIErrorCode.invalidRequest.rawValue)
+
+        let noID = respond(
+            LocalAPIRequest(command: .profileApply, expectedRevision: revision, package: text),
+            store: store
+        )
+        XCTAssertFalse(noID.ok)
+        XCTAssertEqual(noID.error?.code, LocalAPIErrorCode.invalidRequest.rawValue)
+
+        let noPackage = respond(
+            LocalAPIRequest(
+                command: .profileApply,
+                profileID: "team-kong",
+                expectedRevision: revision
+            ),
+            store: store
+        )
+        XCTAssertFalse(noPackage.ok)
+        XCTAssertEqual(noPackage.error?.code, LocalAPIErrorCode.invalidRequest.rawValue)
+    }
+
+    /// A dry run answers with the same `changed` a real write would report, does not move the file
+    /// and does not call `onProfilesWritten`; the real write then lands, moves the revision and
+    /// refreshes Settings exactly once.
+    func testApplyDryRunIsSideEffectFreeAndAChangedWriteRefreshesSettingsOnce() throws {
+        let store = store()
+        _ = try seed(document(), store: store)
+        let before = store.snapshot()
+        var edited = try XCTUnwrap(before.document.profile(id: "team-kong"))
+        edited.name = "Kong Platform"
+        edited.views = [SavedViewDefinition(id: "review-queue", name: "Review queue", kind: .search)]
+        edited.defaultBlockerRules.staleHours = 6
+        let text = try packageText(for: edited)
+        var adopted: [UInt64] = []
+
+        let dry = ProfilesService.respond(
+            to: LocalAPIRequest(
+                command: .profileApply,
+                profileID: "team-kong",
+                expectedRevision: before.revision,
+                package: text,
+                dryRun: true
+            ),
+            command: .profileApply,
+            store: store,
+            prs: { self.collection(openSetComplete: true) },
+            now: now,
+            onProfilesWritten: { adopted.append($0.revision) }
+        )
+        XCTAssertTrue(dry.ok, dry.error?.message ?? "")
+        XCTAssertEqual(dry.changed, true)
+        XCTAssertEqual(dry.profiles?.revision, before.revision)
+        XCTAssertTrue(adopted.isEmpty, "a dry run must not refresh anything")
+        XCTAssertEqual(store.snapshot().document.profile(id: "team-kong")?.name, "Kong")
+
+        let write = ProfilesService.respond(
+            to: LocalAPIRequest(
+                command: .profileApply,
+                profileID: "team-kong",
+                expectedRevision: before.revision,
+                package: text
+            ),
+            command: .profileApply,
+            store: store,
+            prs: { self.collection(openSetComplete: true) },
+            now: now,
+            onProfilesWritten: { adopted.append($0.revision) }
+        )
+        XCTAssertTrue(write.ok, write.error?.message ?? "")
+        XCTAssertEqual(write.changed, true)
+        let written = try XCTUnwrap(write.profiles)
+        XCTAssertNotEqual(written.revision, before.revision)
+        XCTAssertEqual(written.activeProfileID, "personal-default", "apply does not switch")
+        XCTAssertEqual(adopted, [written.revision])
+        let landed = try XCTUnwrap(store.snapshot().document.profile(id: "team-kong"))
+        XCTAssertEqual(landed.name, "Kong Platform")
+        XCTAssertEqual(landed.views, edited.views)
+        XCTAssertEqual(landed.defaultBlockerRules.staleHours, 6)
+        XCTAssertEqual(landed.teamContext, edited.teamContext)
+
+        // Applying the same package again against the new revision is a no-op: nothing written,
+        // no revision move and no Settings refresh.
+        let again = ProfilesService.respond(
+            to: LocalAPIRequest(
+                command: .profileApply,
+                profileID: "team-kong",
+                expectedRevision: written.revision,
+                package: text
+            ),
+            command: .profileApply,
+            store: store,
+            prs: { self.collection(openSetComplete: true) },
+            now: now,
+            onProfilesWritten: { adopted.append($0.revision) }
+        )
+        XCTAssertTrue(again.ok, again.error?.message ?? "")
+        XCTAssertEqual(again.changed, false)
+        XCTAssertEqual(again.profiles?.revision, written.revision)
+        XCTAssertEqual(adopted, [written.revision], "an unchanged apply does not refresh again")
+    }
+
+    func testApplyWithAStaleRevisionIsAConflictAndNeverCallsBack() throws {
+        let store = store()
+        let revision = try seed(document(), store: store)
+        let text = try packageText(for: try XCTUnwrap(store.snapshot().document.profile(id: "team-kong")))
+        let bytesBefore = try Data(contentsOf: directory.appendingPathComponent(ProfilesDocument.fileName))
+        var adopted: [UInt64] = []
+
+        let stale = ProfilesService.respond(
+            to: LocalAPIRequest(
+                command: .profileApply,
+                profileID: "team-kong",
+                expectedRevision: revision &+ 1,
+                package: text
+            ),
+            command: .profileApply,
+            store: store,
+            prs: { self.collection(openSetComplete: true) },
+            now: now,
+            onProfilesWritten: { adopted.append($0.revision) }
+        )
+        XCTAssertFalse(stale.ok)
+        XCTAssertEqual(stale.error?.code, LocalAPIErrorCode.profileRevisionConflict.rawValue)
+        XCTAssertEqual(stale.error?.details?.revision, revision)
+        XCTAssertTrue(adopted.isEmpty)
+        XCTAssertEqual(
+            try Data(contentsOf: directory.appendingPathComponent(ProfilesDocument.fileName)),
+            bytesBefore
+        )
+    }
+
+    func testApplyToAnUnknownProfileIsProfileNotFound() throws {
+        let store = store()
+        let revision = try seed(document(), store: store)
+        var ghost = Profile(id: "ghost", name: "Ghost", kind: .personal)
+        ghost.name = "Ghost"
+        let text = try packageText(for: ghost)
+
+        let response = respond(
+            LocalAPIRequest(
+                command: .profileApply,
+                profileID: "ghost",
+                expectedRevision: revision,
+                package: text
+            ),
+            store: store
+        )
+        XCTAssertFalse(response.ok)
+        XCTAssertEqual(response.error?.code, LocalAPIErrorCode.profileNotFound.rawValue)
+    }
 }

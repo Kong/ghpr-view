@@ -100,7 +100,7 @@ enum GHPRCLI {
       snapshot    Print the current app snapshot
       contract    Inspect or export Extension Platform contracts
       skill       Scaffold, validate, test, preview, install, or pack a Skill
-      profile     List, switch, create, edit, import or export profiles
+      profile     List, switch, create, edit, import, export or apply profiles
       team        Team Ops: review load and bottlenecks
     Options:
       --json                      Print JSON
@@ -486,6 +486,14 @@ enum GHPRCLI {
         let socketPath: String
         do {
             let extracted = try SavedViewCLI.extractSocketOption(from: arguments)
+            // Asking a family for help is a question about the CLI, not a request to the app:
+            // it prints the usage, exits 0 and never opens the socket, whether or not PRDashboard
+            // is running. An agent's first move is `ghpr profile --help`; failing that with a
+            // usage error would look like the command family does not exist.
+            if extracted.arguments.contains("-h") || extracted.arguments.contains("--help") {
+                stdout(ProfileCLI.usage)
+                return GHPRCLIExitCode.success.rawValue
+            }
             command = try ProfileCLI.parse(family: family, arguments: extracted.arguments)
             socketPath = extracted.path ?? LocalSocketPath.resolvedPath(environment: environment)
         } catch let error as ProfileCLIError {
@@ -502,7 +510,10 @@ enum GHPRCLI {
             // `profile import` reads the package before it speaks: the socket carries text, and a
             // half-read file must fail here rather than as a request with no package.
             var packageText: String?
-            if case .importPackage(let path, _) = command {
+            if case .importPackage(let path, _, _) = command {
+                packageText = try readPackage(path: path)
+            }
+            if case .apply(let path, _, _, _, _) = command {
                 packageText = try readPackage(path: path)
             }
             // A create or edit without `--revision` asked to apply to what is current, so one read

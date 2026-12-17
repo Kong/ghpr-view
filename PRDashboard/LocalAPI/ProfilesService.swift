@@ -62,6 +62,9 @@ enum ProfilesService {
         case .profileImport:
             return importPackage(request, store: store, now: now, onWritten: onProfilesWritten)
 
+        case .profileApply:
+            return apply(request, store: store, now: now, onWritten: onProfilesWritten)
+
         case .profileExport:
             return export(request, store: store)
 
@@ -283,11 +286,59 @@ enum ProfilesService {
             return .failure(code: .invalidRequest, message: "package is not valid UTF-8.")
         }
         do {
-            let (snapshot, importedID, _) = try store.importProfile(data)
+            // `--revision N` pins the import to the document the caller read: a stale pin is a
+            // conflict before a profile is added, and the file, bytes and callbacks are untouched.
+            // An absent revision keeps the old append-only behaviour.
+            let (snapshot, importedID, _) = try store.importProfile(
+                data,
+                expectedRevision: request.expectedRevision
+            )
             onWritten(snapshot)
             return .success(
                 profiles: payload(from: snapshot, now: now),
                 importedProfileID: importedID
+            )
+        } catch {
+            return failure(for: error)
+        }
+    }
+
+    /// Whole-profile edit from an exported package. The revision is mandatory: an agent applies
+    /// a configuration it showed the person, and that preview belongs to one revision. `dryRun`
+    /// runs the same lock and validation and reports `changed` without writing or calling
+    /// `onProfilesWritten`; a write that changed nothing does not call it either.
+    private static func apply(
+        _ request: LocalAPIRequest,
+        store: ProfileStore,
+        now: Date,
+        onWritten: (ProfilesSnapshot) -> Void
+    ) -> LocalAPIResponse {
+        guard let revision = request.expectedRevision else {
+            return .failure(
+                code: .invalidRequest,
+                message: "profile_apply requires expectedRevision: read the current revision first."
+            )
+        }
+        guard let id = request.profileID else {
+            return .failure(code: .invalidRequest, message: "profile_apply requires profileID.")
+        }
+        guard let text = request.package else {
+            return .failure(code: .invalidRequest, message: "profile_apply requires package.")
+        }
+        guard let data = text.data(using: .utf8) else {
+            return .failure(code: .invalidRequest, message: "package is not valid UTF-8.")
+        }
+        let dryRun = request.dryRun ?? false
+        do {
+            let (snapshot, changed) = try store.applyProfile(
+                data, id: id, expectedRevision: revision, dryRun: dryRun
+            )
+            if changed && !dryRun {
+                onWritten(snapshot)
+            }
+            return .success(
+                profiles: payload(from: snapshot, now: now),
+                changed: changed
             )
         } catch {
             return failure(for: error)
@@ -550,6 +601,10 @@ enum ProfilesService {
                 return "the profile package is schema \(found), newer than this build supports"
             case .cannotImportOverDefaultProfile:
                 return "the default personal profile cannot be imported"
+            case .identityMismatch(let target, let package):
+                return "the package is for '\(package)', not '\(target)'"
+            case .kindIsIdentity(let id, let current, let package):
+                return "'\(id)' is \(current.rawValue); apply cannot change it to \(package.rawValue)"
             }
         }.joined(separator: "; ")
     }
@@ -589,6 +644,10 @@ enum ProfilesService {
                 return String(localized: "the profile package is schema \(found), newer than this build supports")
             case .cannotImportOverDefaultProfile:
                 return String(localized: "the default personal profile cannot be imported")
+            case .identityMismatch(let target, let package):
+                return String(localized: "the package is for '\(package)', not '\(target)'")
+            case .kindIsIdentity(let id, let current, let package):
+                return String(localized: "'\(id)' is \(current.rawValue); apply cannot change it to \(package.rawValue)")
             }
         }.joined(separator: "; ")
     }

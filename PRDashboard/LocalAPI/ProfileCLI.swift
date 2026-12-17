@@ -38,7 +38,18 @@ enum ProfileCLICommand: Equatable, Sendable {
         json: Bool
     )
     /// `ghpr profile import <path|->`. The path is read by the executor; parsing stays pure.
-    case importPackage(path: String, json: Bool)
+    case importPackage(path: String, expectedRevision: UInt64?, json: Bool)
+    /// `ghpr profile apply <path|-> --id <id> --revision N [--dry-run] [--json]`. Replaces the
+    /// whole configuration of one profile from the package `export` produces. The revision is
+    /// mandatory and never inferred or retried: the caller showed the person a preview of this
+    /// configuration against one revision, and that is the only state it may land on.
+    case apply(
+        path: String,
+        profileID: String,
+        expectedRevision: UInt64,
+        dryRun: Bool,
+        json: Bool
+    )
     case export(profileID: String, output: String?, json: Bool)
 }
 
@@ -63,7 +74,8 @@ enum ProfileCLI {
     ghpr profile edit <profile-id> [--name <name>] [--icon X] [--accent #RRGGBB]
                       [--notification-mode normal|focus_mute] [--revision N] [--json]
     ghpr profile export <profile-id> [--output <path|->] [--json]
-    ghpr profile import <path|-> [--json]
+    ghpr profile import <path|-> [--revision N] [--json]
+    ghpr profile apply <path|-> --id <profile-id> --revision N [--dry-run] [--json]
     ghpr team load [--json]
     ghpr team bottlenecks [--json]
     """
@@ -88,6 +100,8 @@ enum ProfileCLI {
             return try parseExport(rest)
         case ("profile", "import"):
             return try parseImport(rest)
+        case ("profile", "apply"):
+            return try parseApply(rest)
         case ("team", "load"):
             return .teamLoad(json: try parseJSONFlag(rest, context: "team load"))
         case ("team", "bottlenecks"):
@@ -316,14 +330,80 @@ enum ProfileCLI {
             throw ProfileCLIError.usage("profile import requires a path, or - for stdin.\n\n\(usage)")
         }
         rest.removeFirst()
+        var revision: UInt64?
         var json = false
-        for argument in rest {
-            guard argument == "--json" else {
-                throw ProfileCLIError.usage("Unknown option for profile import: \(argument)")
+        while let flag = rest.first {
+            rest.removeFirst()
+            switch flag {
+            case "--json":
+                json = true
+            case "--revision":
+                guard let raw = rest.first else {
+                    throw ProfileCLIError.usage("--revision requires a value")
+                }
+                rest.removeFirst()
+                guard let parsed = UInt64(raw) else {
+                    throw ProfileCLIError.usage("--revision requires a non-negative number")
+                }
+                revision = parsed
+            default:
+                throw ProfileCLIError.usage("Unknown option for profile import: \(flag)")
             }
-            json = true
         }
-        return .importPackage(path: path, json: json)
+        return .importPackage(path: path, expectedRevision: revision, json: json)
+    }
+
+    private static func parseApply(_ arguments: [String]) throws -> ProfileCLICommand {
+        var rest = arguments
+        guard let path = rest.first, !path.hasPrefix("--") else {
+            throw ProfileCLIError.usage("profile apply requires a path, or - for stdin.\n\n\(usage)")
+        }
+        rest.removeFirst()
+        var id: String?
+        var revision: UInt64?
+        var dryRun = false
+        var json = false
+        func value(for flag: String) throws -> String {
+            guard let next = rest.first else {
+                throw ProfileCLIError.usage("\(flag) requires a value")
+            }
+            rest.removeFirst()
+            return next
+        }
+        while let flag = rest.first {
+            rest.removeFirst()
+            switch flag {
+            case "--json":
+                json = true
+            case "--dry-run":
+                dryRun = true
+            case "--id":
+                id = try value(for: flag)
+            case "--revision":
+                let raw = try value(for: flag)
+                guard let parsed = UInt64(raw) else {
+                    throw ProfileCLIError.usage("--revision requires a non-negative number")
+                }
+                revision = parsed
+            default:
+                throw ProfileCLIError.usage("Unknown option for profile apply: \(flag)")
+            }
+        }
+        guard let id, !id.isEmpty else {
+            throw ProfileCLIError.usage("profile apply requires --id.\n\n\(usage)")
+        }
+        guard let revision else {
+            throw ProfileCLIError.usage(
+                "profile apply requires --revision: the revision the preview was made against.\n\n\(usage)"
+            )
+        }
+        return .apply(
+            path: path,
+            profileID: id,
+            expectedRevision: revision,
+            dryRun: dryRun,
+            json: json
+        )
     }
 
     // MARK: - Request mapping
@@ -366,8 +446,20 @@ enum ProfileCLI {
                 profileAccent: accent,
                 profileNotificationMode: mode?.rawValue
             )
-        case .importPackage:
-            return LocalAPIRequest(command: .profileImport, package: packageText)
+        case .importPackage(_, let expectedRevision, _):
+            return LocalAPIRequest(
+                command: .profileImport,
+                expectedRevision: expectedRevision,
+                package: packageText
+            )
+        case .apply(_, let profileID, let expectedRevision, let dryRun, _):
+            return LocalAPIRequest(
+                command: .profileApply,
+                profileID: profileID,
+                expectedRevision: expectedRevision,
+                package: packageText,
+                dryRun: dryRun ? true : nil
+            )
         case .export(let id, _, _):
             return LocalAPIRequest(command: .profileExport, profileID: id)
         }
@@ -404,8 +496,16 @@ enum ProfileCLI {
             return try renderWritten(response, id: id, verb: "Created", json: json)
         case .edit(let id, _, _, _, _, _, let json):
             return try renderWritten(response, id: id, verb: "Updated", json: json)
-        case .importPackage(_, let json):
+        case .importPackage(_, _, let json):
             return try renderImport(response, json: json)
+        case .apply(_, let profileID, let expectedRevision, let dryRun, let json):
+            return try renderApply(
+                response,
+                profileID: profileID,
+                expectedRevision: expectedRevision,
+                dryRun: dryRun,
+                json: json
+            )
         case .export(_, _, let json):
             return try renderExport(response, json: json)
         }
@@ -445,6 +545,36 @@ enum ProfileCLI {
         }
         if json { return try encodeJSON(["package": package]) }
         return package
+    }
+
+    /// A dry run and a write share the `changed` answer: "valid, nothing would change" is the
+    /// fact a person confirming a preview needs before saying yes, and a write that changed
+    /// nothing says so instead of claiming it applied something.
+    private static func renderApply(
+        _ response: LocalAPIResponse,
+        profileID: String,
+        expectedRevision: UInt64,
+        dryRun: Bool,
+        json: Bool
+    ) throws -> String {
+        let payload = try profilesPayload(response)
+        guard let changed = response.changed else {
+            throw SavedViewCLI.SavedViewCLIRenderError.missingPayload("changed")
+        }
+        if json {
+            var object = try profilesJSONObject(payload)
+            object["changed"] = changed
+            object["dryRun"] = dryRun
+            return try encodeJSON(object)
+        }
+        if dryRun {
+            let verdict = changed ? "would change" : "already matches"
+            return "Dry run: \(profileID) is valid, \(verdict) (revision \(payload.revision), expected \(expectedRevision)). Nothing written."
+        }
+        if changed {
+            return "Applied \(profileID) (revision \(payload.revision))."
+        }
+        return "\(profileID) already matches the package (revision \(payload.revision)). Nothing written."
     }
 
     private static func renderList(_ response: LocalAPIResponse, json: Bool) throws -> String {

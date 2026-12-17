@@ -599,6 +599,26 @@ final class ProfileStore {
         extrasTransform: (ProfileJSONExtras, ProfilesDocument, ProfilesDocument) -> ProfileJSONExtras = { extras, _, _ in extras },
         _ body: (ProfilesDocument, ProfilesSnapshot) throws -> ProfilesDocument
     ) throws -> ProfilesSnapshot {
+        try mutateReportingChange(
+            expectedRevision: expectedRevision,
+            materialiseWithoutChange: materialiseWithoutChange,
+            dryRun: false,
+            extrasTransform: extrasTransform,
+            body
+        ).snapshot
+    }
+
+    /// The body of every write, plus the one caller that must not write: `applyProfile --dry-run`.
+    /// `dryRun` runs the lock, the revision check and the whole validation, then stops before the
+    /// file is touched and reports whether the candidate differs from what is on disk. Running the
+    /// same code is what makes a dry run answer about the write that would really happen.
+    private func mutateReportingChange(
+        expectedRevision: UInt64?,
+        materialiseWithoutChange: Bool,
+        dryRun: Bool,
+        extrasTransform: (ProfileJSONExtras, ProfilesDocument, ProfilesDocument) -> ProfileJSONExtras = { extras, _, _ in extras },
+        _ body: (ProfilesDocument, ProfilesSnapshot) throws -> ProfilesDocument
+    ) throws -> (snapshot: ProfilesSnapshot, changed: Bool) {
         lock.lock()
         defer { lock.unlock() }
         try acquireFileLock(shared: false)
@@ -619,6 +639,8 @@ final class ProfileStore {
 
         let base = current.document
         var next = try validated(try body(base, current))
+        let contentChanged = !contentEqual(next, base)
+        if dryRun { return (current, contentChanged) }
 
         // Store-owned timestamps. `createdAt` is preserved for anything already on disk and only
         // minted for a profile that did not exist; `updatedAt` moves only when the *content*
@@ -651,7 +673,7 @@ final class ProfileStore {
             // The values are already right. What that means depends on who asked:
             // an explicit save may still need to create the file (first migration), a `use` of the
             // already-active profile must not.
-            guard !fileExists, materialiseWithoutChange else { return current }
+            guard !fileExists, materialiseWithoutChange else { return (current, false) }
         }
 
         if !fileExists {
@@ -660,7 +682,7 @@ final class ProfileStore {
         let extras = extrasTransform(current.extras, base, next)
         let written = try write(next, replacing: read, extras: extras)
         if !fileExists { NotificationCenter.default.post(name: Self.didMaterialiseNotification, object: nil) }
-        return written
+        return (written, true)
     }
 
     private func write(
@@ -844,7 +866,8 @@ final class ProfileStore {
     /// grave.
     @discardableResult
     func importProfile(
-        _ data: Data
+        _ data: Data,
+        expectedRevision: UInt64? = nil
     ) throws -> (snapshot: ProfilesSnapshot, importedID: String, replacedRevision: UInt64) {
         let package: Package
         do {
@@ -877,7 +900,7 @@ final class ProfileStore {
         var replacedRevision: UInt64 = 0
         let snapshot: ProfilesSnapshot
         do {
-            snapshot = try mutate(expectedRevision: nil, materialiseWithoutChange: true) { document, current in
+            snapshot = try mutate(expectedRevision: expectedRevision, materialiseWithoutChange: true) { document, current in
                 // The revision this import is about to replace, read under the same lock as the
                 // write. A Settings window uses it to tell its other page "this was this window's
                 // write", instead of letting that page call the move an outside edit.
@@ -901,6 +924,84 @@ final class ProfileStore {
         }
         let importedID = snapshot.document.profiles.last?.id ?? imported.id
         return (snapshot, importedID, replacedRevision)
+    }
+
+    // MARK: - Apply (§2.7 package shape, used as an edit)
+
+    /// Replace an existing profile's configuration from an exported package, under the same lock
+    /// and compare-and-swap as every other write.
+    ///
+    /// The package is the editable form of `exportPackage`: name, icon, accent, views, badge
+    /// policy, blocker rules, notification mode, inactive behaviour and team context all move
+    /// together. What identifies the profile does not: the target is the id the caller named, its
+    /// kind must still be the one it was created with, its timestamps stay store-owned, and
+    /// `activeProfileID` is never touched. A package built for another profile is refused rather
+    /// than applied to this one: its name and contents describe that profile, not this one.
+    ///
+    /// `dryRun` runs the same lock, revision check and validation and stops before writing.
+    /// Returns the snapshot that resulted (the untouched current one for a dry run) and whether
+    /// the candidate differs from the document that was read. A write that changes nothing does
+    /// not touch the file.
+    @discardableResult
+    func applyProfile(
+        _ data: Data,
+        id: String,
+        expectedRevision: UInt64,
+        dryRun: Bool = false
+    ) throws -> (snapshot: ProfilesSnapshot, changed: Bool) {
+        let package: Package
+        do {
+            package = try ProfilesCodec.decode(package: data)
+        } catch {
+            throw ProfilesStoreError.importRejected([.unreadablePackage])
+        }
+        guard package.schemaVersion <= Package.currentVersion else {
+            throw ProfilesStoreError.importRejected(
+                [.unsupportedPackageVersion(found: package.schemaVersion)]
+            )
+        }
+        guard package.profile.id == id else {
+            throw ProfilesStoreError.importRejected(
+                [.identityMismatch(target: id, package: package.profile.id)]
+            )
+        }
+        let payload = package.profile
+        return try mutateReportingChange(
+            expectedRevision: expectedRevision,
+            materialiseWithoutChange: false,
+            dryRun: dryRun
+        ) { current, _ in
+            guard let index = current.profiles.firstIndex(where: { $0.id == id }) else {
+                throw ProfilesStoreError.unknownProfile(id)
+            }
+            let existing = current.profiles[index]
+            // `kind` decides what the profile *is* (personal vs team); switching it would turn a
+            // personal setup into a team one in place. Changing kind is create + delete.
+            guard payload.kind == existing.kind else {
+                throw ProfilesStoreError.invalidProfile(
+                    [.kindIsIdentity(id: id, current: existing.kind, package: payload.kind)]
+                )
+            }
+            // Same rule an edit follows: a name the caller did not change is never re-judged
+            // (older files may share one), but a new name cannot collide with another profile.
+            if payload.name != existing.name,
+               current.profiles.contains(where: { $0.id != id && $0.name == payload.name }) {
+                throw ProfilesStoreError.invalidProfile([.duplicateName(payload.name)])
+            }
+            var next = current
+            var updated = existing
+            updated.name = payload.name
+            updated.icon = payload.icon
+            updated.accent = payload.accent
+            updated.views = payload.views
+            updated.badgePolicy = payload.badgePolicy
+            updated.defaultBlockerRules = payload.defaultBlockerRules
+            updated.notificationMode = payload.notificationMode
+            updated.inactiveBehavior = payload.inactiveBehavior
+            updated.teamContext = payload.teamContext
+            next.profiles[index] = updated
+            return next
+        }
     }
 
     private static func uniqueDuplicateIdentifier(base: String, taken: Set<String>) -> String {
@@ -1004,6 +1105,10 @@ enum ProfileViolation: Equatable, Sendable {
     case unreadablePackage
     case unsupportedPackageVersion(found: Int)
     case cannotImportOverDefaultProfile
+    /// `apply` named a target and handed it a package that was built for a different profile.
+    case identityMismatch(target: String, package: String)
+    /// `apply` cannot turn a personal profile into a team one (or back) in place.
+    case kindIsIdentity(id: String, current: ProfileKind, package: ProfileKind)
 }
 
 enum ProfilesStoreError: Error, Equatable {

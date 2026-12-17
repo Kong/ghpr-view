@@ -27,6 +27,9 @@ enum LocalAPICommand: String, CaseIterable, Codable {
     case profileUpdate = "profile_update"
     case profileImport = "profile_import"
     case profileExport = "profile_export"
+    /// Phase 4 (#81). Whole-profile apply: the editable form of an exported package, written
+    /// through the same lock and compare-and-swap as every other profile write.
+    case profileApply = "profile_apply"
     case teamLoad = "team_load"
     case teamBottlenecks = "team_bottlenecks"
 }
@@ -38,7 +41,8 @@ extension LocalAPICommand {
         switch self {
         case .viewsList, .viewQuery, .milestoneSummary, .prsSearch, .viewDigest: return true
         case .ping, .snapshot, .pr, .importReview, .profilesList, .profileUse, .teamLoad,
-             .teamBottlenecks, .profileCreate, .profileUpdate, .profileImport, .profileExport:
+             .teamBottlenecks, .profileCreate, .profileUpdate, .profileImport, .profileExport,
+             .profileApply:
             return false
         }
     }
@@ -50,7 +54,7 @@ extension LocalAPICommand {
     var isProfileCommand: Bool {
         switch self {
         case .profilesList, .profileUse, .profileCreate, .profileUpdate, .profileImport,
-             .profileExport:
+             .profileExport, .profileApply:
             return true
         default: return false
         }
@@ -70,7 +74,7 @@ extension LocalAPICommand {
         case .snapshot, .pr, .viewsList, .viewQuery, .milestoneSummary, .prsSearch, .viewDigest:
             return true
         case .ping, .importReview, .profilesList, .profileUse, .profileCreate, .profileUpdate,
-             .profileImport, .profileExport, .teamLoad, .teamBottlenecks:
+             .profileImport, .profileExport, .profileApply, .teamLoad, .teamBottlenecks:
             return false
         }
     }
@@ -117,6 +121,8 @@ struct LocalAPIRequest: Codable, Equatable {
     let profileMembers: [String]?
     /// A whole `.ghpr-profile.json` package, as the text the caller read from a file.
     let package: String?
+    /// `profile_apply` only: validate and report without writing. Absent means write.
+    let dryRun: Bool?
 
     init(
         command: LocalAPICommand,
@@ -143,7 +149,8 @@ struct LocalAPIRequest: Codable, Equatable {
         profileAccent: String? = nil,
         profileNotificationMode: String? = nil,
         profileMembers: [String]? = nil,
-        package: String? = nil
+        package: String? = nil,
+        dryRun: Bool? = nil
     ) {
         self.init(
             command: command.rawValue,
@@ -170,7 +177,8 @@ struct LocalAPIRequest: Codable, Equatable {
             profileAccent: profileAccent,
             profileNotificationMode: profileNotificationMode,
             profileMembers: profileMembers,
-            package: package
+            package: package,
+            dryRun: dryRun
         )
     }
 
@@ -199,7 +207,8 @@ struct LocalAPIRequest: Codable, Equatable {
         profileAccent: String? = nil,
         profileNotificationMode: String? = nil,
         profileMembers: [String]? = nil,
-        package: String? = nil
+        package: String? = nil,
+        dryRun: Bool? = nil
     ) {
         self.command = command
         self.repository = repository
@@ -226,6 +235,7 @@ struct LocalAPIRequest: Codable, Equatable {
         self.profileNotificationMode = profileNotificationMode
         self.profileMembers = profileMembers
         self.package = package
+        self.dryRun = dryRun
     }
 }
 
@@ -369,6 +379,9 @@ struct LocalAPIResponse: Codable, Equatable {
     let package: String?
     /// The id the import actually landed on, after any collision suffix.
     let importedProfileID: String?
+    /// `profile_apply` only: whether the package differs from the profile already on disk. A
+    /// dry run reports it without writing; a write with `changed == false` did not touch the file.
+    let changed: Bool?
     let error: LocalAPIErrorPayload?
 
     static func success(
@@ -383,7 +396,8 @@ struct LocalAPIResponse: Codable, Equatable {
         profiles: LocalAPIProfilesPayload? = nil,
         team: LocalAPITeamPayload? = nil,
         package: String? = nil,
-        importedProfileID: String? = nil
+        importedProfileID: String? = nil,
+        changed: Bool? = nil
     ) -> LocalAPIResponse {
         LocalAPIResponse(
             schemaVersion: LocalAPIProtocol.schemaVersion,
@@ -400,6 +414,7 @@ struct LocalAPIResponse: Codable, Equatable {
             team: team,
             package: package,
             importedProfileID: importedProfileID,
+            changed: changed,
             error: nil
         )
     }
@@ -424,6 +439,7 @@ struct LocalAPIResponse: Codable, Equatable {
             team: nil,
             package: nil,
             importedProfileID: nil,
+            changed: nil,
             error: LocalAPIErrorPayload(code: code.rawValue, message: message, details: details)
         )
     }
@@ -507,7 +523,7 @@ enum LocalAPIHandler {
             }
             return savedViewsProvider(request, command)
         case .profilesList, .profileUse, .profileCreate, .profileUpdate, .profileImport,
-             .profileExport, .teamLoad, .teamBottlenecks:
+             .profileExport, .profileApply, .teamLoad, .teamBottlenecks:
             // Phase 2. Same stance as Saved Views: when this build cannot answer, say so
             // structurally instead of returning a shape that looks successful and empty.
             guard let profilesProvider else {
