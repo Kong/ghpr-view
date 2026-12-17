@@ -987,6 +987,26 @@ final class MacOSUIUXTests: XCTestCase {
         return (unpin, "Pin")
     }
 
+    /// The scrolling form that holds the open editor. `scrollViews.firstMatch` is the Settings
+    /// sidebar, whose frame is what a manual scroll then moves — the editor stays where it was.
+    private func editorForm(_ app: XCUIApplication) -> XCUIElement {
+        let containing = app.scrollViews
+            .containing(.any, identifier: "settings-view-editor-name").firstMatch
+        if containing.exists { return containing }
+        return app.scrollViews.element(boundBy: max(app.scrollViews.count - 1, 0))
+    }
+
+    /// Scrolls the form until `element` can receive a click. A click synthesized at the frame of
+    /// an element scrolled out of view lands on whatever is on screen at those coordinates.
+    @discardableResult
+    private func scrollIntoView(_ element: XCUIElement, in form: XCUIElement,
+                                attempts: Int = 6) -> Bool {
+        for _ in 0..<attempts where !element.isHittable {
+            form.scroll(byDeltaX: 0, deltaY: -250)
+        }
+        return element.isHittable
+    }
+
     /// Save writes the Views page's draft to the profiles directory the test handed the app.
     func testViewsSaveWritesTheDraftToItsOwnDirectory() throws {
         let dir = try profilesDirectory("save")
@@ -1121,6 +1141,14 @@ final class MacOSUIUXTests: XCTestCase {
         XCTAssertNotEqual(shortcutBefore, "\u{2318}1", "All keeps ⌘1")
 
         element(first, "settings-window-save").click()
+        // Separate the write from the reload: if the unpin never reached the file, a restart that
+        // shows Unpin again is not evidence about what a restart reads.
+        let file = dir.appendingPathComponent("profiles.json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path),
+            "Save has to write the profiles file before the restart can be judged")
+        let savedView = try view("builtin-authored", in: profileDocument(at: file))
+        XCTAssertEqual((savedView["display"] as? [String: Any])?["pinToMenuBar"] as? Bool, false,
+            "The unpin has to be on disk before the restart")
         first.terminate()
 
         let second = launch(count: 3, environment: ["GHPR_PROFILES_DIR": dir.path])
@@ -1338,11 +1366,11 @@ final class MacOSUIUXTests: XCTestCase {
         name.typeText("Release check")
         XCTAssertEqual(controlValue(name), "Release check", "The click has to reach the name field")
 
-        let form = app.scrollViews.firstMatch
+        let form = editorForm(app)
         // Two fields, one stored `owner/name`: the organization is answered first because the
         // repository field stays disabled until it is.
         let org = element(app, "settings-view-editor-milestone-org")
-        for _ in 0..<2 where !org.isHittable { form.scroll(byDeltaX: 0, deltaY: -350) }
+        XCTAssertTrue(scrollIntoView(org, in: form), "The organization field has to be reachable")
         org.click()
         org.typeText("Kong")
         XCTAssertEqual(controlValue(org), "Kong")
@@ -1360,8 +1388,7 @@ final class MacOSUIUXTests: XCTestCase {
         XCTAssertEqual(controlValue(milestone), "42", "The field takes a number as typed")
 
         let commit = element(app, "settings-view-editor-commit")
-        for _ in 0..<2 where !commit.isHittable { form.scroll(byDeltaX: 0, deltaY: -350) }
-        XCTAssertTrue(commit.isHittable, "Commit has to be reachable before clicking it")
+        XCTAssertTrue(scrollIntoView(commit, in: form), "Commit has to be reachable before clicking it")
         commit.click()
 
         let issue = element(app, "settings-view-editor-issue-milestone_number_unresolved")
@@ -1375,6 +1402,10 @@ final class MacOSUIUXTests: XCTestCase {
         milestone.typeKey("a", modifierFlags: .command)
         milestone.typeText("aigw-2.4.1")
         XCTAssertEqual(controlValue(milestone), "aigw-2.4.1")
+        // The refusal added a line above the buttons, so the same click has to be brought back
+        // into view instead of landing where Commit used to be.
+        XCTAssertTrue(scrollIntoView(commit, in: form),
+            "Commit has to be reachable again after the refusal grew the form")
         commit.click()
         XCTAssertFalse(element(app, "settings-view-editor-name").waitForExistence(timeout: 2),
             "A title is enough to commit, so the editor closes")
@@ -1423,11 +1454,8 @@ final class MacOSUIUXTests: XCTestCase {
         // The button sits at the bottom of a scrolling form, so it has to be brought into
         // view before the click can land; clicking an off-screen point proves nothing.
         let preview = element(app, "settings-view-editor-preview")
-        let form = app.scrollViews.firstMatch
-        for _ in 0..<2 where !preview.isHittable {
-            form.scroll(byDeltaX: 0, deltaY: -350)
-        }
-        XCTAssertTrue(preview.isHittable, "The Preview button has to be reachable before clicking it")
+        XCTAssertTrue(scrollIntoView(preview, in: editorForm(app)),
+            "The Preview button has to be reachable before clicking it")
         preview.click()
         let summary = element(app, "settings-view-preview-summary")
         if !summary.waitForExistence(timeout: 5) {

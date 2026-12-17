@@ -2796,6 +2796,11 @@ final class SettingsViewsModel: ObservableObject {
         if let path = ProcessInfo.processInfo.environment["GHPR_VIEWS_DIR"], !path.isEmpty {
             return SavedViewsStore(directory: URL(fileURLWithPath: path, isDirectory: true))
         }
+        if let path = ProcessInfo.processInfo.environment["GHPR_PROFILES_DIR"], !path.isEmpty {
+            let profileStore = ProfileStore(directory: URL(fileURLWithPath: path, isDirectory: true))
+            let pinned = profileID ?? profileStore.snapshot().document.activeProfileID
+            return ProfileViewsStore(store: profileStore, profileID: { pinned })
+        }
         #endif
         let profileStore = ProfileStore()
         let pinned = profileID ?? profileStore.snapshot().document.activeProfileID
