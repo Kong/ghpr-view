@@ -26,6 +26,8 @@ struct NewProfileTemplateSheet: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    agentHeroCard
+                    manualDivider
                     templatePicker
                     nameFields
                     if model.kind.asksForTeam { teamFields }
@@ -39,7 +41,7 @@ struct NewProfileTemplateSheet: View {
             Divider()
             footer
         }
-        .frame(width: 520, height: 520)
+        .frame(width: 520, height: 570)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("new-profile-template-sheet")
     }
@@ -64,6 +66,67 @@ struct NewProfileTemplateSheet: View {
     }
 
     // MARK: - Template
+
+    private var agentHeroCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Configure with Coding Agent")
+                    .font(.headline)
+                Spacer(minLength: 4)
+                Text("Recommended")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+            }
+            Text("Let your agent inspect your repos and set up views via ghpr CLI.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            CodingAgentBadgesLegend()
+            CopyAgentPromptButton(
+                copied: promptCopied,
+                identifier: "new-profile-copy-agent-prompt",
+                style: .prominent,
+                action: onCopyAgentPrompt
+            )
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(
+                    LinearGradient(
+                        colors: [Color.accentColor.opacity(0.14), Color.accentColor.opacity(0.04)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("new-profile-agent-hero")
+    }
+
+    private var manualDivider: some View {
+        HStack(spacing: 8) {
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor))
+                .frame(height: 1)
+            Text("or set up manually")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor))
+                .frame(height: 1)
+        }
+        .accessibilityElement(children: .combine)
+    }
 
     private var templatePicker: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -303,11 +366,6 @@ struct NewProfileTemplateSheet: View {
                 .accessibilityIdentifier("new-profile-start-blank")
             Button("Import…", action: onImport)
                 .accessibilityIdentifier("new-profile-import")
-            CopyAgentPromptButton(
-                copied: promptCopied,
-                identifier: "new-profile-copy-agent-prompt",
-                action: onCopyAgentPrompt
-            )
             if let notice = model.directoryNotice {
                 Text(notice)
                     .font(.caption)

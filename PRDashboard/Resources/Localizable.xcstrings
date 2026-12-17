@@ -6563,6 +6563,76 @@
           }
         }
       }
+    },
+    "Configure with Coding Agent": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用 Coding Agent 配置"
+          }
+        }
+      }
+    },
+    "Let your agent inspect your repos and set up views via ghpr CLI.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "让你的代理检查仓库并通过 ghpr CLI 配置视图。"
+          }
+        }
+      }
+    },
+    "Recommended": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "推荐"
+          }
+        }
+      }
+    },
+    "or set up manually": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "或手动设置"
+          }
+        }
+      }
+    },
+    "Configure via Coding Agent": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过 Coding Agent 配置"
+          }
+        }
+      }
+    },
+    "and more": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以及更多"
+          }
+        }
+      }
+    },
+    "Claude Code, Codex, VS Code, OpenCode, Pi, OMP, and more. Any Coding Agent that can run the ghpr CLI works too.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claude Code、Codex、VS Code、OpenCode、Pi、OMP 以及更多。任何能运行 ghpr CLI 的 Coding Agent 都可以使用。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -1334,6 +1334,8 @@ struct ProfilesSettingsWorkspace: View {
         VStack(spacing: 0) {
             contextBar
             Divider()
+            agentHeroBar
+            Divider()
             sectionPicker
             Divider()
             ScrollView {
@@ -1646,6 +1648,44 @@ struct ProfilesSettingsWorkspace: View {
         .padding(.horizontal, 20)
         .padding(.top, 12)
         .padding(.bottom, 10)
+    }
+
+    /// One compact row between the profile switcher and the section picker. The badge stack
+    /// reserves its spread width so hovering never pushes the title or the copy feedback.
+    private var agentHeroBar: some View {
+        HStack(spacing: 4) {
+            CodingAgentBadgeStack(size: 18, overlap: 5, expandedSpacing: 2)
+            Text("and more")
+                .font(.system(size: 9))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            Text("Configure via Coding Agent")
+                .font(.system(size: 11, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Text("Recommended")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
+                .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                .fixedSize(horizontal: true, vertical: false)
+            Spacer(minLength: 2)
+            CopyAgentPromptButton(
+                copied: promptCopied,
+                identifier: "settings-copy-agent-prompt",
+                style: .compact,
+                action: onCopyAgentPrompt
+            )
+            .fixedSize(horizontal: true, vertical: false)
+            .layoutPriority(1)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, minHeight: 40, maxHeight: 44, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings-agent-hero")
     }
 
     private func basicAndTeam(_ profile: Profile) -> some View {
@@ -2598,23 +2638,281 @@ enum ProfileAgentPrompt {
 }
 
 struct CopyAgentPromptButton: View {
+    enum Style {
+        case inline
+        case compact
+        case prominent
+    }
+
     let copied: Bool
     let identifier: String
+    var style: Style = .inline
     let action: () -> Void
 
+    @ViewBuilder
     var body: some View {
-        Button(action: action) {
-            Label(
-                copied ? "Copied — paste into your agent" : "Copy Agent Prompt",
-                systemImage: copied ? "checkmark" : "doc.on.doc"
-            )
-            .foregroundStyle(copied ? Color.green : Color.secondary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
+        switch style {
+        case .inline:
+            Button(action: action) {
+                label
+                    .foregroundStyle(copied ? Color.green : Color.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help("Copy a prompt that lets Claude Code, Cursor, or Codex configure your profiles via the ghpr CLI.")
+            .accessibilityIdentifier(identifier)
+        case .compact:
+            Button(action: action) {
+                label
+                    .font(.system(size: 10))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .tint(copied ? Color.green : Color.accentColor)
+            .help("Copy a prompt that lets Claude Code, Cursor, or Codex configure your profiles via the ghpr CLI.")
+            .accessibilityIdentifier(identifier)
+        case .prominent:
+            Button(action: action) {
+                label
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.regular)
+            .tint(copied ? Color.green : Color.accentColor)
+            .help("Copy a prompt that lets Claude Code, Cursor, or Codex configure your profiles via the ghpr CLI.")
+            .accessibilityIdentifier(identifier)
         }
-        .buttonStyle(.borderless)
-        .help("Copy a prompt that lets Claude Code, Cursor, or Codex configure your profiles via the ghpr CLI.")
-        .accessibilityIdentifier(identifier)
+    }
+
+    private var label: some View {
+        Label(
+            copied ? "Copied — paste into your agent" : "Copy Agent Prompt",
+            systemImage: copied ? "checkmark" : "doc.on.doc"
+        )
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+    }
+}
+
+enum CodingAgentBadges {
+    static var accessibleSummary: String {
+        String(localized: "Claude Code, Codex, VS Code, OpenCode, Pi, OMP, and more. Any Coding Agent that can run the ghpr CLI works too.")
+    }
+}
+
+enum CodingAgentBadge: String, CaseIterable, Identifiable {
+    case claudeCode
+    case codex
+    case vsCode
+    case openCode
+    case pi
+    case omp
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .claudeCode: return "Claude Code"
+        case .codex: return "Codex"
+        case .vsCode: return "VS Code"
+        case .openCode: return "OpenCode"
+        case .pi: return "Pi"
+        case .omp: return "OMP"
+        }
+    }
+
+    var fillColors: [Color] {
+        switch self {
+        case .claudeCode:
+            return [Color(red: 0xD9 / 255.0, green: 0x77 / 255.0, blue: 0x57 / 255.0)]
+        case .codex:
+            return [Color(red: 0x14 / 255.0, green: 0x14 / 255.0, blue: 0x16 / 255.0)]
+        case .vsCode:
+            return [Color(red: 0x00 / 255.0, green: 0x7A / 255.0, blue: 0xCC / 255.0)]
+        case .openCode:
+            return [Color(red: 0x27 / 255.0, green: 0x27 / 255.0, blue: 0x2A / 255.0)]
+        case .pi:
+            return [Color(red: 0x63 / 255.0, green: 0x66 / 255.0, blue: 0xF1 / 255.0)]
+        case .omp:
+            return [
+                Color(red: 0xF5 / 255.0, green: 0x9E / 255.0, blue: 0x0B / 255.0),
+                Color(red: 0xEC / 255.0, green: 0x48 / 255.0, blue: 0x99 / 255.0)
+            ]
+        }
+    }
+}
+
+/// A vector-only Coding Agent badge: a rounded tile, a geometric mark, and a 0.5pt inner
+/// highlight. No bitmaps, so it stays sharp at 16pt and adapts to either appearance.
+struct CodingAgentBadgeMark: View {
+    let badge: CodingAgentBadge
+    let size: CGFloat
+
+    var body: some View {
+        Canvas { context, canvasSize in
+            let scale = min(canvasSize.width, canvasSize.height)
+            let bounds = CGRect(origin: .zero, size: canvasSize)
+            let radius = scale * 0.28
+            let tile = Path(roundedRect: bounds.insetBy(dx: 0.25, dy: 0.25), cornerRadius: radius)
+            switch badge {
+            case .omp:
+                context.fill(tile, with: .linearGradient(
+                    Gradient(colors: badge.fillColors),
+                    startPoint: .zero,
+                    endPoint: CGPoint(x: canvasSize.width, y: canvasSize.height)
+                ))
+            default:
+                context.fill(tile, with: .color(badge.fillColors[0]))
+            }
+
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: x * scale, y: y * scale)
+            }
+
+            func stroke(_ path: Path, width: CGFloat, color: Color) {
+                context.stroke(
+                    path,
+                    with: .color(color),
+                    style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)
+                )
+            }
+
+            func piPath(top: CGFloat, bottom: CGFloat, left: CGFloat, right: CGFloat) -> Path {
+                let legLeft = left + (right - left) * 0.27
+                let legRight = left + (right - left) * 0.73
+                var path = Path()
+                path.move(to: point(left, top))
+                path.addLine(to: point(right, top))
+                path.move(to: point(legLeft, top))
+                path.addLine(to: point(legLeft - 0.03, bottom))
+                path.move(to: point(legRight, top))
+                path.addLine(to: point(legRight + 0.02, bottom))
+                return path
+            }
+
+            switch badge {
+            case .claudeCode:
+                var burst = Path()
+                let center = CGPoint(x: scale * 0.5, y: scale * 0.5)
+                for index in 0..<8 {
+                    let angle = CGFloat(index) * .pi / 4
+                    burst.move(to: CGPoint(
+                        x: center.x + cos(angle) * scale * 0.09,
+                        y: center.y + sin(angle) * scale * 0.09
+                    ))
+                    burst.addLine(to: CGPoint(
+                        x: center.x + cos(angle) * scale * 0.31,
+                        y: center.y + sin(angle) * scale * 0.31
+                    ))
+                }
+                stroke(burst, width: scale * 0.07, color: .white)
+            case .codex:
+                let emerald = Color(red: 0x10 / 255.0, green: 0xA3 / 255.0, blue: 0x7F / 255.0)
+                var path = Path()
+                path.move(to: point(0.23, 0.32))
+                path.addLine(to: point(0.42, 0.50))
+                path.addLine(to: point(0.23, 0.68))
+                path.move(to: point(0.50, 0.68))
+                path.addLine(to: point(0.76, 0.68))
+                stroke(path, width: scale * 0.085, color: emerald)
+            case .vsCode:
+                var path = Path()
+                path.move(to: point(0.68, 0.20))
+                path.addLine(to: point(0.35, 0.50))
+                path.addLine(to: point(0.68, 0.80))
+                path.move(to: point(0.50, 0.30))
+                path.addLine(to: point(0.29, 0.50))
+                path.addLine(to: point(0.50, 0.70))
+                stroke(path, width: scale * 0.08, color: .white)
+            case .openCode:
+                var path = Path()
+                path.move(to: point(0.38, 0.28))
+                path.addLine(to: point(0.24, 0.28))
+                path.addLine(to: point(0.24, 0.72))
+                path.addLine(to: point(0.38, 0.72))
+                path.move(to: point(0.62, 0.28))
+                path.addLine(to: point(0.76, 0.28))
+                path.addLine(to: point(0.76, 0.72))
+                path.addLine(to: point(0.62, 0.72))
+                stroke(path, width: scale * 0.075, color: .white)
+            case .pi:
+                stroke(piPath(top: 0.36, bottom: 0.68, left: 0.29, right: 0.71), width: scale * 0.08, color: .white)
+            case .omp:
+                stroke(piPath(top: 0.42, bottom: 0.71, left: 0.24, right: 0.64), width: scale * 0.075, color: .white)
+                var bolt = Path()
+                bolt.move(to: point(0.77, 0.17))
+                bolt.addLine(to: point(0.67, 0.33))
+                bolt.addLine(to: point(0.74, 0.33))
+                bolt.addLine(to: point(0.69, 0.47))
+                stroke(bolt, width: scale * 0.06, color: .white)
+            }
+
+            let highlight = Path(
+                roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
+                cornerRadius: max(0, radius - 0.25)
+            )
+            context.stroke(highlight, with: .color(.white.opacity(0.32)), lineWidth: 0.5)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The six overlapping badges in the Profiles hero bar. The frame reserves the spread width so
+/// hovering only moves the badges, never the title or the copy feedback beside them.
+struct CodingAgentBadgeStack: View {
+    var size: CGFloat = 18
+    var overlap: CGFloat = 5
+    var expandedSpacing: CGFloat = 2
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovering = false
+
+    private var expandedWidth: CGFloat {
+        let count = CGFloat(CodingAgentBadge.allCases.count)
+        return count * size + (count - 1) * expandedSpacing
+    }
+
+    var body: some View {
+        HStack(spacing: isHovering && !reduceMotion ? expandedSpacing : -overlap) {
+            ForEach(CodingAgentBadge.allCases) { badge in
+                CodingAgentBadgeMark(badge: badge, size: size)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                            .strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 2)
+                    )
+            }
+        }
+        .frame(width: expandedWidth, alignment: .leading)
+        .contentShape(Rectangle())
+        .onHover { isHovering = $0 }
+        .animation(reduceMotion ? nil : .spring(response: 0.18, dampingFraction: 0.72), value: isHovering)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: CodingAgentBadges.accessibleSummary))
+        .help(Text(verbatim: CodingAgentBadges.accessibleSummary))
+        .accessibilityIdentifier("settings-agent-badges")
+    }
+}
+
+/// The labelled badge legend used inside the New Profile hero card.
+struct CodingAgentBadgesLegend: View {
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(CodingAgentBadge.allCases) { badge in
+                HStack(spacing: 4) {
+                    CodingAgentBadgeMark(badge: badge, size: 16)
+                    Text(verbatim: badge.displayName)
+                        .font(.caption2)
+                        .lineLimit(1)
+                }
+            }
+            Text("and more")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: CodingAgentBadges.accessibleSummary))
+        .help(Text(verbatim: CodingAgentBadges.accessibleSummary))
+        .accessibilityIdentifier("new-profile-agent-badges")
     }
 }
 

@@ -1003,21 +1003,6 @@ struct SettingsContent: View {
                 Divider()
 
                 HStack(spacing: 12) {
-                    if navigation.tab == .profiles {
-                        HStack(spacing: 8) {
-                            Text("Skip manual setup?")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                            CopyAgentPromptButton(
-                                copied: agentPromptCopied,
-                                identifier: "settings-copy-agent-prompt",
-                                action: copyAgentPrompt
-                            )
-                            .font(.caption)
-                        }
-                    }
                     Spacer(minLength: 8)
                     if settingsHasUnsavedChanges {
                         Label("Unsaved changes", systemImage: "exclamationmark.circle.fill")

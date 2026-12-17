@@ -1489,8 +1489,18 @@ final class MacOSUIUXTests: XCTestCase {
         selectSettingsPage(app, rawValue: "profiles")
         element(app, "settings-profiles-new").click()
         XCTAssertTrue(element(app, "new-profile-template-sheet").waitForExistence(timeout: 5))
-        XCTAssertTrue(element(app, "new-profile-copy-agent-prompt").exists,
+        let templateHero = element(app, "new-profile-agent-hero")
+        XCTAssertTrue(templateHero.waitForExistence(timeout: 5),
+            "The template sheet leads with the Coding Agent hero card")
+        let templateCopy = element(app, "new-profile-copy-agent-prompt")
+        XCTAssertTrue(templateCopy.exists,
             "The template sheet has the same Agent Prompt entry point")
+        let templatePicker = element(app, "new-profile-template-picker")
+        XCTAssertTrue(templatePicker.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(templateCopy.frame.minY, templateHero.frame.minY)
+        XCTAssertLessThanOrEqual(templateCopy.frame.maxY, templateHero.frame.maxY)
+        XCTAssertLessThanOrEqual(templateHero.frame.maxY, templatePicker.frame.minY + 1,
+            "The hero card sits above the manual templates")
 
         element(app, "new-profile-template-focus_mode").click()
         let name = element(app, "new-profile-name")
@@ -1584,8 +1594,15 @@ final class MacOSUIUXTests: XCTestCase {
 
         let context = element(app, "settings-profile-switcher")
         let sections = element(app, "settings-profile-sections")
+        let agentHero = element(app, "settings-agent-hero")
+        let agentBadges = element(app, "settings-agent-badges")
+        let agentCopy = element(app, "settings-copy-agent-prompt")
         XCTAssertTrue(context.waitForExistence(timeout: 5))
         XCTAssertTrue(sections.waitForExistence(timeout: 5))
+        XCTAssertTrue(agentHero.waitForExistence(timeout: 5),
+            "The Profiles pane shows the single-row Coding Agent hero bar")
+        XCTAssertTrue(agentBadges.waitForExistence(timeout: 5))
+        XCTAssertTrue(agentCopy.waitForExistence(timeout: 5))
         XCTAssertTrue(context.label.contains("Personal"),
             "The closed profile switcher identifies the profile kind")
         XCTAssertTrue(context.label.contains("Active"),
@@ -1596,9 +1613,34 @@ final class MacOSUIUXTests: XCTestCase {
             "The closed profile switcher keeps a single-row height")
         XCTAssertLessThanOrEqual(context.frame.height, 40,
             "The closed profile switcher must not stretch the top bar vertically")
+        let heroBand = sections.frame.minY - context.frame.maxY
+        XCTAssertGreaterThanOrEqual(heroBand, 36,
+            "A compact Coding Agent hero row occupies the space between the picker and the sections")
+        XCTAssertLessThanOrEqual(heroBand, 80,
+            "The Coding Agent hero row does not leave a blank band above the sections")
+        XCTAssertLessThanOrEqual(agentHero.frame.height, 26,
+            "The hero AX group's children stay on one row rather than stacking vertically")
+        XCTAssertLessThanOrEqual(abs(agentBadges.frame.midY - agentCopy.frame.midY), 6,
+            "The badges and copy button align on the same single hero row")
+        XCTAssertGreaterThanOrEqual(agentHero.frame.width, profileWorkspace.frame.width - 32,
+            "The Coding Agent hero bar spans the right pane")
+        XCTAssertLessThanOrEqual(context.frame.maxY, agentHero.frame.minY + 2,
+            "The Coding Agent hero bar sits below the profile picker")
+        XCTAssertLessThanOrEqual(agentHero.frame.maxY, sections.frame.minY + 2,
+            "The Coding Agent hero bar sits above the section picker")
+        XCTAssertGreaterThanOrEqual(agentCopy.frame.minY, context.frame.maxY)
+        XCTAssertLessThanOrEqual(agentCopy.frame.maxY, sections.frame.minY,
+            "The copy button stays inside the hero band between picker and sections")
+        let badgeSummary = agentBadges.label
+        for name in ["Claude Code", "Codex", "VS Code", "OpenCode", "Pi", "OMP"] {
+            XCTAssertTrue(badgeSummary.contains(name),
+                "The badge group names \(name) for VoiceOver")
+        }
+        XCTAssertTrue(badgeSummary.contains("and more"),
+            "The badge group says the six marks are examples, not the whole list")
         XCTAssertLessThanOrEqual(
-            sections.frame.minY - profileWorkspace.frame.minY, 90,
-            "The segmented picker stays pinned under the one-line profile bar")
+            sections.frame.minY - profileWorkspace.frame.minY, 130,
+            "The segmented picker stays pinned under the profile bar and one-row hero")
         XCTAssertGreaterThanOrEqual(
             sections.frame.width,
             profileWorkspace.frame.width - 48,
@@ -1617,7 +1659,7 @@ final class MacOSUIUXTests: XCTestCase {
         XCTAssertEqual(firstSegmentMinY, sections.frame.minY, accuracy: 8,
             "The rendered segments sit inside the picker’s top edge")
         XCTAssertLessThanOrEqual(
-            firstSegmentMinY - profileWorkspace.frame.minY, 96,
+            firstSegmentMinY - profileWorkspace.frame.minY, 125,
             "The first segment stays near the top of the content pane")
         for id in [
             "settings-profile-switcher", "settings-profiles-new", "settings-profiles-actions",
@@ -1669,8 +1711,8 @@ final class MacOSUIUXTests: XCTestCase {
             "The section picker stays above the form")
         let topGap = sections.frame.minY - windowFrame.minY
         XCTAssertGreaterThan(topGap, 0)
-        XCTAssertLessThanOrEqual(topGap, 120,
-            "The section picker must sit just under the context bar, not float mid-window with a blank band above it")
+        XCTAssertLessThanOrEqual(topGap, 170,
+            "The section picker must sit just under the context bar and hero, not float mid-window with a blank band above it")
         XCTAssertGreaterThan(cancel.frame.minY, name.frame.minY,
             "Cancel stays in the bottom bar")
         XCTAssertGreaterThan(save.frame.minY, name.frame.minY, "Cancel / Save stay in the bottom bar")
