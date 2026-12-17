@@ -2035,6 +2035,7 @@ final class MacOSUIUXTests: XCTestCase {
         let older = element(app, "activity-card-ledger-fixture-event-0-earlier")
         XCTAssertTrue(newer.waitForExistence(timeout: 5))
         let top = newer.frame.minY
+        selectWindow(app, named: "UIUX Fixtures")
         controls.buttons["uiux-open-digest"].click()
         XCTAssertTrue(element(app, "activity-digest-context").waitForExistence(timeout: 5))
         XCTAssertTrue(older.waitForExistence(timeout: 5), "the covered card must be reachable")

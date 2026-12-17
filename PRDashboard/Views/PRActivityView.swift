@@ -644,8 +644,9 @@ struct PRActivityContent: View {
         // two cards fifteen minutes apart would otherwise share an anchor and the click could land
         // on either. `scrollToNotification` resolves the batch to the card holding its events.
         .id(ActivityNotificationTarget.reminder(id: "card:\(entry.id)"))
-        .accessibilityIdentifier("activity-card-\(entry.id)")
         .background(isTargetCard(entry) ? Color.accentColor.opacity(0.08) : Color.clear)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("activity-card-\(entry.id)")
     }
 
     /// The four-state mute entry. Two of the four look alike and are not: "until merged" ends at
