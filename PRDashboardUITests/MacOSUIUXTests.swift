@@ -2063,17 +2063,27 @@ final class MacOSUIUXTests: XCTestCase {
         controls.buttons["uiux-open-activity"].click()
         let activity = app.windows["Activity"]
         XCTAssertTrue(activity.waitForExistence(timeout: 5))
+        let scroll = activity.scrollViews.firstMatch
+        XCTAssertTrue(scroll.waitForExistence(timeout: 5))
         let newer = element(app, "activity-card-ledger-fixture-event-0")
         let older = element(app, "activity-card-ledger-fixture-event-0-earlier")
         XCTAssertTrue(newer.waitForExistence(timeout: 5))
         let top = newer.frame.minY
+        let olderIsVisible = NSPredicate { _, _ in
+            guard older.exists else { return false }
+            let frame = older.frame
+            return !frame.isEmpty && scroll.frame.contains(CGPoint(x: frame.midX, y: frame.midY))
+        }
+        XCTAssertFalse(olderIsVisible.evaluate(with: older), "The older card starts below the fold")
+
         selectWindow(app, named: "UIUX Fixtures")
         controls.buttons["uiux-open-digest"].click()
-        XCTAssertTrue(element(app, "activity-digest-context").waitForExistence(timeout: 5))
-        XCTAssertTrue(older.waitForExistence(timeout: 5), "the covered card must be reachable")
-        let bounds = activity.frame
-        XCTAssertTrue(bounds.contains(CGPoint(x: older.frame.midX, y: older.frame.midY)),
-                      "the click must land on the older card: \(older.frame) in \(bounds)")
+        expectLog(app, "digest=fixture-digest-0")
+        // A successful jump scrolls past the digest summary at the top of the lazy stack.
+        let landed = XCTNSPredicateExpectation(predicate: olderIsVisible, object: older)
+        XCTAssertEqual(XCTWaiter.wait(for: [landed], timeout: 5), .completed,
+                       "The digest must scroll its covered card into the visible list")
+        XCTAssertEqual(app.windows.matching(identifier: "Activity").count, 1)
         let movedUp = !newer.exists || newer.frame.minY < top - 20
         XCTAssertTrue(movedUp, "the list must scroll to the covered card instead of staying at the top")
     }
