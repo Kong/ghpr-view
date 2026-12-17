@@ -517,7 +517,10 @@ struct PRActivityContent: View {
     private func card(_ entry: NotificationTimelineEntry) -> some View {
         let pr = monitoredPR(for: entry)
         let itemIDs = actionItemIDs(for: entry)
-        let muted = actions.muteState(entry.pr.identity)
+        // The ledger's identity is lower-cased for grouping; mute records are keyed by the pull
+        // request's own reference. Ask with the matched PR, or a mixed-case repository reads as
+        // unmuted while delivery stays quiet.
+        let muted = actions.muteState(ActivityMuteLookup.identity(ledger: entry.pr.identity, matched: pr?.reference))
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Button {

@@ -94,6 +94,60 @@ final class PRMutePolicyTests: XCTestCase {
         XCTAssertEqual(reloaded.state(for: "kong/kong#9"), .until(at(86_400)))
     }
 
+    // MARK: - The card's identity is the one the write used
+
+    /// A mute record is written under the pull request's own reference, so the card must ask under
+    /// that same spelling. The activity ledger's identity is lower-cased, and asking with it misses
+    /// the record on every repository with a capital in its name: the card offered "Mute" while
+    /// delivery obeyed a mute the person had already set.
+    func testAMixedCaseRepositoryCardFindsTheMuteThatDeliveryObeys() {
+        let (backing, defaults) = store()
+        let reference = PullRequestReference(owner: "Kong", repo: "kong", number: 42)
+        backing.set(PRMuteRecord.hours(2, from: t0), account: viewer, identity: reference.identifier)
+        defaults.set([reference.identifier], forKey: UserDefaultsPRMuteStore.legacyKey)
+        let resolver = PRMuteResolver(store: backing, account: viewer)
+        let ledger = reference.identifier.lowercased()
+        XCTAssertEqual(ledger, "kong/kong#42")
+
+        XCTAssertEqual(resolver.state(for: ledger), .none,
+                       "the ledger's spelling is not the key the record was written under")
+
+        let lookup = ActivityMuteLookup.identity(ledger: ledger, matched: reference)
+        XCTAssertEqual(lookup, "Kong/kong#42")
+        XCTAssertEqual(resolver.state(for: lookup), .legacyIndefinite)
+        XCTAssertTrue(PRMutePolicy.isMuted(resolver.state(for: lookup), at: at(1), prMerged: false))
+
+        // Unmute from the card clears the record it drew, in the spelling the write used.
+        resolver.unmute(lookup)
+
+        XCTAssertEqual(resolver.state(for: lookup), .none)
+        XCTAssertNil(backing.record(account: viewer, identity: reference.identifier))
+        XCTAssertFalse(backing.legacyIdentities().contains(reference.identifier))
+    }
+
+    /// Only the account-scoped record, no legacy entry: the same card read must still find it.
+    func testAMixedCaseRepositoryTimesMuteIsFoundAndEndedByTheCard() {
+        let (backing, _) = store()
+        let reference = PullRequestReference(owner: "Kong", repo: "kong", number: 42)
+        backing.set(PRMuteRecord.hours(2, from: t0), account: viewer, identity: reference.identifier)
+        let resolver = PRMuteResolver(store: backing, account: viewer)
+        let lookup = ActivityMuteLookup.identity(ledger: reference.identifier.lowercased(), matched: reference)
+
+        XCTAssertEqual(resolver.state(for: lookup), .until(at(7200)))
+        XCTAssertEqual(resolver.state(for: lookup.lowercased()), .none,
+                       "a record written with capitals must not also answer the lower-cased key")
+
+        resolver.unmute(lookup)
+
+        XCTAssertEqual(resolver.state(for: lookup), .none)
+    }
+
+    /// A pull request the monitor no longer holds has no reference to offer; the ledger's identity is
+    /// what is left, and it must still be used rather than a guess.
+    func testACardWithoutAMatchedPullRequestKeepsTheLedgerIdentity() {
+        XCTAssertEqual(ActivityMuteLookup.identity(ledger: "kong/kong#42", matched: nil), "kong/kong#42")
+    }
+
     func testALegacyRecordKeepsWinningAfterANewRecordExpires() {
         let (backing, defaults) = store()
         defaults.set(["kong/kong#5"], forKey: UserDefaultsPRMuteStore.legacyKey)

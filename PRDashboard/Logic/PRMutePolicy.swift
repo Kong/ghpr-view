@@ -42,6 +42,22 @@ enum PRMutePolicy {
     }
 }
 
+/// The identity a card asks the mute store about.
+///
+/// A record is written under `PullRequestReference.identifier` — `owner/repo#number` in the
+/// capitalisation GitHub spells it — because that is the identity delivery consults. The activity
+/// ledger, though, keys every row by the lower-cased identity it groups on. Asking the store with the
+/// ledger's spelling therefore misses every record on a repository with a capital in its name: the
+/// card draws "Mute" while delivery stays quiet. The card asks with the same reference the write
+/// used whenever it can name the monitored pull request, and keeps the ledger's spelling only for a
+/// pull request the monitor no longer holds. No stored key is renamed: scoped records and the legacy
+/// identifier list keep the spelling they were written with.
+enum ActivityMuteLookup {
+    static func identity(ledger: String, matched: PullRequestReference?) -> String {
+        matched?.identifier ?? ledger
+    }
+}
+
 /// What one account's mute record for one pull request looks like on disk.
 struct PRMuteRecord: Codable, Equatable, Sendable {
     enum Horizon: String, Codable, Sendable {
