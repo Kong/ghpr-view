@@ -617,6 +617,13 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
             message = refusal
             return false
         }
+        if draft.views != savedProfile.views {
+            let violations = SavedViewsStore.violations(in: draft.views)
+            guard violations.isEmpty else {
+                message = SettingsViewsModel.sentence(for: violations)
+                return false
+            }
+        }
         do {
             let outcome = try ProfileEditTransaction.save(draft, store: store)
             onOwnWrite?(outcome.before, outcome.after)

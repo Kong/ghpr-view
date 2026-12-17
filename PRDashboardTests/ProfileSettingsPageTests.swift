@@ -524,6 +524,41 @@ final class ProfileSettingsPageTests: XCTestCase {
 
     // MARK: - Per-view refresh policy edited from Advanced
 
+    func testWorkspaceRefusesAnInvalidEditedViewWithoutWritingTheProfilesFile() throws {
+        let store = store()
+        let model = ProfilesSettingsWorkspaceModel(store: store)
+        let profileID = try XCTUnwrap(model.selectedProfileID)
+        let customView = SavedViewDefinition(
+            id: "settings-test-search",
+            name: "Settings test search",
+            kind: .search,
+            source: SavedViewSource(query: "is:open")
+        )
+        model.updateDraft { $0.views.append(customView) }
+        XCTAssertTrue(model.save(), "The valid view is saved before it is made invalid")
+
+        let file = store.fileURL
+        let seeded = try Data(contentsOf: file)
+        let revision = store.snapshot().revision
+        let viewIndex = try XCTUnwrap(model.draft?.views.firstIndex { $0.id == customView.id })
+        model.updateDraft { draft in
+            draft.views[viewIndex].name = ""
+        }
+
+        XCTAssertFalse(model.save(), "The Profiles workspace refuses a blank view name")
+        XCTAssertEqual(try Data(contentsOf: file), seeded, "A refused catalog must not rewrite profiles.json")
+        XCTAssertEqual(store.snapshot().revision, revision)
+        XCTAssertEqual(
+            model.draft?.views.first { $0.id == customView.id }?.name,
+            "",
+            "The invalid value stays in the draft so it can be corrected"
+        )
+        XCTAssertEqual(model.message, "Nothing was saved: a view has no name.")
+        XCTAssertTrue(model.hasUnsavedWork)
+        XCTAssertEqual(store.snapshot().document.profile(id: profileID)?.views.first { $0.id == customView.id }?.name,
+                       customView.name)
+    }
+
     func testWorkspaceRefreshPolicyStaysInViewsDraftUntilOneSave() throws {
         let store = store()
         let model = ProfilesSettingsWorkspaceModel(store: store)

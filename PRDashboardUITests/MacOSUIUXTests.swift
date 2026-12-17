@@ -1270,8 +1270,8 @@ final class MacOSUIUXTests: XCTestCase {
         element(app, "settings-window-save").click()
         XCTAssertEqual(try Data(contentsOf: file), seeded,
             "A refused draft must leave the file alone")
-        XCTAssertTrue(element(app, "settings-views-error").waitForExistence(timeout: 5),
-            "The page must say why the draft was refused")
+        XCTAssertTrue(element(app, "settings-profile-workspace-message").waitForExistence(timeout: 5),
+            "The Profiles workspace must say why the draft was refused")
     }
 
     /// The editor previews through the app's own evaluation path, and shows three of the
@@ -1402,13 +1402,19 @@ final class MacOSUIUXTests: XCTestCase {
         milestone.typeKey("a", modifierFlags: .command)
         milestone.typeText("aigw-2.4.1")
         XCTAssertEqual(controlValue(milestone), "aigw-2.4.1")
+        name.click()
+        XCTAssertEqual(controlValue(milestone), "aigw-2.4.1",
+            "Leaving the field keeps the typed title while its validation state settles")
         // The refusal added a line above the buttons, so the same click has to be brought back
         // into view instead of landing where Commit used to be.
         XCTAssertTrue(scrollIntoView(commit, in: form),
             "Commit has to be reachable again after the refusal grew the form")
         commit.click()
-        XCTAssertFalse(element(app, "settings-view-editor-name").waitForExistence(timeout: 2),
+        let editor = element(app, "settings-view-editor-name")
+        XCTAssertFalse(editor.waitForExistence(timeout: 2),
             "A title is enough to commit, so the editor closes")
+        XCTAssertTrue(element(app, "settings-view-row-release-check").waitForExistence(timeout: 2),
+            "A valid title creates the view in the unsaved catalog")
 
         element(app, "settings-window-save").click()
         let document = try profileDocument(at: file)
