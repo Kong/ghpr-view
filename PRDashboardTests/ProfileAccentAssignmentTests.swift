@@ -179,6 +179,37 @@ final class ProfileAccentAssignmentTests: XCTestCase {
         XCTAssertEqual(Set(signatures).count, count, "the search never gives up before the window closes")
     }
 
+    func testTheSearchKeepsCheckingPastTheQuickWindow() throws {
+        // Occupy every quick colour, the whole pretty window and the very next candidate. The
+        // automatic profile must still get a colour nobody uses — the first candidate past the
+        // window is checked like any other, not handed out blind.
+        let window = ProfileAccentPalette.generatedSearchLimit
+        var profiles = ProfileAccentPalette.quickColorNames.map { profile("manual-\($0)", accent: $0) }
+        profiles += (0..<window).map {
+            profile("window-\($0)", accent: ProfileAccentPalette.generatedAccent(at: $0))
+        }
+        profiles.append(profile("edge", accent: ProfileAccentPalette.exhaustiveAccent(at: 0)))
+        profiles.append(profile("auto"))
+
+        let plan = ProfileAccentAssignment.plan(for: profiles)
+        let assigned = try XCTUnwrap(plan.accent(forProfileID: "auto"))
+        let occupied = Set(
+            profiles.compactMap { $0.accent }
+                .compactMap { ProfileAccentPalette.signature(forAccent: $0) }
+        )
+
+        XCTAssertFalse(
+            ProfileAccentPalette.signatures(forAccent: assigned)
+                .contains { occupied.contains($0) },
+            "\(assigned) is already in use"
+        )
+        XCTAssertFalse(
+            ProfileAccentPalette.signatures(forAccent: assigned)
+                .contains(ProfileAccentPalette.signature(forAccent: "blue")!),
+            "the quick colours are all taken"
+        )
+    }
+
     // MARK: - Reproducible
 
     func testTheSameDocumentAlwaysProducesTheSamePlan() {

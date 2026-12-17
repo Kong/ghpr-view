@@ -111,6 +111,16 @@ enum ProfileAccentPalette {
         return String(format: "#%02X%02X%02X", rgb.red, rgb.green, rgb.blue)
     }
 
+    /// Candidates after the pretty search window. Multiplication by a fixed odd constant is a
+    /// bijection on the 24-bit RGB cube, so this walks every colour exactly once: a finite occupied
+    /// set always leaves a free colour inside the walk, which is what makes the search terminate.
+    static func exhaustiveAccent(at step: Int) -> String {
+        let multiplier: UInt32 = 0x9E3779
+        let offset: UInt32 = 0x5A3C1
+        let packed = ((UInt32(truncatingIfNeeded: step) &+ offset) &* multiplier) & 0xFF_FFFF
+        return String(format: "#%06X", packed)
+    }
+
     static func signature(forHex hex: String) -> ProfileAccentSignature? {
         var digits = normalized(hex)
         if digits.hasPrefix("#") { digits.removeFirst() }
@@ -167,7 +177,8 @@ struct ProfileAccentPlan {
     /// Effective accent per profile id: a name or `#RRGGBB`, only for profiles that have a colour.
     private let accents: [String: String]
     /// Profiles whose stored accent is set but is not a colour this build knows: they draw the
-    /// system accent and occupy no colour of their own.
+    /// system accent. The plan reserves what AppKit actually draws for it, so automatic profiles
+    /// avoid that colour too.
     private let systemFallbackIDs: Set<String>
     /// Every colour the plan uses, including automatic assignments. `nextAutomaticAccent` starts
     /// after these.
@@ -209,7 +220,8 @@ struct ProfileAccentPlan {
 ///
 /// Rules, in order:
 /// 1. A stored accent that parses is kept exactly (manual colours never move).
-/// 2. A stored accent that does not parse draws the system accent and blocks nothing.
+/// 2. A stored accent that does not parse draws the system accent; the colour AppKit draws for it
+///    is reserved, so an automatic profile does not land on it.
 /// 3. A profile with no accent is automatic: it takes the first quick colour no other profile uses,
 ///    then generated colours once the quick list is exhausted. Profiles are walked in document
 ///    order, so the same document always produces the same colours.
@@ -287,14 +299,20 @@ enum ProfileAccentAssignment {
     fileprivate static func firstFreeGeneratedColor(
         in occupied: Set<ProfileAccentSignature>
     ) -> String {
-        for index in 0..<ProfileAccentPalette.generatedSearchLimit {
-            let candidate = ProfileAccentPalette.generatedAccent(at: index)
+        var step = 0
+        while true {
+            // The pretty window first; past it, the exhaustive walk over the whole RGB cube.
+            // Every candidate is checked against the occupied set, including the first one after
+            // the window — returning an unchecked colour there is how two profiles end up alike.
+            let candidate = step < ProfileAccentPalette.generatedSearchLimit
+                ? ProfileAccentPalette.generatedAccent(at: step)
+                : ProfileAccentPalette.exhaustiveAccent(
+                    at: step - ProfileAccentPalette.generatedSearchLimit
+                )
             if ProfileAccentPalette.signatures(forAccent: candidate).isDisjoint(with: occupied) {
                 return candidate
             }
+            step += 1
         }
-        // Every candidate in the search window is taken. A distinguishable colour matters less than
-        // finishing, so hand back the next deterministic candidate instead of searching forever.
-        return ProfileAccentPalette.generatedAccent(at: ProfileAccentPalette.generatedSearchLimit)
     }
 }
