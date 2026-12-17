@@ -39,7 +39,8 @@ struct ProfileFormDraft: Equatable {
     }
 
     /// What the store is asked to write. Fields the form leaves blank stay `nil` rather than empty
-    /// strings: an empty accent is "no accent", which draws the system color.
+    /// strings: an empty accent is "automatic", which `ProfileAccentAssignment` turns into a
+    /// colour that avoids the rest of the list.
     func asProfileDraft() -> ProfileDraft {
         let trimmedIcon = icon.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedAccent = accent.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1523,7 +1524,10 @@ struct ProfilesSettingsWorkspace: View {
             ZStack(alignment: .leading) {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(accentColor(selected.accent))
+                        .fill(Color(nsColor: ProfileAccentAssignment.effectiveColor(
+                            forProfileID: selected.id,
+                            among: model.profiles
+                        )))
                         .frame(width: 10, height: 10)
                         .fixedSize()
                     Text(model.draft?.basics.name ?? selected.name)
@@ -1627,10 +1631,6 @@ struct ProfilesSettingsWorkspace: View {
         return "\(name ?? profile.name) — \(kind)\(active)"
     }
 
-    private func accentColor(_ accent: String?) -> Color {
-        Color(nsColor: ProfileAccent.color(for: accent) ?? .controlAccentColor)
-    }
-
     private var sectionPicker: some View {
         GeometryReader { geometry in
             ProfileSectionSegmentedControl(selection: $section)
@@ -1692,6 +1692,7 @@ struct ProfilesSettingsWorkspace: View {
                     ProfileLabeledRow("Accent Color") {
                         HStack(spacing: 10) {
                             HStack(spacing: 6) {
+                                automaticAccentButton
                                 ForEach(accentSwatches, id: \.self) { name in
                                     Button {
                                         model.updateDraft { $0.basics.accent = name }
@@ -1760,9 +1761,55 @@ struct ProfilesSettingsWorkspace: View {
         ["blue", "teal", "green", "yellow", "orange", "red", "purple"]
     }
 
+    /// "Automatic": the colour the profile is drawn with while it stores no accent. The swatch
+    /// repaints as the draft or the list changes, so it always shows the colour the panel bar and
+    /// the switcher are about to use.
+    private var automaticAccentButton: some View {
+        let automatic = automaticAccent
+        let selected = isAutomaticAccent
+        return Button {
+            model.updateDraft { $0.basics.accent = nil }
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(Color(nsColor: ProfileAccent.color(for: automatic) ?? .controlAccentColor))
+                    .frame(width: 16, height: 16)
+                Text(verbatim: "A")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: 22, height: 22)
+            .overlay(
+                Circle()
+                    .stroke(Color.primary.opacity(0.7), lineWidth: selected ? 2 : 0)
+                    .padding(-3)
+            )
+        }
+        .buttonStyle(.plain)
+        .help(Text("Automatic"))
+        .accessibilityLabel(Text("Automatic"))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("settings-profile-accent-swatch-auto")
+    }
+
+    private var automaticAccent: String {
+        ProfileAccentAssignment.automaticAccent(
+            forProfileID: model.selectedProfile?.id,
+            among: model.profiles
+        )
+    }
+
+    private var isAutomaticAccent: Bool {
+        (model.draft?.basics.accent ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private func isSelectedAccent(_ name: String) -> Bool {
         let current = (model.draft?.basics.accent ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return current.caseInsensitiveCompare(name) == .orderedSame
+        guard !current.isEmpty else { return false }
+        // `blue` and `#007AFF` are the same colour here, exactly as they are for automatic
+        // avoidance: the swatch that shows it reads as selected for either spelling.
+        return ProfileAccentPalette.signature(forAccent: current)
+            == ProfileAccentPalette.signature(forAccent: name)
     }
 
     private func iconPreviewName(_ profile: Profile, draftIcon: String?) -> String {
@@ -2513,12 +2560,15 @@ private struct ProfileSwitcherTrigger: NSViewRepresentable {
         @objc func showMenu(_ sender: NSButton) {
             guard !profiles.isEmpty else { return }
             let menu = NSMenu(title: String(localized: "Switch Profile"))
+            // One plan for the whole list: automatic accents are resolved with every other
+            // profile in view, so two automatic profiles never show the same dot.
+            let plan = ProfileAccentAssignment.plan(for: profiles)
             for profile in profiles {
                 let item = NSMenuItem(title: title(profile), action: #selector(selectItem(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = profile.id
                 item.state = profile.id == activeProfileID ? .on : .off
-                item.image = Self.dotImage(profile.accent)
+                item.image = Self.dotImage(plan.color(forProfileID: profile.id))
                 item.setAccessibilityIdentifier("settings-profile-switch-item-\(profile.id)")
                 menu.addItem(item)
             }
@@ -2530,8 +2580,7 @@ private struct ProfileSwitcherTrigger: NSViewRepresentable {
             onSelect(id)
         }
 
-        private static func dotImage(_ accent: String?) -> NSImage {
-            let color = ProfileAccent.color(for: accent) ?? .controlAccentColor
+        private static func dotImage(_ color: NSColor) -> NSImage {
             let image = NSImage(size: NSSize(width: 8, height: 8))
             image.lockFocus()
             color.setFill()

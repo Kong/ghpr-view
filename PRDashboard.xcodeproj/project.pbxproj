@@ -33,6 +33,8 @@
 		K1151003 /* MilestoneSectionsViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = K1150003 /* MilestoneSectionsViewTests.swift */; };
 		K1161001 /* AllOverviewProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = K1160001 /* AllOverviewProjection.swift */; };
 		K1161002 /* AllOverviewProjectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = K1160002 /* AllOverviewProjectionTests.swift */; };
+		K1171001 /* ProfileAccentAssignment.swift in Sources */ = {isa = PBXBuildFile; fileRef = K1170001 /* ProfileAccentAssignment.swift */; };
+		K1171002 /* ProfileAccentAssignmentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = K1170002 /* ProfileAccentAssignmentTests.swift */; };
 		PB740001 /* ProfileTemplates.swift in Sources */ = {isa = PBXBuildFile; fileRef = PP740001 /* ProfileTemplates.swift */; };
 		PB740002 /* ProfileTemplateFormModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = PP740002 /* ProfileTemplateFormModel.swift */; };
 		PB740003 /* NewProfileTemplateSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = PP740003 /* NewProfileTemplateSheet.swift */; };
@@ -315,6 +317,8 @@
 		K1150003 /* MilestoneSectionsViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/MilestoneSectionsViewTests.swift; sourceTree = SOURCE_ROOT; };
 		K1160001 /* AllOverviewProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AllOverviewProjection.swift; sourceTree = "<group>"; };
 		K1160002 /* AllOverviewProjectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/AllOverviewProjectionTests.swift; sourceTree = SOURCE_ROOT; };
+		K1170001 /* ProfileAccentAssignment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileAccentAssignment.swift; sourceTree = "<group>"; };
+		K1170002 /* ProfileAccentAssignmentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/ProfileAccentAssignmentTests.swift; sourceTree = SOURCE_ROOT; };
 		PP740001 /* ProfileTemplates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileTemplates.swift; sourceTree = "<group>"; };
 		PP740002 /* ProfileTemplateFormModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileTemplateFormModel.swift; sourceTree = "<group>"; };
 		PP740003 /* NewProfileTemplateSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewProfileTemplateSheet.swift; sourceTree = "<group>"; };
@@ -691,6 +695,7 @@
 				A20000D5 /* SavedViews.swift */,
 				K1100001 /* RecommendedViews.swift */,
 				A20000E8 /* Profiles.swift */,
+				K1170001 /* ProfileAccentAssignment.swift */,
 				A20000ED /* ProfileOptions.swift */,
 				A20000D6 /* SavedViewsDecoder.swift */,
 				A20000D7 /* SavedViewDraft.swift */,
@@ -864,6 +869,7 @@
 				K1100003 /* RecommendedViewsTests.swift */,
 				K1150003 /* MilestoneSectionsViewTests.swift */,
 				K1160002 /* AllOverviewProjectionTests.swift */,
+				K1170002 /* ProfileAccentAssignmentTests.swift */,
 				PP740004 /* ProfileTemplatesTests.swift */,
 				AB2000F3 /* ProfileSwitchMenuTests.swift */,
 				B2000F07 /* ProfileSocketEndToEndTests.swift */,
@@ -1225,6 +1231,7 @@
 				C10000D5 /* ViewBlockerRules.swift in Sources */,
 				C10000D6 /* SavedViews.swift in Sources */,
 				C10000E8 /* Profiles.swift in Sources */,
+				K1171001 /* ProfileAccentAssignment.swift in Sources */,
 				C10000ED /* ProfileOptions.swift in Sources */,
 				C10000D7 /* SavedViewsDecoder.swift in Sources */,
 				C10000D8 /* SavedViewDraft.swift in Sources */,
@@ -1361,6 +1368,7 @@
 				B1000F0C /* SettingsWindowSaveTests.swift in Sources */,
 				K1151003 /* MilestoneSectionsViewTests.swift in Sources */,
 				K1161002 /* AllOverviewProjectionTests.swift in Sources */,
+				K1171002 /* ProfileAccentAssignmentTests.swift in Sources */,
 				PB740004 /* ProfileTemplatesTests.swift in Sources */,
 				AB1000F3 /* ProfileSwitchMenuTests.swift in Sources */,
 				B1000F07 /* ProfileSocketEndToEndTests.swift in Sources */,

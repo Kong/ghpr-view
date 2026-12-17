@@ -81,14 +81,26 @@ final class ProfileSwitchMenuTests: XCTestCase {
         XCTAssertEqual(ProfileAccent.color(for: "ff8800")?.usingColorSpace(.sRGB)?.greenComponent ?? -1, 136.0 / 255, accuracy: 0.001)
     }
 
-    func testAccentBarFallsBackToTheSystemAccentWhenUnsetOrUnknown() {
+    func testAnUnsetAccentIsAutomaticWhileAnUnknownOneDrawsTheSystemAccent() {
         XCTAssertNil(ProfileAccent.color(for: nil))
         XCTAssertNil(ProfileAccent.color(for: "   "))
         XCTAssertNil(ProfileAccent.color(for: "chartreuse"), "an unknown name is not guessed at")
         XCTAssertNil(ProfileAccent.color(for: "#FF88"), "a short hex is not a colour")
 
-        let model = makeModel(profiles: twoProfiles(), active: "profile-a")
-        XCTAssertEqual(model.accentBarColor, .controlAccentColor)
+        // No accent means automatic: the bar takes the first colour the rest of the list leaves
+        // free, not the system accent.
+        let automatic = makeModel(
+            profiles: [Profile(id: "profile-a", name: "Only", kind: .personal)],
+            active: "profile-a"
+        )
+        XCTAssertEqual(automatic.accentBarColor, .systemBlue)
+
+        // A value this build does not understand is still drawn with the system accent.
+        let unknown = makeModel(
+            profiles: [Profile(id: "profile-a", name: "Only", kind: .personal, accent: "chartreuse")],
+            active: "profile-a"
+        )
+        XCTAssertEqual(unknown.accentBarColor, .controlAccentColor)
     }
 
     func testTheBarSplitsEquallyAndClampsTheActiveSlice() {
@@ -145,7 +157,7 @@ final class ProfileSwitchMenuTests: XCTestCase {
 
     func testAccentBarFollowsTheActiveProfile() {
         let model = makeModel(profiles: twoProfiles(), active: "profile-a")
-        XCTAssertEqual(model.accentBarColor, .controlAccentColor)
+        XCTAssertEqual(model.accentBarColor, .systemBlue, "profile-a stores no accent, so it is automatic")
 
         model.refresh(from: ProfilesDocument(activeProfileID: "profile-b", profiles: twoProfiles()))
         XCTAssertEqual(model.accentBarColor, .systemGreen)
@@ -253,7 +265,7 @@ final class ProfileSwitchMenuTests: XCTestCase {
 
     func testEverySliceCarriesItsOwnColourAndMuteFlag() {
         let model = makeModel(profiles: twoProfiles(), active: "profile-a")
-        XCTAssertEqual(model.switchColors, [.controlAccentColor, .systemGreen])
+        XCTAssertEqual(model.switchColors, [.systemBlue, .systemGreen])
         XCTAssertEqual(model.switchMutedFlags, [false, false])
     }
 
