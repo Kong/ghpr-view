@@ -1409,10 +1409,15 @@ final class MacOSUIUXTests: XCTestCase {
         // into view instead of landing where Commit used to be.
         XCTAssertTrue(scrollIntoView(commit, in: form),
             "Commit has to be reachable again after the refusal grew the form")
+        XCTAssertTrue(commit.isEnabled, "A valid title leaves Commit enabled")
         commit.click()
         let editor = element(app, "settings-view-editor-name")
-        XCTAssertFalse(editor.waitForExistence(timeout: 2),
-            "A title is enough to commit, so the editor closes")
+        let editorRemainsOpen = editor.waitForExistence(timeout: 2)
+        let remainingIssues = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "settings-view-editor-issue-"))
+            .allElementsBoundByIndex.map(\.label)
+        XCTAssertFalse(editorRemainsOpen,
+            "A title is enough to commit, so the editor closes; remaining issues: \(remainingIssues)")
         XCTAssertTrue(element(app, "settings-view-row-release-check").waitForExistence(timeout: 2),
             "A valid title creates the view in the unsaved catalog")
 
