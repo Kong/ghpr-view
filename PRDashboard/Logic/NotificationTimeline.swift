@@ -66,6 +66,37 @@ enum NotificationTimelineBuilder {
         return .active
     }
 
+    /// Updates a stored conclusion only when this pass has enough evidence to establish a new one
+    /// or contradict the old one. A partial cache answer (for example, CI without a header) cannot
+    /// turn a previously confirmed merge back into an active event.
+    static func updatedResolution(
+        _ event: NotificationEvent,
+        facts: NotificationCacheFacts,
+        current: NotificationResolution
+    ) -> NotificationResolution {
+        let next = resolved(event, facts: facts)
+        switch current {
+        case .active:
+            return next
+        case .resolved(let reason):
+            if case .resolved(.merged) = next { return next }
+            if case .resolved(.closed) = next { return next }
+
+            let contradictsCurrent: Bool
+            switch reason {
+            case .merged:
+                contradictsCurrent = facts.merged == false
+            case .closed:
+                contradictsCurrent = facts.closed == false
+            case .ciPassed:
+                contradictsCurrent = facts.ciPassed == false
+            case .approved:
+                contradictsCurrent = facts.approved == false
+            }
+            return contradictsCurrent ? next : current
+        }
+    }
+
     /// The ring the store keeps: seven days or two hundred events, whichever is reached first.
     ///
     /// Oldest go first and the surviving order is untouched, so an id that was just recorded cannot
@@ -143,6 +174,116 @@ enum NotificationTimelineBuilder {
             let sourceID = event.sourceEventID ?? event.id
             return seen.insert(sourceID).inserted ? sourceID : nil
         }
+    }
+}
+
+// MARK: - Cache facts
+
+/// What the monitor's committed cache can prove about a pull request, as resolution reads it.
+///
+/// The facts come from observations a pass already committed — the header/review/CI checkpoints —
+/// and this pass's CI capture. Nothing here issues a request, and a question the cache did not
+/// answer stays `nil` rather than being guessed: "CI did not answer" must not close an event.
+/// A pull request the cache holds no answer for is left out of the dictionary entirely, which is
+/// how a later pass tells "this PR left the monitored set" from "this PR is not merged".
+enum NotificationCacheFactsBuilder {
+    static func facts(
+        prs: [MonitoredPR],
+        captures: [String: MonitorCICapture] = [:]
+    ) -> [String: NotificationCacheFacts] {
+        var result: [String: NotificationCacheFacts] = [:]
+        for pr in prs {
+            guard let facts = facts(for: pr, capture: captures[pr.prNodeID]) else { continue }
+            result[pr.reference.identifier.lowercased()] = facts
+        }
+        return result
+    }
+
+    /// One pull request's facts, or `nil` when the cache answered none of them. A header checkpoint
+    /// is a complete observation, so its state is a real answer either way: `open` proves "not
+    /// merged, not closed" as much as `merged` proves the opposite. Without that checkpoint the
+    /// cache answers neither, and an older conclusion stands.
+    static func facts(for pr: MonitoredPR, capture: MonitorCICapture?) -> NotificationCacheFacts? {
+        var facts = NotificationCacheFacts()
+        if let header = pr.checkpoint(for: .header)?.header {
+            facts.merged = header.state == .merged
+            facts.closed = header.state == .closed
+            switch header.reviewDecision?.uppercased() {
+            case "APPROVED":
+                facts.approved = true
+            case "CHANGES_REQUESTED", "REVIEW_REQUIRED":
+                facts.approved = false
+            default:
+                break
+            }
+        }
+        facts.ciPassed = ciPassed(pr: pr, capture: capture)
+        return facts.hasAnswers ? facts : nil
+    }
+
+    /// This pass's capture is the freshest CI answer and wins when it is trustworthy and for the
+    /// current head. A complete pending capture stays unknown rather than borrowing an older result;
+    /// an incomplete or mismatched capture proves nothing, so a same-head `.ci` checkpoint may answer
+    /// instead. A green answer needs every check completed and successful; a definite failure is
+    /// enough to say "not green"; anything still running or unreadable is `nil`.
+    private static func ciPassed(pr: MonitoredPR, capture: MonitorCICapture?) -> Bool? {
+        if let capture,
+           !capture.ciUntrusted,
+           isCurrentHead(capture.headOID, currentHead: pr.headOID) {
+            if let rollup = capture.rollupState { return rollupPassed(rollup) }
+            if !capture.evaluationChecks.isEmpty {
+                return passed(checks: capture.evaluationChecks.map { ($0.status, $0.conclusion) })
+            }
+            return nil
+        }
+        guard let ci = pr.checkpoint(for: .ci)?.ci,
+              isCurrentHead(ci.headOID, currentHead: pr.headOID),
+              !ci.checks.isEmpty else { return nil }
+        let checks = ci.checks.filter { check in
+            guard let checkHead = check.headOID else { return true }
+            return checkHead == pr.headOID
+        }
+        guard !checks.isEmpty else { return nil }
+        return passed(checks: checks.map { ($0.status, $0.conclusion) })
+    }
+
+    private static func isCurrentHead(_ observedHead: String?, currentHead: String?) -> Bool {
+        guard let observedHead, !observedHead.isEmpty,
+              let currentHead, !currentHead.isEmpty else { return false }
+        return observedHead == currentHead
+    }
+
+    private static func rollupPassed(_ raw: String) -> Bool? {
+        switch raw.uppercased() {
+        case "SUCCESS": return true
+        case "FAILURE", "ERROR": return false
+        // `PENDING`/`EXPECTED` describe a run that has not decided yet: not a pass, not a failure.
+        // They do not contradict an earlier definitive result on their own.
+        default: return nil
+        }
+    }
+
+    private static func passed(checks: [(status: String, conclusion: String?)]) -> Bool? {
+        var sawUnanswered = false
+        for check in checks {
+            guard check.status.uppercased() == "COMPLETED" else {
+                sawUnanswered = true
+                continue
+            }
+            guard let conclusion = check.conclusion?.uppercased() else {
+                sawUnanswered = true
+                continue
+            }
+            switch conclusion {
+            case "SUCCESS", "SKIPPED", "NEUTRAL":
+                continue
+            case "FAILURE", "ACTION_REQUIRED", "TIMED_OUT", "CANCELLED", "STALE", "STARTUP_FAILURE":
+                return false
+            default:
+                sawUnanswered = true
+            }
+        }
+        return sawUnanswered ? nil : true
     }
 }
 

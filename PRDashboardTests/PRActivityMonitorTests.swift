@@ -2110,6 +2110,148 @@ final class PRActivityMonitorTests: XCTestCase {
         XCTAssertTrue(storedA.digest.announcedEventIDs.contains(event.id), "A's announcement is persisted to A")
     }
 
+    // MARK: - Ledger resolution from the committed cache
+
+    /// A pass settles recorded events against the checkpoints it just committed: a PR the header
+    /// cache says merged closes its card, while the delivery receipt that proves the person was told
+    /// stays exactly as recorded.
+    func testAPassAppliesItsCommittedCacheToTheLedger() async throws {
+        let suite = "ghpr-p63-resolution-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let account = MonitorAccountKey(endpoint: "", viewerNodeID: viewer.nodeID, login: viewer.login)
+        let recorder = NotificationEventRecorder(store: NotificationEventStore(defaults: defaults))
+        recorder.bind(account: account)
+        recorder.record([notificationRecord(id: "evt-ci", resolution: .active)], at: now, account: account)
+        XCTAssertEqual(recorder.ledger.events.first?.resolution, .active)
+
+        let (monitor, fake) = makeMonitor()
+        monitor.onNotificationResolution = { facts, date, writeAccount in
+            recorder.applyResolution(facts, at: date, account: writeAccount)
+        }
+        discoveredPR(fake)
+        setObservation(fake, [
+            observation(source: .header, payload: header(state: .merged)),
+            observation(source: .ci, payload: MonitorSourcePayload(ci: MonitorCISnapshot(
+                headOID: "sha1",
+                checks: [MonitorCheckRun(id: "C_1", origin: .checkRun, name: "build", headOID: "sha1", status: "COMPLETED", conclusion: "SUCCESS")],
+                rollupState: "SUCCESS"
+            )))
+        ])
+
+        await monitor.runPassForTesting()
+
+        let event = try XCTUnwrap(recorder.ledger.events.first { $0.sourceEventID == "evt-ci" })
+        XCTAssertEqual(event.resolution, .resolved(.merged), "the committed header closes the card")
+        XCTAssertTrue(event.wasSent, "resolving a row never rewrites the delivery that actually happened")
+        XCTAssertEqual(event.deliveries.map(\.channel), [.macOS])
+    }
+
+    /// A PR that leaves the monitored set — trimmed, untracked, no longer discovered — answers
+    /// nothing on the next pass. Silence must not reopen a confirmed merge, and it must not close an
+    /// event that was still open either.
+    func testAPassWithNoFactsForADepartedPRKeepsItsConclusions() async throws {
+        let suite = "ghpr-p63-departed-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let account = MonitorAccountKey(endpoint: "", viewerNodeID: viewer.nodeID, login: viewer.login)
+        let recorder = NotificationEventRecorder(store: NotificationEventStore(defaults: defaults))
+        recorder.bind(account: account)
+        recorder.record([
+            notificationRecord(id: "evt-merged", resolution: .active),
+            notificationRecord(id: "evt-open", resolution: .active, identity: "owner/other#7")
+        ], at: now, account: account)
+        recorder.applyResolution(
+            [reference.identifier.lowercased(): NotificationCacheFacts(merged: true)],
+            at: now,
+            account: account
+        )
+
+        let (monitor, _) = makeMonitor()
+        monitor.onNotificationResolution = { facts, date, writeAccount in
+            recorder.applyResolution(facts, at: date, account: writeAccount)
+        }
+        monitor.setStateForTesting(PRActivityAccountState(account: account, updatedAt: now), viewer: viewer)
+
+        await monitor.runPassForTesting()
+
+        XCTAssertEqual(recorder.ledger.events.first { $0.sourceEventID == "evt-merged" }?.resolution,
+                       .resolved(.merged), "a confirmed merge survives the PR leaving the cache")
+        XCTAssertEqual(recorder.ledger.events.first { $0.sourceEventID == "evt-open" }?.resolution,
+                       .active, "and a missing fact is not a reason to close an open card")
+    }
+
+    /// Facts that contradict an older conclusion win: an open header overturns a merge that no
+    /// longer holds (a reopened PR), and the same pass leaves every other field alone.
+    func testAContradictingFactOverturnsAnOlderConclusion() throws {
+        let suite = "ghpr-p63-overturn-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let account = MonitorAccountKey(endpoint: "", viewerNodeID: viewer.nodeID, login: viewer.login)
+        let recorder = NotificationEventRecorder(store: NotificationEventStore(defaults: defaults))
+        recorder.bind(account: account)
+        recorder.record([notificationRecord(id: "evt-ci", resolution: .resolved(.merged))], at: now, account: account)
+
+        recorder.applyResolution(
+            [reference.identifier.lowercased(): NotificationCacheFacts(merged: false, closed: false)],
+            at: now,
+            account: account
+        )
+
+        XCTAssertEqual(recorder.ledger.events.first?.resolution, .active,
+                       "the cache says the PR is open, so the merge no longer closes the card")
+    }
+
+    func testPartialCacheFactsDoNotEraseAnUnrelatedResolution() throws {
+        let suite = "ghpr-p63-partial-facts-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let account = MonitorAccountKey(endpoint: "", viewerNodeID: viewer.nodeID, login: viewer.login)
+        let recorder = NotificationEventRecorder(store: NotificationEventStore(defaults: defaults))
+        recorder.bind(account: account)
+        recorder.record([notificationRecord(id: "evt-ci", resolution: .resolved(.merged))], at: now, account: account)
+
+        let cachedPR = makeMonitoredPR()
+        var ciOnlyPR = cachedPR
+        ciOnlyPR.headOID = "sha1"
+        ciOnlyPR.setCheckpoint(
+            MonitorSourceCheckpoint(ci: CheckpointCI(
+                headOID: "sha1",
+                checks: [CheckpointCheck(id: "build", origin: .checkRun, name: "build", status: "COMPLETED", conclusion: "FAILURE")]
+            )),
+            for: .ci
+        )
+        let facts = try XCTUnwrap(NotificationCacheFactsBuilder.facts(for: ciOnlyPR, capture: nil))
+        recorder.applyResolution([reference.identifier.lowercased(): facts], at: now, account: account)
+
+        XCTAssertEqual(recorder.ledger.events.first?.resolution, .resolved(.merged),
+                       "CI-only facts cannot contradict the missing header's prior merge conclusion")
+    }
+
+    /// Facts belong to the account whose pass produced them, even when another account is bound.
+    func testResolutionFactsStayWithTheAccountThatObservedThem() throws {
+        let suite = "ghpr-p63-resolution-accounts-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let accountA = MonitorAccountKey(endpoint: "", viewerNodeID: "U_VIEWER_A", login: "a@example.com")
+        let accountB = MonitorAccountKey(endpoint: "", viewerNodeID: "U_VIEWER_B", login: "b@example.com")
+        let recorder = NotificationEventRecorder(store: NotificationEventStore(defaults: defaults))
+        recorder.bind(account: accountB)
+        recorder.record([notificationRecord(id: "evt-a", resolution: .active)], at: now, account: accountA)
+        XCTAssertTrue(recorder.ledger.events.isEmpty, "A's record is on disk, not in B's bound ledger")
+
+        recorder.applyResolution(
+            [reference.identifier.lowercased(): NotificationCacheFacts(merged: true)],
+            at: now,
+            account: accountA
+        )
+
+        let ledger = NotificationEventStore(defaults: defaults)
+        XCTAssertEqual(ledger.load(account: accountA).events.first?.resolution, .resolved(.merged))
+        XCTAssertTrue(ledger.load(account: accountB).events.isEmpty, "B's ledger is untouched")
+        XCTAssertTrue(recorder.ledger.events.isEmpty, "the bound (B) ledger is not rewritten")
+    }
+
     func testRemindersCollapseItemsThatShareAnEventAndKeepDistinctEventsSeparate() {
         let shared = makeItem(id: "item-review", reason: .authoredPRReviewFeedback, action: .reviewFeedback, eventIDs: ["event-1"])
         let duplicate = makeItem(id: "item-tracked", reason: .explicitlyTracked, action: .reviewFeedback, eventIDs: ["event-1"])
@@ -2567,6 +2709,30 @@ final class PRActivityMonitorTests: XCTestCase {
             title: "Add feature",
             discoveredAt: now,
             lastObservedAt: now
+        )
+    }
+
+    /// A stored notification row for `PR_42` with a chosen id and resolution, so a ledger test can
+    /// seed a receipt that a later pass is expected to settle.
+    private func notificationRecord(
+        id: String,
+        resolution: NotificationResolution,
+        identity: String? = nil
+    ) -> NotificationEvent {
+        NotificationEvent(
+            id: "PR_42|ci_failed|\(id)",
+            sourceEventID: id,
+            pr: NotificationEventPR(
+                identity: identity ?? reference.identifier.lowercased(),
+                url: URL(string: "https://github.com/owner/repo/pull/42")!,
+                title: "Add feature",
+                author: "alice"
+            ),
+            triggeredAt: now,
+            reason: .ciFailed,
+            ruleHit: "ci_failed",
+            deliveries: [NotificationDeliveryRecord(channel: .macOS, outcome: .sent(receipt: "r-\(id)"))],
+            resolution: resolution
         )
     }
 

@@ -101,18 +101,45 @@ final class NotificationEventRecorder: ObservableObject {
 
     /// Applies the cache's current facts to what has already been recorded. Only the resolution
     /// changes; deliveries are evidence and are never rewritten by a later read.
+    ///
+    /// An event whose pull request is absent from `facts` keeps the resolution it already has. That
+    /// is not the same as "active": a pull request that left the monitored set (the cache was trimmed,
+    /// the PR stopped being tracked) answers nothing now, so a confirmed merge or close stands and an
+    /// open event stays open. Only a fact for that PR can move it either way.
+    ///
+    /// The account is the one whose pass produced the facts, not whichever account is bound now: a
+    /// pass that finishes after a switch must update the ledger it observed, never the new one.
+    func applyResolution(_ facts: [String: NotificationCacheFacts], at now: Date, account writeAccount: MonitorAccountKey) {
+        if let account, account.isSameAccount(as: writeAccount) {
+            if apply(facts, to: &ledger) { store.save(ledger, account: writeAccount) }
+        } else {
+            var other = store.load(account: writeAccount)
+            if apply(facts, to: &other) { store.save(other, account: writeAccount) }
+        }
+    }
+
+    /// Applies facts to the currently bound account's ledger.
     func applyResolution(_ facts: [String: NotificationCacheFacts], at now: Date) {
         guard let account else { return }
+        applyResolution(facts, at: now, account: account)
+    }
+
+    private func apply(_ facts: [String: NotificationCacheFacts], to ledger: inout NotificationEventLedger) -> Bool {
         var changed = false
         for index in ledger.events.indices {
             let event = ledger.events[index]
-            let resolved = NotificationTimelineBuilder.resolved(event, facts: facts[event.pr.identity])
+            guard let eventFacts = facts[event.pr.identity] else { continue }
+            let resolved = NotificationTimelineBuilder.updatedResolution(
+                event,
+                facts: eventFacts,
+                current: event.resolution
+            )
             if resolved != event.resolution {
                 ledger.events[index].resolution = resolved
                 changed = true
             }
         }
-        if changed { store.save(ledger, account: account) }
+        return changed
     }
 
     func timeline(options: NotificationTimelineOptions = NotificationTimelineOptions()) -> NotificationTimeline {

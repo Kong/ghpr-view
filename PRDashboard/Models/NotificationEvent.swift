@@ -229,6 +229,12 @@ struct NotificationCacheFacts: Equatable, Sendable {
         self.merged = merged
         self.closed = closed
     }
+
+    /// Whether the cache answered anything at all. A facts value with no answers is not evidence,
+    /// so callers drop it rather than letting it read as "not merged, not closed, not green".
+    var hasAnswers: Bool {
+        ciPassed != nil || approved != nil || merged != nil || closed != nil
+    }
 }
 
 /// What the UI asked for: the two relaxations, each off by default in the model and on in the

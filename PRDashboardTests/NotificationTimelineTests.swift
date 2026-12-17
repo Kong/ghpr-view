@@ -142,6 +142,57 @@ final class NotificationTimelineTests: XCTestCase {
         XCTAssertEqual(NotificationTimelineBuilder.resolved(event("a", at: at(0)), facts: nil), .active)
     }
 
+    func testPartialFactsPreserveAConclusionUnlessTheyContradictIt() {
+        let ciEvent = event("a", reason: .ciFailed, at: at(0))
+        let partialCI = NotificationCacheFacts(ciPassed: false)
+        let partialHeader = NotificationCacheFacts(merged: false, closed: false)
+
+        XCTAssertEqual(
+            NotificationTimelineBuilder.updatedResolution(
+                ciEvent,
+                facts: partialCI,
+                current: .resolved(.merged)
+            ),
+            .resolved(.merged),
+            "a CI regression cannot contradict the separate merge conclusion"
+        )
+        XCTAssertEqual(
+            NotificationTimelineBuilder.updatedResolution(
+                ciEvent,
+                facts: partialHeader,
+                current: .resolved(.merged)
+            ),
+            .active,
+            "an explicit open PR header contradicts the old merge conclusion"
+        )
+        XCTAssertEqual(
+            NotificationTimelineBuilder.updatedResolution(
+                ciEvent,
+                facts: NotificationCacheFacts(ciPassed: true),
+                current: .resolved(.merged)
+            ),
+            .resolved(.merged),
+            "CI facts alone cannot erase the prior merge conclusion"
+        )
+        XCTAssertEqual(
+            NotificationTimelineBuilder.updatedResolution(
+                ciEvent,
+                facts: partialCI,
+                current: .resolved(.ciPassed)
+            ),
+            .active,
+            "a fresh CI failure contradicts the earlier green result"
+        )
+        XCTAssertEqual(
+            NotificationTimelineBuilder.updatedResolution(
+                ciEvent,
+                facts: NotificationCacheFacts(),
+                current: .resolved(.merged)
+            ),
+            .resolved(.merged)
+        )
+    }
+
     func testResolvedGroupsLeaveTheActiveSections() {
         let resolved = event("a", at: at(0), resolution: .resolved(.merged))
         let active = event("b", reason: .mention, at: at(10))
@@ -480,6 +531,137 @@ final class NotificationTimelineTests: XCTestCase {
         XCTAssertEqual(grown.notified[0].id, "a", "the anchor stays with the first event of the window")
         XCTAssertEqual(Set(grown.notified[0].eventIDs), ["a", "b", "c"],
                        "every delivered event behind the card stays reachable for the digest to map")
+    }
+
+    // MARK: - Facts from the monitor's committed cache
+
+    private func monitoredPR(
+        header: MonitorHeaderSnapshot? = nil,
+        ci: CheckpointCI? = nil
+    ) -> MonitoredPR {
+        var pr = MonitoredPR(
+            prNodeID: "PR_42",
+            reference: PullRequestReference(owner: "Kong", repo: "ghpr-view", number: 42),
+            origins: [.authored],
+            lifecycle: .open,
+            title: "Fix it",
+            headOID: "sha1",
+            discoveredAt: t0,
+            lastObservedAt: t0
+        )
+        if let header {
+            pr.setCheckpoint(MonitorSourceCheckpoint(header: header), for: .header)
+        }
+        if let ci {
+            pr.setCheckpoint(MonitorSourceCheckpoint(ci: ci), for: .ci)
+        }
+        return pr
+    }
+
+    private func header(
+        state: PRState,
+        reviewDecision: String? = nil
+    ) -> MonitorHeaderSnapshot {
+        MonitorHeaderSnapshot(
+            state: state,
+            isDraft: false,
+            title: "Fix it",
+            url: URL(string: "https://github.com/Kong/ghpr-view/pull/42"),
+            headOID: "sha1",
+            baseRefName: "main",
+            headRefName: "fix",
+            updatedAt: t0,
+            reviewDecision: reviewDecision
+        )
+    }
+
+    private func check(
+        _ id: String,
+        status: String = "COMPLETED",
+        conclusion: String? = "SUCCESS"
+    ) -> CheckpointCheck {
+        CheckpointCheck(id: id, origin: .checkRun, name: id, status: status, conclusion: conclusion)
+    }
+
+    func testFactsComeFromTheCommittedHeaderAndCIAnswers() throws {
+        let pr = monitoredPR(
+            header: header(state: .merged, reviewDecision: "APPROVED"),
+            ci: CheckpointCI(headOID: "sha1", checks: [check("build")])
+        )
+
+        let facts = try XCTUnwrap(NotificationCacheFactsBuilder.facts(for: pr, capture: nil))
+        XCTAssertEqual(facts.merged, true)
+        XCTAssertEqual(facts.closed, false, "a complete header says which terminal state it is not")
+        XCTAssertEqual(facts.approved, true)
+        XCTAssertEqual(facts.ciPassed, true)
+    }
+
+    func testAMissingHeaderLeavesMergeApprovalAndCloseUnanswered() throws {
+        let pr = monitoredPR(ci: CheckpointCI(headOID: "sha1", checks: [check("build", conclusion: "FAILURE")]))
+
+        let facts = try XCTUnwrap(NotificationCacheFactsBuilder.facts(for: pr, capture: nil))
+        XCTAssertNil(facts.merged)
+        XCTAssertNil(facts.closed)
+        XCTAssertNil(facts.approved)
+        XCTAssertEqual(facts.ciPassed, false, "a definite failure is an answer even mid-run")
+    }
+
+    func testAPendingOrUnreadableCIAnswerIsUnknownRatherThanGreenOrRed() {
+        let pending = monitoredPR(ci: CheckpointCI(headOID: "sha1", checks: [check("build", status: "IN_PROGRESS")]))
+        XCTAssertNil(NotificationCacheFactsBuilder.facts(for: pending, capture: nil)?.ciPassed)
+
+        let unreadable = monitoredPR(ci: CheckpointCI(headOID: "sha1", checks: [check("build", conclusion: "MYSTERY")]))
+        XCTAssertNil(NotificationCacheFactsBuilder.facts(for: unreadable, capture: nil)?.ciPassed)
+    }
+
+    func testCIResolutionRequiresEvidenceForTheCurrentHead() throws {
+        let oldCheckpoint = monitoredPR(ci: CheckpointCI(headOID: "old-head", checks: [check("build")]))
+        var newRevision = oldCheckpoint
+        newRevision.headOID = "new-head"
+        XCTAssertNil(NotificationCacheFactsBuilder.facts(for: newRevision, capture: nil)?.ciPassed)
+
+        let sameHeadCheckpoint = monitoredPR(ci: CheckpointCI(headOID: "sha1", checks: [check("build")]))
+        let pendingCapture = MonitorCICapture(
+            prNodeID: "PR_42",
+            headOID: "sha1",
+            rollupState: "PENDING",
+            checks: [],
+            evaluationChecks: []
+        )
+        XCTAssertNil(
+            NotificationCacheFactsBuilder.facts(for: sameHeadCheckpoint, capture: pendingCapture)?.ciPassed,
+            "a complete pending capture must not borrow an older successful checkpoint"
+        )
+    }
+
+    func testAnIncompleteCaptureFallsBackToTheLastCompleteCheckpoint() throws {
+        let pr = monitoredPR(ci: CheckpointCI(headOID: "sha1", checks: [check("build", conclusion: "FAILURE")]))
+        let capture = MonitorCICapture(
+            prNodeID: "PR_42",
+            headOID: "sha1",
+            rollupState: "SUCCESS",
+            checks: [],
+            evaluationChecks: [],
+            incompleteReason: MonitorIncompleteReason(kind: .rateLimited, statusCode: 429, detail: nil)
+        )
+
+        let facts = try XCTUnwrap(NotificationCacheFactsBuilder.facts(for: pr, capture: capture))
+        XCTAssertEqual(facts.ciPassed, false, "an untrusted capture proves nothing; the checkpoint still answers")
+    }
+
+    func testAPullRequestWithNoCommittedAnswersIsAbsentFromTheFacts() {
+        let pr = monitoredPR()
+        XCTAssertNil(NotificationCacheFactsBuilder.facts(for: pr, capture: nil))
+
+        let facts = NotificationCacheFactsBuilder.facts(prs: [pr])
+        XCTAssertTrue(facts.isEmpty, "silence is not evidence, so it must not appear as an entry")
+    }
+
+    func testFactsAreKeyedByTheLedgersLowercasedIdentity() {
+        let pr = monitoredPR(header: header(state: .merged))
+        let facts = NotificationCacheFactsBuilder.facts(prs: [pr])
+
+        XCTAssertEqual(Array(facts.keys), ["kong/ghpr-view#42"])
     }
 
 }

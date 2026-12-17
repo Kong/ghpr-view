@@ -378,6 +378,12 @@ final class PRManager: PRManagerType, ObservableObject {
         monitor.onNotificationDecisions = { [weak self] events, now, account in
             self?.notificationRecorder.record(events, at: now, account: account)
         }
+        // Each committed pass settles recorded events against what its cache now knows. The account
+        // is the one that performed the pass, so a pass that finishes after a switch still updates
+        // the ledger it observed. A PR the cache answered nothing about keeps its conclusion.
+        monitor.onNotificationResolution = { [weak self] facts, now, account in
+            self?.notificationRecorder.applyResolution(facts, at: now, account: account)
+        }
 
         setupBindings()
     }

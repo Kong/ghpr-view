@@ -1368,6 +1368,12 @@ final class PRActivityMonitor: ObservableObject {
     /// sending account's ledger, never the account now signed in, and a renamed or reused login
     /// cannot cross the streams.
     var onNotificationDecisions: (@MainActor ([NotificationEvent], Date, MonitorAccountKey) -> Void)?
+    /// Called after a pass commits, with what the pass's committed cache proves about each monitored
+    /// pull request — CI green, approved, merged or closed — and the account that was observed. A
+    /// pull request the cache answered nothing about is absent, so a consumer keeps conclusions it
+    /// already recorded instead of treating silence as "still open". No request is issued for this:
+    /// the facts are the checkpoints the pass already stored.
+    var onNotificationResolution: (@MainActor ([String: NotificationCacheFacts], Date, MonitorAccountKey) -> Void)?
     @Published private(set) var snapshot: PRActivitySnapshot = .idle
 
     /// Observation passes are no closer together than this, independent of the UI
@@ -1706,6 +1712,20 @@ final class PRActivityMonitor: ObservableObject {
         // by this pass are offered, so an unchanged poll writes nothing, and the ledger upserts by the
         // upstream source id, so a re-read of the same change cannot add a second row.
         recordStatusObservations(newEvents, in: candidate, at: now)
+        // The cache has just been committed, so this pass can settle recorded events against what it
+        // now knows — a CI run that went green, an approval, a merge or a close. The facts are read
+        // from the checkpoints above, so this adds no request. A pull request absent from the facts
+        // keeps whatever conclusion it already had: a trimmed or no-longer-tracked PR answers nothing.
+        if let applyResolution = onNotificationResolution {
+            applyResolution(
+                NotificationCacheFactsBuilder.facts(
+                    prs: candidate.monitoredPRs,
+                    captures: latestCICaptures
+                ),
+                now,
+                candidate.account
+            )
+        }
         let unhealthy = candidate.monitoredPRs.reduce(0) { $0 + $1.unhealthySources.count }
         let reasonHistogram = Dictionary(grouping: candidate.monitoredPRs.flatMap { $0.unhealthySources.values }, by: \.kind)
             .map { "\($0.key.rawValue)=\($0.value.count)" }
