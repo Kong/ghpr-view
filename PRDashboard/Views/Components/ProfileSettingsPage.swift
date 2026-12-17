@@ -1610,7 +1610,9 @@ struct ProfilesSettingsWorkspace: View {
         templateModel = ProfileTemplateFormModel(
             directory: directory,
             candidateSource: { inputCandidates },
-            blockerRules: model.draft?.advanced.defaultBlockerRules ?? BlockerRules()
+            blockerRules: model.draft?.advanced.defaultBlockerRules ?? BlockerRules(),
+            takenNames: Set(model.profiles.map(\.name)),
+            takenIdentifiers: Set(model.profiles.map(\.id))
         )
         activeSheet = .template
     }

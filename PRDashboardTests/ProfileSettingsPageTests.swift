@@ -374,6 +374,62 @@ final class ProfileSettingsPageTests: XCTestCase {
         XCTAssertEqual(created.badgePolicy, ProfileTemplateFactory.focusBadgePolicy)
     }
 
+    func testBlankPersonalDailyTemplateCreatesBesideTheSeedProfile() throws {
+        let store = store()
+        let before = store.snapshot()
+        let activeBefore = before.document.activeProfileID
+        let form = ProfileTemplateFormModel(
+            takenNames: Set(before.document.profiles.map(\.name)),
+            takenIdentifiers: Set(before.document.profiles.map(\.id))
+        )
+        XCTAssertTrue(form.canCreate, "a blank name must not be blocked by the seed profile")
+        let outcome = try XCTUnwrap(form.outcome())
+        XCTAssertEqual(outcome.name, form.effectiveName)
+        XCTAssertEqual(outcome.id, form.effectiveIdentifier)
+        XCTAssertEqual(outcome.name, "Personal Daily (2)")
+        XCTAssertEqual(outcome.id, "personal-daily-2")
+
+        let model = ProfilesSettingsWorkspaceModel(store: store)
+        model.prepareToCreate()
+        XCTAssertEqual(try model.create(outcome), outcome.id)
+
+        let snapshot = store.snapshot()
+        XCTAssertNotEqual(snapshot.revision, before.revision)
+        XCTAssertEqual(
+            snapshot.document.profiles.map(\.name),
+            ["Personal Daily", form.effectiveName],
+            "what the form previewed is what was persisted"
+        )
+        XCTAssertEqual(
+            snapshot.document.profiles.map(\.id),
+            [ProfilesDocument.defaultProfileID, form.effectiveIdentifier]
+        )
+        XCTAssertEqual(snapshot.document.activeProfileID, activeBefore)
+    }
+
+    func testExplicitDuplicateNameFromTemplateIsStillRefusedByTheStore() throws {
+        let store = store()
+        let before = store.snapshot()
+        let form = ProfileTemplateFormModel(
+            takenNames: Set(before.document.profiles.map(\.name)),
+            takenIdentifiers: Set(before.document.profiles.map(\.id))
+        )
+        form.name = "Personal Daily"
+        form.identifier = "my-daily"
+        let outcome = try XCTUnwrap(form.outcome())
+        XCTAssertEqual(outcome.name, "Personal Daily", "typed text is never silently renamed")
+
+        let model = ProfilesSettingsWorkspaceModel(store: store)
+        model.prepareToCreate()
+        XCTAssertThrowsError(try model.create(outcome)) { error in
+            guard case ProfilesStoreError.invalidProfile(let violations) = error else {
+                return XCTFail("expected a duplicateName refusal, got \(error)")
+            }
+            XCTAssertTrue(violations.contains(.duplicateName("Personal Daily")))
+        }
+        XCTAssertEqual(store.snapshot(), before, "a refused creation writes nothing")
+    }
+
     // MARK: - Per-view refresh policy edited from Advanced
 
     func testWorkspaceRefreshPolicyStaysInViewsDraftUntilOneSave() throws {

@@ -121,7 +121,7 @@ struct NewProfileTemplateSheet: View {
             TextField(
                 "Name",
                 text: $model.name,
-                prompt: Text(model.kind.defaultName)
+                prompt: Text(model.effectiveName)
             )
             .textFieldStyle(.roundedBorder)
             .accessibilityIdentifier("new-profile-name")

@@ -3390,10 +3390,10 @@ final class SettingsViewsModel: ObservableObject {
             case .invalidDraft(let violations):
                 return Self.sentence(for: violations)
             default:
-                return String(localized: "Saving the views failed: \(storeError)")
+                return String(localized: "Saving the views failed: \(String(describing: storeError))")
             }
         }
-        return String(localized: "Saving the views failed: \(error)")
+        return String(localized: "Saving the views failed: \(String(describing: error))")
     }
 
     /// Each violation already carries a stable case, so the sentence is built from those

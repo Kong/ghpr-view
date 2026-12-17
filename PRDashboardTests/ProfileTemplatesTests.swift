@@ -251,6 +251,131 @@ final class ProfileTemplatesTests: XCTestCase {
         )
     }
 
+    // MARK: - Unique automatic names and identifiers
+
+    func testAutomaticNameAndIdentifierStepAroundExistingProfiles() throws {
+        let takenNames: Set<String> = ["Personal Daily"]
+        let takenIDs: Set<String> = ["personal-default", "personal-daily"]
+        let input = ProfileTemplateInput()
+
+        XCTAssertEqual(
+            ProfileTemplateFactory.resolvedName(.personalDaily, input, takenNames: takenNames),
+            "Personal Daily (2)"
+        )
+        XCTAssertEqual(
+            ProfileTemplateFactory.resolvedIdentifier(
+                .personalDaily,
+                input,
+                takenNames: takenNames,
+                takenIdentifiers: takenIDs
+            ),
+            "personal-daily-2"
+        )
+        XCTAssertTrue(
+            ProfileTemplateFactory.issues(
+                for: .personalDaily,
+                input: input,
+                takenNames: takenNames,
+                takenIdentifiers: takenIDs
+            ).isEmpty
+        )
+        let outcome = try XCTUnwrap(
+            ProfileTemplateFactory.make(
+                kind: .personalDaily,
+                input: input,
+                takenNames: takenNames,
+                takenIdentifiers: takenIDs
+            )
+        )
+        XCTAssertEqual(outcome.name, "Personal Daily (2)")
+        XCTAssertEqual(outcome.id, "personal-daily-2")
+        XCTAssertTrue(outcome.profile().isValidName)
+        XCTAssertTrue(outcome.profile().isValidIdentifier)
+    }
+
+    func testAutomaticIdentifierAvoidsACollisionEvenWhenTheNameIsFree() throws {
+        let takenNames: Set<String> = ["My Own"]
+        let takenIDs: Set<String> = ["focus-mode", "focus-mode-2"]
+        let outcome = try XCTUnwrap(
+            ProfileTemplateFactory.make(
+                kind: .focusMode,
+                input: ProfileTemplateInput(),
+                takenNames: takenNames,
+                takenIdentifiers: takenIDs
+            )
+        )
+        XCTAssertEqual(outcome.name, "Focus Mode")
+        XCTAssertEqual(outcome.id, "focus-mode-3")
+    }
+
+    func testLongAutomaticNamesAndIdentifiersStayWithinBoundsAfterCollision() throws {
+        let input = ProfileTemplateInput(
+            name: String(repeating: "N", count: 47),
+            milestoneRepository: "kong/kong",
+            milestoneTitle: "3.10"
+        )
+        let automaticID = ProfileTemplateFactory.identifier(from: input.name)
+        let outcome = try XCTUnwrap(
+            ProfileTemplateFactory.make(
+                kind: .releaseWatch,
+                input: input,
+                takenIdentifiers: [automaticID]
+            )
+        )
+        XCTAssertEqual(outcome.name, input.name, "a typed name is not rewritten")
+        XCTAssertLessThanOrEqual(outcome.id.count, Profile.maxIdentifierLength)
+        XCTAssertNotEqual(outcome.id, automaticID)
+        XCTAssertTrue(outcome.profile().isValidIdentifier)
+    }
+
+    func testAutomaticNameKeepsCountingPastASecondCollision() {
+        let input = ProfileTemplateInput()
+        XCTAssertEqual(
+            ProfileTemplateFactory.resolvedName(
+                .personalDaily,
+                input,
+                takenNames: ["Personal Daily", "Personal Daily (2)"]
+            ),
+            "Personal Daily (3)"
+        )
+    }
+
+    func testTypedNameIsNotUniquifiedByTheTemplate() {
+        let input = ProfileTemplateInput(name: "Personal Daily")
+        XCTAssertEqual(
+            ProfileTemplateFactory.resolvedName(
+                .personalDaily,
+                input,
+                takenNames: ["Personal Daily"]
+            ),
+            "Personal Daily"
+        )
+        XCTAssertEqual(
+            ProfileTemplateFactory.resolvedIdentifier(
+                .personalDaily,
+                input,
+                takenNames: ["Personal Daily"],
+                takenIdentifiers: ["personal-daily"]
+            ),
+            "personal-daily-2",
+            "the automatically derived id still avoids an existing id"
+        )
+    }
+
+    @MainActor
+    func testFormModelPreviewAndOutcomeAgreeOnUniqueDefaults() throws {
+        let model = ProfileTemplateFormModel(
+            takenNames: ["Personal Daily"],
+            takenIdentifiers: ["personal-default", "personal-daily"]
+        )
+        XCTAssertTrue(model.canCreate)
+        XCTAssertEqual(model.effectiveName, "Personal Daily (2)")
+        XCTAssertEqual(model.effectiveIdentifier, "personal-daily-2")
+        let outcome = try XCTUnwrap(model.outcome())
+        XCTAssertEqual(outcome.name, model.effectiveName)
+        XCTAssertEqual(outcome.id, model.effectiveIdentifier)
+    }
+
     func testAnInvalidTypedIdentifierIsReportedNotSilentlyReplaced() {
         let input = ProfileTemplateInput(name: "Personal Daily", id: "Not Valid")
         XCTAssertEqual(

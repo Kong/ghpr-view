@@ -184,13 +184,23 @@ enum ProfileTemplateFactory {
     )
 
     /// Everything that stops `kind` being built from `input`. Empty means "build it".
-    static func issues(for kind: ProfileTemplateKind, input: ProfileTemplateInput) -> [ProfileTemplateIssue] {
+    static func issues(
+        for kind: ProfileTemplateKind,
+        input: ProfileTemplateInput,
+        takenNames: Set<String> = [],
+        takenIdentifiers: Set<String> = []
+    ) -> [ProfileTemplateIssue] {
         var issues: [ProfileTemplateIssue] = []
-        let name = resolvedName(kind, input)
+        let name = resolvedName(kind, input, takenNames: takenNames)
         let nameIsValid = Profile.nameLengthRange.contains(name.count)
             && name.trimmingCharacters(in: .whitespacesAndNewlines) == name
         if !nameIsValid { issues.append(.invalidName(name)) }
-        let id = resolvedIdentifier(kind, input)
+        let id = resolvedIdentifier(
+            kind,
+            input,
+            takenNames: takenNames,
+            takenIdentifiers: takenIdentifiers
+        )
         if !isValidIdentifier(id) { issues.append(.invalidIdentifier(id)) }
 
         if kind.asksForTeam {
@@ -209,10 +219,25 @@ enum ProfileTemplateFactory {
     }
 
     /// Builds the profile, or nil when `issues(for:input:)` has something to say.
-    static func make(kind: ProfileTemplateKind, input: ProfileTemplateInput) -> ProfileTemplateOutcome? {
-        guard issues(for: kind, input: input).isEmpty else { return nil }
-        let name = resolvedName(kind, input)
-        let id = resolvedIdentifier(kind, input)
+    static func make(
+        kind: ProfileTemplateKind,
+        input: ProfileTemplateInput,
+        takenNames: Set<String> = [],
+        takenIdentifiers: Set<String> = []
+    ) -> ProfileTemplateOutcome? {
+        guard issues(
+            for: kind,
+            input: input,
+            takenNames: takenNames,
+            takenIdentifiers: takenIdentifiers
+        ).isEmpty else { return nil }
+        let name = resolvedName(kind, input, takenNames: takenNames)
+        let id = resolvedIdentifier(
+            kind,
+            input,
+            takenNames: takenNames,
+            takenIdentifiers: takenIdentifiers
+        )
 
         switch kind {
         case .personalDaily:
@@ -309,15 +334,55 @@ enum ProfileTemplateFactory {
 
     // MARK: - Names and identifiers
 
-    static func resolvedName(_ kind: ProfileTemplateKind, _ input: ProfileTemplateInput) -> String {
+    static func resolvedName(
+        _ kind: ProfileTemplateKind,
+        _ input: ProfileTemplateInput,
+        takenNames: Set<String> = []
+    ) -> String {
         let typed = trimmed(input.name)
-        return typed.isEmpty ? kind.defaultName : typed
+        guard typed.isEmpty else { return typed }
+        return uniqueName(base: kind.defaultName, taken: takenNames)
     }
 
-    static func resolvedIdentifier(_ kind: ProfileTemplateKind, _ input: ProfileTemplateInput) -> String {
+    static func resolvedIdentifier(
+        _ kind: ProfileTemplateKind,
+        _ input: ProfileTemplateInput,
+        takenNames: Set<String> = [],
+        takenIdentifiers: Set<String> = []
+    ) -> String {
         let typed = trimmed(input.id)
         if !typed.isEmpty { return typed }
-        return identifier(from: resolvedName(kind, input))
+        let base = identifier(from: resolvedName(kind, input, takenNames: takenNames))
+        return uniqueIdentifier(base: base, taken: takenIdentifiers)
+    }
+
+    /// Only automatic values are adjusted; an explicitly typed name or id is handed to the store
+    /// untouched so its own duplicate checks stay in charge.
+    private static func uniqueName(base: String, taken: Set<String>) -> String {
+        guard taken.contains(base) else { return base }
+        var index = 2
+        while true {
+            let candidate = fit(base, suffix: " (\(index))", to: Profile.nameLengthRange.upperBound)
+            if !taken.contains(candidate) { return candidate }
+            index += 1
+        }
+    }
+
+    private static func uniqueIdentifier(base: String, taken: Set<String>) -> String {
+        guard taken.contains(base) else { return base }
+        var index = 2
+        while true {
+            let candidate = fit(base, suffix: "-\(index)", to: Profile.maxIdentifierLength)
+            if isValidIdentifier(candidate) && !taken.contains(candidate) { return candidate }
+            index += 1
+        }
+    }
+
+    private static func fit(_ base: String, suffix: String, to limit: Int) -> String {
+        let room = max(1, limit - suffix.count)
+        let head = String(base.prefix(room))
+        let trimmed = head.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+        return (trimmed.isEmpty ? String(head.prefix(1)) : trimmed) + suffix
     }
 
     /// A name turned into an identifier: lower-case, runs of anything else collapsed to `-`, and a

@@ -33,6 +33,9 @@ final class ProfileTemplateFormModel: ObservableObject {
     let directory: InputDirectory?
     /// The same cache-only repository candidates used by the Saved View editor.
     let candidateSource: () -> InputCandidateSource
+    /// Names and ids already in the profiles file. Only automatic values step around them.
+    let takenNames: Set<String>
+    let takenIdentifiers: Set<String>
     private var selectedMilestoneRepository: String?
     private var selectedMilestoneTitle: String?
 
@@ -40,11 +43,15 @@ final class ProfileTemplateFormModel: ObservableObject {
     init(
         directory: InputDirectory? = nil,
         candidateSource: @escaping () -> InputCandidateSource = { InputCandidateSource() },
-        blockerRules: BlockerRules = BlockerRules()
+        blockerRules: BlockerRules = BlockerRules(),
+        takenNames: Set<String> = [],
+        takenIdentifiers: Set<String> = []
     ) {
         self.directory = directory
         self.candidateSource = candidateSource
         self.blockerRules = blockerRules
+        self.takenNames = takenNames
+        self.takenIdentifiers = takenIdentifiers
     }
 
     // MARK: - What the form would create
@@ -64,7 +71,12 @@ final class ProfileTemplateFormModel: ObservableObject {
     }
 
     var issues: [ProfileTemplateIssue] {
-        ProfileTemplateFactory.issues(for: kind, input: input)
+        ProfileTemplateFactory.issues(
+            for: kind,
+            input: input,
+            takenNames: takenNames,
+            takenIdentifiers: takenIdentifiers
+        )
     }
 
     var canCreate: Bool { issues.isEmpty }
@@ -72,16 +84,26 @@ final class ProfileTemplateFormModel: ObservableObject {
     /// The name the created profile would have, shown under an empty name field so "zero required
     /// fields" is visible rather than merely true.
     var effectiveName: String {
-        ProfileTemplateFactory.resolvedName(kind, input)
+        ProfileTemplateFactory.resolvedName(kind, input, takenNames: takenNames)
     }
 
     /// The id the created profile would get. Derived from the name unless one was typed.
     var effectiveIdentifier: String {
-        ProfileTemplateFactory.resolvedIdentifier(kind, input)
+        ProfileTemplateFactory.resolvedIdentifier(
+            kind,
+            input,
+            takenNames: takenNames,
+            takenIdentifiers: takenIdentifiers
+        )
     }
 
     func outcome() -> ProfileTemplateOutcome? {
-        ProfileTemplateFactory.make(kind: kind, input: input)
+        ProfileTemplateFactory.make(
+            kind: kind,
+            input: input,
+            takenNames: takenNames,
+            takenIdentifiers: takenIdentifiers
+        )
     }
 
     // MARK: - Directory-backed suggestions
