@@ -23,6 +23,7 @@ enum SavedViewsWorkspaceWindow {
     static func show(
         viewID: String?,
         model: SavedViewWorkspaceModel,
+        actions: SavedViewsWorkspaceActions = SavedViewsWorkspaceActions(),
         reusing window: inout NSWindow?,
         delegate: NSWindowDelegate? = nil
     ) -> NSWindow {
@@ -31,7 +32,7 @@ enum SavedViewsWorkspaceWindow {
         if let viewID {
             model.selectWorkspace(viewID)
         }
-        let content = NSHostingController(rootView: SavedViewWorkspaceView(model: model))
+        let content = NSHostingController(rootView: SavedViewWorkspaceView(model: model, actions: actions))
 
         if let existing = window {
             existing.contentViewController = content

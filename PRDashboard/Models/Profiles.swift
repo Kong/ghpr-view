@@ -237,6 +237,9 @@ struct Profile: Equatable, Codable, Sendable {
 struct ProfilesDocument: Equatable, Codable, Sendable {
     static let currentVersion = 2
     static let defaultProfileID = "personal-default"
+    /// The stored name of the built-in personal profile. Profile names are data, not UI copy:
+    /// they stay English regardless of the system language, and the person can rename it.
+    static let defaultProfileName = "Personal Daily"
     static let fileName = "profiles.json"
 
     var schemaVersion: Int
@@ -284,6 +287,9 @@ struct ProfileDraft: Equatable, Sendable {
     /// Hand-written roster for a team profile. A `.manual` roster must name somebody (see
     /// `ProfileStore`'s `manualRosterIsEmpty`), so creating a team profile needs at least one.
     var members: [String]
+    /// The views a new profile is created with when the form has applied a preset. Nil means the
+    /// form left views alone, so creation starts from the same built-in set as before.
+    var views: [SavedViewDefinition]?
 
     init(
         id: String,
@@ -292,7 +298,8 @@ struct ProfileDraft: Equatable, Sendable {
         icon: String? = nil,
         accent: String? = nil,
         notificationMode: NotificationMode = .normal,
-        members: [String] = []
+        members: [String] = [],
+        views: [SavedViewDefinition]? = nil
     ) {
         self.id = id
         self.name = name
@@ -301,6 +308,7 @@ struct ProfileDraft: Equatable, Sendable {
         self.accent = accent
         self.notificationMode = notificationMode
         self.members = members
+        self.views = views
     }
 
     var isValidIdentifier: Bool {
@@ -362,12 +370,224 @@ struct ProfileDraft: Equatable, Sendable {
             kind: kind,
             icon: icon,
             accent: accent,
-            views: BuiltinViews.normalized([]),
+            views: BuiltinViews.normalized(views ?? []),
             notificationMode: notificationMode,
             teamContext: kind == .team
                 ? TeamContext(memberSource: .manual, members: members.map(TeamMemberEntry.init))
                 : nil
         )
+    }
+}
+
+struct ProfileCreationConfiguration: Equatable, Sendable {
+    var id: String
+    var name: String
+    var kind: ProfileKind
+    var icon: String?
+    var accent: String?
+    var views: [SavedViewDefinition]
+    var badgePolicy: BadgePolicy?
+    var defaultBlockerRules: BlockerRules
+    var notificationMode: NotificationMode
+    var inactiveBehavior: InactiveBehavior
+    var teamContext: TeamContext?
+
+    init(
+        id: String,
+        name: String,
+        kind: ProfileKind,
+        icon: String? = nil,
+        accent: String? = nil,
+        views: [SavedViewDefinition] = [],
+        badgePolicy: BadgePolicy? = nil,
+        defaultBlockerRules: BlockerRules = BlockerRules(),
+        notificationMode: NotificationMode = .normal,
+        inactiveBehavior: InactiveBehavior = .quiet,
+        teamContext: TeamContext? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.icon = icon
+        self.accent = accent
+        self.views = views
+        self.badgePolicy = badgePolicy
+        self.defaultBlockerRules = defaultBlockerRules
+        self.notificationMode = notificationMode
+        self.inactiveBehavior = inactiveBehavior
+        self.teamContext = teamContext
+    }
+
+    func makeProfile() -> Profile {
+        Profile(
+            id: id,
+            name: name,
+            kind: kind,
+            icon: icon,
+            accent: accent,
+            views: BuiltinViews.normalized(views),
+            badgePolicy: badgePolicy,
+            defaultBlockerRules: defaultBlockerRules,
+            notificationMode: notificationMode,
+            inactiveBehavior: inactiveBehavior,
+            teamContext: teamContext
+        )
+    }
+}
+
+struct ProfileBasics: Equatable, Sendable {
+    var name: String
+    var icon: String?
+    var accent: String?
+    var notificationMode: NotificationMode
+}
+
+struct TeamDraft: Equatable, Sendable {
+    var context: TeamContext
+
+    init(context: TeamContext) {
+        self.context = context
+    }
+}
+
+struct ProfileAdvancedDraft: Equatable, Sendable {
+    var badgePolicy: BadgePolicy?
+    var inactiveBehavior: InactiveBehavior
+    var defaultBlockerRules: BlockerRules
+}
+
+struct ProfileEditDraft: Equatable, Sendable {
+    let profileID: String
+    var basics: ProfileBasics
+    var team: TeamDraft?
+    var views: [SavedViewDefinition]
+    var advanced: ProfileAdvancedDraft
+    let baseRevision: UInt64
+}
+
+enum ProfileEditSection: String, CaseIterable, Sendable {
+    case basics
+    case team
+    case views
+    case advanced
+}
+
+enum ProfileEditDirty: Equatable, Sendable {
+    case clean
+    case dirty(Set<ProfileEditSection>)
+}
+
+enum BlockerRulesPreset: String, CaseIterable, Sendable {
+    case relaxed
+    case standard
+    case releaseWatch
+}
+
+struct ProfileEditOutcome: Equatable, Sendable {
+    let written: ProfilesSnapshot
+    let before: UInt64
+    let after: UInt64
+}
+
+enum ProfileEditTransaction {
+    static func draft(for profile: Profile, revision: UInt64) -> ProfileEditDraft {
+        ProfileEditDraft(
+            profileID: profile.id,
+            basics: ProfileBasics(
+                name: profile.name,
+                icon: profile.icon,
+                accent: profile.accent,
+                notificationMode: profile.notificationMode
+            ),
+            team: profile.teamContext.map(TeamDraft.init(context:)),
+            views: profile.views,
+            advanced: ProfileAdvancedDraft(
+                badgePolicy: profile.badgePolicy,
+                inactiveBehavior: profile.inactiveBehavior,
+                defaultBlockerRules: profile.defaultBlockerRules
+            ),
+            baseRevision: revision
+        )
+    }
+
+    static func dirty(_ draft: ProfileEditDraft, against committed: Profile) -> ProfileEditDirty {
+        var sections = Set<ProfileEditSection>()
+        if draft.basics != ProfileBasics(
+            name: committed.name,
+            icon: committed.icon,
+            accent: committed.accent,
+            notificationMode: committed.notificationMode
+        ) {
+            sections.insert(.basics)
+        }
+        if draft.team?.context != committed.teamContext {
+            sections.insert(.team)
+        }
+        if draft.views != committed.views {
+            sections.insert(.views)
+        }
+        if draft.advanced != ProfileAdvancedDraft(
+            badgePolicy: committed.badgePolicy,
+            inactiveBehavior: committed.inactiveBehavior,
+            defaultBlockerRules: committed.defaultBlockerRules
+        ) {
+            sections.insert(.advanced)
+        }
+        return sections.isEmpty ? .clean : .dirty(sections)
+    }
+
+    static func rules(for preset: BlockerRulesPreset, current: BlockerRules) -> BlockerRules {
+        var rules = current
+        switch preset {
+        case .relaxed:
+            rules.staleHours = 48
+            rules.unassignedReviewHours = 48
+        case .standard:
+            rules.staleHours = 24
+            rules.unassignedReviewHours = 24
+        case .releaseWatch:
+            rules.staleHours = 12
+            rules.unassignedReviewHours = 12
+        }
+        return rules
+    }
+
+    static func document(
+        applying draft: ProfileEditDraft,
+        to current: ProfilesDocument
+    ) throws -> ProfilesDocument {
+        guard let index = current.profiles.firstIndex(where: { $0.id == draft.profileID }) else {
+            throw ProfilesStoreError.unknownProfile(draft.profileID)
+        }
+        let committed = current.profiles[index]
+        let basicDraft = ProfileDraft(
+            id: committed.id,
+            name: draft.basics.name,
+            kind: committed.kind
+        )
+        let violations = basicDraft.editViolations(against: current.profiles, current: committed)
+        guard violations.isEmpty else {
+            throw ProfilesStoreError.invalidProfile(violations)
+        }
+
+        var next = current
+        var updated = committed
+        updated.name = draft.basics.name
+        updated.icon = draft.basics.icon
+        updated.accent = draft.basics.accent
+        updated.notificationMode = draft.basics.notificationMode
+        updated.teamContext = draft.team?.context
+        updated.views = draft.views
+        updated.badgePolicy = draft.advanced.badgePolicy
+        updated.inactiveBehavior = draft.advanced.inactiveBehavior
+        updated.defaultBlockerRules = draft.advanced.defaultBlockerRules
+        next.profiles[index] = updated
+        return next
+    }
+
+    static func save(_ draft: ProfileEditDraft, store: ProfileStore) throws -> ProfileEditOutcome {
+        let written = try store.updateProfile(draft)
+        return ProfileEditOutcome(written: written, before: draft.baseRevision, after: written.revision)
     }
 }
 

@@ -56,6 +56,11 @@ final class PRActivityStore {
         directoryURL.appendingPathComponent("\(account.storageSlug).json")
     }
 
+    /// Where v1 kept this host+node-ID account, before the slug carried the full endpoint.
+    func legacyFileURL(for account: MonitorAccountKey) -> URL {
+        directoryURL.appendingPathComponent("\(account.legacyStorageSlug).json")
+    }
+
     /// Account slugs with a stored file. Used to prove other accounts' history survives.
     func storedAccountSlugs() -> [String] {
         let names = (try? fileManager.contentsOfDirectory(atPath: directoryURL.path)) ?? []
@@ -67,9 +72,33 @@ final class PRActivityStore {
 
     /// Returns nil when the account has no stored history yet.
     func load(account: MonitorAccountKey) throws -> PRActivityAccountState? {
-        let url = fileURL(for: account)
-        guard fileManager.fileExists(atPath: url.path) else { return nil }
+        if fileManager.fileExists(atPath: fileURL(for: account).path) {
+            let decoded = try decode(at: fileURL(for: account), account: account)
+            // A file under the full-endpoint slug must belong to this exact account. A mismatch is
+            // corruption, not a different account: report it rather than silently starting empty.
+            guard decoded.account.isSameAccount(as: account) else {
+                throw PRActivityStoreError.corruptFile(
+                    url: fileURL(for: account),
+                    underlying: String(localized: "The stored account identity does not match this account.")
+                )
+            }
+            return decoded
+        }
 
+        // v1 history is adopted only when the decoded identity really is this account; a same-host,
+        // different-path endpoint that reports the same node ID does not inherit it.
+        let legacyURL = legacyFileURL(for: account)
+        guard fileManager.fileExists(atPath: legacyURL.path) else { return nil }
+        let decoded = try decode(at: legacyURL, account: account)
+        guard decoded.account.isSameAccount(as: account) else { return nil }
+        // Continue the v1 history under the new slug so subsequent writes stop using the shared name.
+        try persist(decoded)
+        return decoded
+    }
+
+    /// Reads and validates one state file. Identity is not checked here — the caller decides whether
+    /// a mismatch is corruption (current slug) or simply another endpoint's history (legacy slug).
+    private func decode(at url: URL, account: MonitorAccountKey) throws -> PRActivityAccountState {
         let data: Data
         do {
             data = try Data(contentsOf: url)
@@ -94,9 +123,11 @@ final class PRActivityStore {
             )
         }
 
-        lock.lock()
-        lastPersistedData[account.storageSlug] = data
-        lock.unlock()
+        if url == fileURL(for: account) {
+            lock.lock()
+            lastPersistedData[account.storageSlug] = data
+            lock.unlock()
+        }
         return decoded
     }
 

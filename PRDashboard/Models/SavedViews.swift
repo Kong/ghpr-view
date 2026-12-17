@@ -101,6 +101,21 @@ struct SavedViewSource: Equatable, Codable, Sendable {
     }
 }
 
+/// A team preset's explicit scope for the rule-derived Unassigned and Blocked built-ins.
+///
+/// Only the selected org/team identity is stored on each view. The roster remains profile data and
+/// is resolved from the current profile at evaluation time, so syncing members cannot leave a stale
+/// copy of logins in the view catalog.
+struct SavedViewTeamScope: Equatable, Codable, Sendable {
+    var org: String
+    var teamSlug: String
+
+    init(org: String, teamSlug: String) {
+        self.org = org
+        self.teamSlug = teamSlug
+    }
+}
+
 struct ViewDisplay: Equatable, Codable, Sendable {
     /// `pinToMenuBar` in JSON (the field name the design document and #19 use).
     var pinned: Bool
@@ -166,6 +181,9 @@ struct SavedViewDefinition: Equatable, Codable, Sendable {
     var refreshPolicy: ViewRefreshPolicy
     var notifications: ViewNotificationSettings
     var isHidden: Bool
+    /// Present only when a team preset explicitly selected the current profile's team scope.
+    /// Missing from older files means the built-in keeps its prior unscoped behaviour.
+    var teamScope: SavedViewTeamScope?
 
     init(
         id: String,
@@ -178,7 +196,8 @@ struct SavedViewDefinition: Equatable, Codable, Sendable {
         display: ViewDisplay = ViewDisplay(),
         refreshPolicy: ViewRefreshPolicy = ViewRefreshPolicy(),
         notifications: ViewNotificationSettings = ViewNotificationSettings(),
-        isHidden: Bool = false
+        isHidden: Bool = false,
+        teamScope: SavedViewTeamScope? = nil
     ) {
         self.id = id
         self.name = name
@@ -191,6 +210,7 @@ struct SavedViewDefinition: Equatable, Codable, Sendable {
         self.refreshPolicy = refreshPolicy
         self.notifications = notifications
         self.isHidden = isHidden
+        self.teamScope = teamScope
     }
 
     var isBuiltin: Bool { kind == .builtin }
@@ -553,10 +573,14 @@ enum BuiltinViews {
     static let ciFailingID = "builtin-ci-failing"
     static let unassignedID = "builtin-unassigned"
     static let draftsID = "builtin-drafts"
+    /// The aggregate over every milestone the cache and the profile can name (#59). Not a section of
+    /// the tracked pull requests like the four above: its members are the open rows whose milestone
+    /// evidence answered, and its shape is a section per milestone.
+    static let milestonesID = "builtin-milestones"
 
     static let orderedIDs = [
         authoredID, reviewRequestedID, mentionsID,
-        blockedID, readyID, ciFailingID, unassignedID, draftsID
+        blockedID, readyID, ciFailingID, unassignedID, draftsID, milestonesID
     ]
 
     static var definitions: [SavedViewDefinition] {
@@ -673,6 +697,21 @@ enum BuiltinViews {
                     excludeWeekendsForStaleness: true
                 ),
                 refreshPolicy: ViewRefreshPolicy(mode: .onDemand)
+            ),
+            SavedViewDefinition(
+                id: milestonesID,
+                name: "Milestones",
+                icon: "flag",
+                kind: .builtin,
+                source: SavedViewSource(query: ""),
+                blockerRules: ViewBlockerRules(
+                    staleHours: 48,
+                    treatDraftAsBlocked: false,
+                    excludeWeekendsForStaleness: true
+                ),
+                // Not pinned by default: a new built-in must not take a slot the user already chose.
+                // Recommended Views (#61) is where it is offered as part of a preset.
+                refreshPolicy: ViewRefreshPolicy(mode: .onDemand)
             )
         ]
     }
@@ -692,6 +731,7 @@ enum BuiltinViews {
         case ciFailingID: return "savedViews.builtin.ciFailing"
         case unassignedID: return "savedViews.builtin.unassigned"
         case draftsID: return "savedViews.builtin.drafts"
+        case milestonesID: return "savedViews.builtin.milestones"
         default: return nil
         }
     }
@@ -703,7 +743,9 @@ enum BuiltinViews {
         var result: [SavedViewDefinition] = []
         for view in views {
             guard let canonical = definitions.first(where: { $0.id == view.id }) else {
-                result.append(view)
+                var custom = view
+                custom.teamScope = nil
+                result.append(custom)
                 continue
             }
             var repaired = view
@@ -712,6 +754,9 @@ enum BuiltinViews {
             repaired.kind = .builtin
             repaired.scope = .personal
             repaired.source = canonical.source
+            if view.id != unassignedID && view.id != blockedID {
+                repaired.teamScope = nil
+            }
             result.append(repaired)
         }
 

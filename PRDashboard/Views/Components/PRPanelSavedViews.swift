@@ -37,8 +37,14 @@ struct PRPanelSavedViewsContext {
     let tabs: () -> [PRPanelSavedViewTab]
     /// This view's derived rows, or nil when this round has no evaluation for it.
     let rendered: (String) -> SavedViewRenderedView?
+    /// The current profile's dynamic All projection, shared with the Workspace and its total.
+    var allOverview: () -> AllOverview? = { nil }
     /// Open the native Settings window directly on the Views page.
     let openViewsSettings: () -> Void
+    /// Open one named view in the Workspace. Used by All section titles, including unpinned views.
+    var openWorkspaceView: (String) -> Void = { _ in }
+    /// Route a single-slot All guide action through the shared Settings router.
+    var performAllGuideAction: (AllGuideAction) -> Void = { _ in }
     var nativeRow: ((SavedViewRow, PullRequest, @escaping () -> Void) -> AnyView)? = nil
     /// The snapshot row for a PR, when the app can associate one.
     ///
@@ -46,6 +52,9 @@ struct PRPanelSavedViewsContext {
     /// the card draws it as not collected. Association is looked up here, once per row, and never
     /// re-derived in the view.
     var snapshotRow: ((_ repository: String, _ number: Int) -> PullRequest?)? = nil
+    /// The native pull request matching a Milestones row's winning observation. Milestones chooses
+    /// the newest copy of a pull request, which need not be the copy `snapshotRow` kept for the key.
+    var milestoneSnapshotRow: ((_ snapshot: LocalPRSnapshot) -> PullRequest?)? = nil
     /// The bar the saved list implies, in slot order.
     ///
     /// Produced by `PinnedSlotsAdapter.slots(from:)` from the list this round actually saved — the
@@ -61,6 +70,10 @@ struct PRPanelSavedViewsContext {
     /// The panel computes none of this itself: the same readings feed the status item, so a number
     /// on the bar and a number in the menu bar cannot come from two different sums.
     var readings: (String) -> SlotReading? = { _ in nil }
+    /// This round's Milestones sections, built for the active profile.
+    var milestones: () -> MilestoneViewData = { .empty }
+    /// The profile those sections belong to; fold state is keyed by it so profiles cannot share it.
+    var profileID: () -> String = { "" }
 }
 
 // MARK: - Switcher, filter, progress
@@ -138,6 +151,13 @@ struct PRPanelSavedViewsBar: View {
     /// appearances for one arrangement. Reads are `nil` here on purpose — a number the panel has
     /// not been given is not drawn as a zero.
     private var switcher: some View {
+        // The fixed `All` slot draws the projection's union, not the round's whole open list: a view's
+        // rows are filtered, and one pull request can be in two sections. Every other slot reads the
+        // round's own value, unchanged.
+        let allReading = context.allOverview().map(AllSlotReading.reading(for:))
+        let reading: (String) -> SlotReading? = { id in
+            id == PinnedSlots.allID ? allReading : context.readings(id)
+        }
         let items = SavedViewsRail.items(
             slots: context.slots(),
             isPreview: false,
@@ -145,7 +165,7 @@ struct PRPanelSavedViewsBar: View {
                 if id == PinnedSlots.allID { return "All" }
                 return tabs.first { $0.id == id }?.name ?? id
             },
-            reading: context.readings,
+            reading: reading,
             isSubFilterOn: { $0 == activePriorityViewID }
         )
         return SavedViewsRailTrack(
@@ -503,6 +523,62 @@ struct PRPanelSavedViewBody: View {
     }
 }
 
+// MARK: - The Milestones view's sections
+
+/// Draws the built-in Milestones view through the shared section view.
+///
+/// The panel keeps the same full `PRRowView` the `All` list uses by resolving each row back to its
+/// `PullRequest` through the round's existing lookup; the quick filter is the stored panel filter
+/// for this view, applied to the section rows without writing back into the round.
+struct PRPanelMilestoneBody: View {
+    let view: SavedViewRenderedView
+    let context: PRPanelSavedViewsContext
+    let onOpen: (SavedViewRow) -> Void
+    let onTogglePin: (SavedViewRowRef) -> Void
+    var priorityIdentities: Set<PullRequestIdentity>? = nil
+
+    @State private var collapseState = MilestoneSectionCollapseState()
+
+    private var displayedSections: MilestoneViewData {
+        context.milestones().filtered(
+            by: view.filter,
+            priorityIdentities: priorityIdentities,
+            pinOrder: context.controller.pinOrder(for: view.viewID)
+        )
+    }
+
+    var body: some View {
+        MilestoneSectionsView(
+            data: displayedSections,
+            profileID: context.profileID(),
+            collapseState: $collapseState,
+            now: Date(),
+            isFilterActive: !view.filter.isEmpty || priorityIdentities != nil,
+            phase: view.phase,
+            rowContent: rowContent
+        )
+    }
+
+    private func rowContent(_ row: MilestoneRowViewData) -> AnyView {
+        let saved = row.savedViewRow
+        let identifier = saved.ref.identifier
+        let content: AnyView
+        if let matched = context.milestoneSnapshotRow?(row.snapshot),
+           let native = context.nativeRow {
+            content = native(saved, matched, { onTogglePin(saved.ref) })
+        } else {
+            content = AnyView(ExternalSavedPRRow(
+                row: saved,
+                onOpen: { onOpen(saved) },
+                onPin: { onTogglePin(saved.ref) }
+            ))
+        }
+        return AnyView(content
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("panel-saved-row-\(identifier)"))
+    }
+}
+
 // MARK: - The list area
 
 /// Owns the choice between a saved view and the panel's ordinary list.
@@ -513,13 +589,26 @@ struct PRPanelSavedViewsArea: View {
     let context: PRPanelSavedViewsContext
     /// The panel's ordinary body. Drawn unchanged while "All" is selected.
     let fallback: AnyView
+    /// The panel's search field. `All` narrows its sections with it, as the ordinary list did
+    /// before the sections replaced it; the fallback body reads it through the panel snapshot.
+    let query: String
+    /// The panel's active facet selections. The ordinary list applied them through the same
+    /// predicate; `All` sections narrow by them with or without a query.
+    let selections: [FacetFieldID: Set<String>]
     @ObservedObject private var controller: SavedViewUIStateController
     @Environment(\.panelGeometryInteraction) private var interaction
     @State private var priorityViewID: String?
 
-    init(context: PRPanelSavedViewsContext, fallback: AnyView) {
+    init(
+        context: PRPanelSavedViewsContext,
+        fallback: AnyView,
+        query: String = "",
+        selections: [FacetFieldID: Set<String>] = [:]
+    ) {
         self.context = context
         self.fallback = fallback
+        self.query = query
+        self.selections = selections
         _controller = ObservedObject(wrappedValue: context.controller)
     }
 
@@ -564,13 +653,26 @@ struct PRPanelSavedViewsArea: View {
             if let selectedViewID {
                 if let rendered = context.rendered(selectedViewID) {
                     ScrollView {
-                        PRPanelSavedViewBody(
-                            view: rendered,
-                            context: context,
-                            onOpen: { row in NSWorkspace.shared.open(row.url) },
-                            onTogglePin: { ref in controller.togglePin(ref, in: selectedViewID) },
-                            priorityIdentities: activePriorityReading?.filterIdentities
-                        )
+                        Group {
+                            if selectedViewID == BuiltinViews.milestonesID,
+                               rendered.phase.showsMilestoneSections {
+                                PRPanelMilestoneBody(
+                                    view: rendered,
+                                    context: context,
+                                    onOpen: { row in NSWorkspace.shared.open(row.url) },
+                                    onTogglePin: { ref in controller.togglePin(ref, in: selectedViewID) },
+                                    priorityIdentities: activePriorityReading?.filterIdentities
+                                )
+                            } else {
+                                PRPanelSavedViewBody(
+                                    view: rendered,
+                                    context: context,
+                                    onOpen: { row in NSWorkspace.shared.open(row.url) },
+                                    onTogglePin: { ref in controller.togglePin(ref, in: selectedViewID) },
+                                    priorityIdentities: activePriorityReading?.filterIdentities
+                                )
+                            }
+                        }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
                     }
@@ -585,7 +687,31 @@ struct PRPanelSavedViewsArea: View {
                         .padding(.vertical, 8)
                 }
             } else {
-                fallback
+                if let overview = context.allOverview() {
+                    let searching = AllOverviewSearch.isActive(query, selections: selections)
+                    let filtered = AllOverviewSearch.filtered(
+                        overview,
+                        query: query,
+                        selections: selections,
+                        pullRequest: { row in context.snapshotRow?(row.ref.repository, row.ref.number) }
+                    )
+                    ScrollView {
+                        AllOverviewSectionsView(
+                            overview: filtered,
+                            isCollapsed: { context.controller.isAllSectionCollapsed($0) },
+                            toggleSection: { context.controller.toggleAllSection($0) },
+                            openView: context.openWorkspaceView,
+                            guideAction: context.performAllGuideAction,
+                            rowContent: allRowContent,
+                            milestoneRowContent: allMilestoneRowContent,
+                            isSearching: searching
+                        )
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                    }
+                } else {
+                    fallback
+                }
             }
         }
         .onChange(of: selectedViewID) { id in
@@ -604,5 +730,32 @@ struct PRPanelSavedViewsArea: View {
             interaction?.onClearSavedViewPriority = nil
             interaction?.isSavedViewListDisplayed = nil
         }
+    }
+
+    private func allRowContent(_ row: SavedViewRow, viewID: String) -> AnyView {
+        let togglePin = { context.controller.togglePin(row.ref, in: viewID) }
+        if let matched = context.snapshotRow?(row.ref.repository, row.ref.number),
+           let native = context.nativeRow {
+            return native(row, matched, togglePin)
+        }
+        return AnyView(ExternalSavedPRRow(
+            row: row,
+            onOpen: { NSWorkspace.shared.open(row.url) },
+            onPin: togglePin
+        ))
+    }
+
+    private func allMilestoneRowContent(_ row: MilestoneRowViewData) -> AnyView {
+        let saved = row.savedViewRow
+        let togglePin = { context.controller.togglePin(saved.ref, in: BuiltinViews.milestonesID) }
+        if let matched = context.milestoneSnapshotRow?(row.snapshot),
+           let native = context.nativeRow {
+            return native(saved, matched, togglePin)
+        }
+        return AnyView(ExternalSavedPRRow(
+            row: saved,
+            onOpen: { NSWorkspace.shared.open(saved.url) },
+            onPin: togglePin
+        ))
     }
 }

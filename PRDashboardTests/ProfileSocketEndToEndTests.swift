@@ -89,7 +89,7 @@ final class ProfileSocketEndToEndTests: XCTestCase {
                 switch ProfilesService.scopedViews(request, store: store) {
                 case .refused(let refusal):
                     return refusal
-                case .views(let views, _):
+                case .views(let views, _, _):
                     let service = SavedViewsService(
                         evaluate: {
                             SavedViewsBridge.evaluation(
@@ -809,6 +809,102 @@ final class ProfileSocketEndToEndTests: XCTestCase {
         XCTAssertTrue(context.workspace.hasTeamOps)
         XCTAssertEqual(context.workspace.teamOps(for: "alpha")?.asOf, freshA)
         XCTAssertEqual(context.discardedRounds, 1)
+    }
+
+    // MARK: - #83: profile apply and import --revision through the CLI and the real socket
+
+    private func exportedPackageFile(from profileID: String) throws -> URL {
+        let export = try runCLI(["profile", "export", profileID])
+        XCTAssertEqual(export.code, GHPRCLIExitCode.success.rawValue, export.stderr)
+        let path = directory.appendingPathComponent("\(profileID)-\(UUID().uuidString.prefix(6)).json")
+        try Data(export.stdout.utf8).write(to: path)
+        return path
+    }
+
+    /// The whole chain an agent runs: export → edit the package → dry run → write against the
+    /// pinned revision → a stale pin is refused. The dry run writes nothing, the write lands all
+    /// fields without switching, and the stale pin leaves the file and the revision alone.
+    func testCLIApplyDryRunThenWriteThenAStalePinThroughTheRealSocket() throws {
+        let current = try revision()
+        let path = try exportedPackageFile(from: "team-kong")
+        var package = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: path)) as? [String: Any]
+        )
+        var profile = try XCTUnwrap(package["profile"] as? [String: Any])
+        profile["name"] = "Kong Platform"
+        package["profile"] = profile
+        try JSONSerialization.data(withJSONObject: package, options: [.sortedKeys]).write(to: path)
+
+        let dry = try runCLI([
+            "profile", "apply", path.path, "--id", "team-kong",
+            "--revision", "\(current)", "--dry-run"
+        ])
+        XCTAssertEqual(dry.code, GHPRCLIExitCode.success.rawValue, dry.stderr)
+        XCTAssertTrue(dry.stdout.contains("Dry run: team-kong is valid, would change"), dry.stdout)
+        XCTAssertEqual(try revision(), current, "a dry run does not write")
+        XCTAssertEqual(store.snapshot().document.profile(id: "team-kong")?.name, "Kong")
+
+        let write = try runCLI([
+            "profile", "apply", path.path, "--id", "team-kong", "--revision", "\(current)"
+        ])
+        XCTAssertEqual(write.code, GHPRCLIExitCode.success.rawValue, write.stderr)
+        XCTAssertTrue(write.stdout.contains("Applied team-kong (revision "), write.stdout)
+        let afterWrite = try revision()
+        XCTAssertNotEqual(afterWrite, current)
+        XCTAssertEqual(store.snapshot().document.profile(id: "team-kong")?.name, "Kong Platform")
+        XCTAssertEqual(try activeProfile(), "personal-default", "apply never switches profiles")
+
+        let unchanged = try runCLI([
+            "profile", "apply", path.path, "--id", "team-kong",
+            "--revision", "\(afterWrite)", "--dry-run"
+        ])
+        XCTAssertEqual(unchanged.code, GHPRCLIExitCode.success.rawValue, unchanged.stderr)
+        XCTAssertTrue(unchanged.stdout.contains("already matches"), unchanged.stdout)
+
+        let stale = try runCLI([
+            "profile", "apply", path.path, "--id", "team-kong", "--revision", "\(current)"
+        ])
+        XCTAssertNotEqual(stale.code, GHPRCLIExitCode.success.rawValue)
+        XCTAssertTrue(stale.stderr.contains("revision"), stale.stderr)
+        XCTAssertEqual(try revision(), afterWrite, "a conflict writes nothing")
+        XCTAssertEqual(store.snapshot().document.profile(id: "team-kong")?.name, "Kong Platform")
+    }
+
+    /// `profile import --revision N` is the existing append-only import pinned to the document the
+    /// caller read. A stale pin is a conflict with no new profile, the file bytes are unchanged
+    /// and no refresh callback fires; the same command with the current revision lands; omitting
+    /// `--revision` keeps the old behaviour.
+    func testCLIImportWithAStaleRevisionWritesNothingAndWithoutItKeepsTheOldBehaviour() throws {
+        let current = try revision()
+        let path = try exportedPackageFile(from: "team-kong")
+        let bytesBefore = try Data(contentsOf: store.fileURL)
+
+        let stale = try runCLI(["profile", "import", path.path, "--revision", "\(current &+ 1)"])
+        XCTAssertNotEqual(stale.code, GHPRCLIExitCode.success.rawValue)
+        XCTAssertTrue(stale.stderr.contains("revision"), stale.stderr)
+        XCTAssertEqual(try Data(contentsOf: store.fileURL), bytesBefore)
+        XCTAssertEqual(store.snapshot().document.profiles.map(\.id), ["personal-default", "team-kong"])
+
+        let accepted = try runCLI(["profile", "import", path.path, "--revision", "\(current)"])
+        XCTAssertEqual(accepted.code, GHPRCLIExitCode.success.rawValue, accepted.stderr)
+        XCTAssertTrue(accepted.stdout.contains("Imported as team-kong-imported"), accepted.stdout)
+        XCTAssertEqual(
+            store.snapshot().document.profiles.map(\.id),
+            ["personal-default", "team-kong", "team-kong-imported"]
+        )
+
+        let unpinned = try runCLI(["profile", "import", path.path])
+        XCTAssertEqual(unpinned.code, GHPRCLIExitCode.success.rawValue, unpinned.stderr)
+        XCTAssertTrue(unpinned.stdout.contains("Imported as team-kong-imported-3"), unpinned.stdout)
+    }
+
+    func testCLIProfileHelpAnswersWithoutTalkingToTheServer() throws {
+        profileCommands = []
+        let run = try runCLI(["profile", "--help"])
+        XCTAssertEqual(run.code, GHPRCLIExitCode.success.rawValue, run.stderr)
+        XCTAssertTrue(run.stdout.contains("ghpr profile apply <path|->"), run.stdout)
+        XCTAssertEqual(run.stderr, "")
+        XCTAssertEqual(profileCommands, [], "help never opens the socket")
     }
 
     private func teamOpsRound(

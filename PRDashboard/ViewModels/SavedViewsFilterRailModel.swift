@@ -65,6 +65,9 @@ enum SavedViewsRail {
         case BuiltinViews.ciFailingID: return "xmark.circle.fill"
         case BuiltinViews.unassignedID: return "person.badge.clock"
         case BuiltinViews.draftsID: return "clock.fill"
+        // A milestone's own glyph: the flag marks a dated target, which is what the section header
+        // counts down to, and it is not the `All` list's or any rule-derived view's symbol.
+        case BuiltinViews.milestonesID: return "flag.fill"
         default: return "exclamationmark.triangle.fill"
         }
     }
@@ -92,12 +95,22 @@ enum SavedViewsRail {
             case .fixed(let viewID):
                 // The fixed cell is a slot, not a definition: no reading is asked for and no
                 // sub-filter is offered, whatever a reading for that id would have said.
+                let fixedReading = reading(viewID)
                 items.append(SavedViewsRailItem(
                     id: viewID,
                     kind: .all,
                     title: title(viewID),
-                    count: reading(viewID)?.count,
-                    countText: reading(viewID)?.count.map(badgeCountText),
+                    count: fixedReading?.count,
+                    countText: fixedReading?.count.map {
+                        // A partial union must not wear the same digits as a complete one; the
+                        // trailing plus is the bar's word for "at least this many". Past the
+                        // shared 99+ cap there is no room for a second plus, and the summary line
+                        // below the bar still says the number is partial.
+                        let text = badgeCountText($0)
+                        return fixedReading?.coverage == .incomplete && !text.hasSuffix("+")
+                            ? "\(text)+"
+                            : text
+                    },
                     badgeSymbol: Self.badgeSymbol(for: viewID),
                     hasSubFilter: false,
                     isSubFilterOn: false

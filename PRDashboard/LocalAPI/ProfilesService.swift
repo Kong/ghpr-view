@@ -62,6 +62,9 @@ enum ProfilesService {
         case .profileImport:
             return importPackage(request, store: store, now: now, onWritten: onProfilesWritten)
 
+        case .profileApply:
+            return apply(request, store: store, now: now, onWritten: onProfilesWritten)
+
         case .profileExport:
             return export(request, store: store)
 
@@ -283,11 +286,59 @@ enum ProfilesService {
             return .failure(code: .invalidRequest, message: "package is not valid UTF-8.")
         }
         do {
-            let (snapshot, importedID, _) = try store.importProfile(data)
+            // `--revision N` pins the import to the document the caller read: a stale pin is a
+            // conflict before a profile is added, and the file, bytes and callbacks are untouched.
+            // An absent revision keeps the old append-only behaviour.
+            let (snapshot, importedID, _) = try store.importProfile(
+                data,
+                expectedRevision: request.expectedRevision
+            )
             onWritten(snapshot)
             return .success(
                 profiles: payload(from: snapshot, now: now),
                 importedProfileID: importedID
+            )
+        } catch {
+            return failure(for: error)
+        }
+    }
+
+    /// Whole-profile edit from an exported package. The revision is mandatory: an agent applies
+    /// a configuration it showed the person, and that preview belongs to one revision. `dryRun`
+    /// runs the same lock and validation and reports `changed` without writing or calling
+    /// `onProfilesWritten`; a write that changed nothing does not call it either.
+    private static func apply(
+        _ request: LocalAPIRequest,
+        store: ProfileStore,
+        now: Date,
+        onWritten: (ProfilesSnapshot) -> Void
+    ) -> LocalAPIResponse {
+        guard let revision = request.expectedRevision else {
+            return .failure(
+                code: .invalidRequest,
+                message: "profile_apply requires expectedRevision: read the current revision first."
+            )
+        }
+        guard let id = request.profileID else {
+            return .failure(code: .invalidRequest, message: "profile_apply requires profileID.")
+        }
+        guard let text = request.package else {
+            return .failure(code: .invalidRequest, message: "profile_apply requires package.")
+        }
+        guard let data = text.data(using: .utf8) else {
+            return .failure(code: .invalidRequest, message: "package is not valid UTF-8.")
+        }
+        let dryRun = request.dryRun ?? false
+        do {
+            let (snapshot, changed) = try store.applyProfile(
+                data, id: id, expectedRevision: revision, dryRun: dryRun
+            )
+            if changed && !dryRun {
+                onWritten(snapshot)
+            }
+            return .success(
+                profiles: payload(from: snapshot, now: now),
+                changed: changed
             )
         } catch {
             return failure(for: error)
@@ -396,7 +447,7 @@ enum ProfilesService {
         /// The catalog **and** the defaults it must be evaluated under. Both come from the one
         /// profile this read is about — the named one, else the active one — so a request that
         /// names a profile cannot be judged by the active profile's rules.
-        case views([SavedViewDefinition], rules: BlockerRules)
+        case views([SavedViewDefinition], rules: BlockerRules, teamContext: TeamContext?)
         case refused(LocalAPIResponse)
     }
 
@@ -410,7 +461,7 @@ enum ProfilesService {
                 )
             )
         }
-        return .views(profile.views, rules: profile.defaultBlockerRules)
+        return .views(profile.views, rules: profile.defaultBlockerRules, teamContext: profile.teamContext)
     }
 
     private static func resolveProfile(
@@ -550,6 +601,53 @@ enum ProfilesService {
                 return "the profile package is schema \(found), newer than this build supports"
             case .cannotImportOverDefaultProfile:
                 return "the default personal profile cannot be imported"
+            case .identityMismatch(let target, let package):
+                return "the package is for '\(package)', not '\(target)'"
+            case .kindIsIdentity(let id, let current, let package):
+                return "'\(id)' is \(current.rawValue); apply cannot change it to \(package.rawValue)"
+            }
+        }.joined(separator: "; ")
+    }
+
+    /// The same violations for the settings window: follows the system language, while `describe`
+    /// stays plain English for the command line and API replies.
+    static func localizedDescription(_ violations: [ProfileViolation]) -> String {
+        violations.map { violation in
+            switch violation {
+            case .noProfiles:
+                return String(localized: "the file must contain at least one profile")
+            case .invalidIdentifier(let id):
+                return String(localized: "'\(id)' is not a valid profile id")
+            case .invalidName(let id):
+                return String(localized: "'\(id)' has a name outside 1-48 characters")
+            case .duplicateIdentifier(let id):
+                return String(localized: "'\(id)' appears more than once")
+            case .duplicateName(let name):
+                return String(localized: "another profile is already called '\(name)'")
+            case .tooManyPinnedViews(let id, let count):
+                return String(localized: "'\(id)' pins \(count) views; at most 3 can be pinned")
+            case .personalProfileHasTeamContext(let id):
+                return String(localized: "'\(id)' is a personal profile with a team roster")
+            case .teamProfileMissingContext(let id):
+                return String(localized: "'\(id)' is a team profile without a roster")
+            case .manualRosterIsEmpty(let id):
+                return String(localized: "'\(id)' has an empty hand-written roster")
+            case .tooManyMembers(let id, let count):
+                return String(localized: "'\(id)' names \(count) members, which is above the limit")
+            case .duplicateMember(let id):
+                return String(localized: "'\(id)' lists the same member twice")
+            case .unknownActiveProfile(let id):
+                return String(localized: "the active profile '\(id)' is not in the file")
+            case .unreadablePackage:
+                return String(localized: "the profile package could not be read")
+            case .unsupportedPackageVersion(let found):
+                return String(localized: "the profile package is schema \(found), newer than this build supports")
+            case .cannotImportOverDefaultProfile:
+                return String(localized: "the default personal profile cannot be imported")
+            case .identityMismatch(let target, let package):
+                return String(localized: "the package is for '\(package)', not '\(target)'")
+            case .kindIsIdentity(let id, let current, let package):
+                return String(localized: "'\(id)' is \(current.rawValue); apply cannot change it to \(package.rawValue)")
             }
         }.joined(separator: "; ")
     }

@@ -55,6 +55,63 @@ final class PRPanelSavedViewsUITests: XCTestCase {
         option.click()
     }
 
+    // MARK: - All overview (not yet executed on this machine)
+
+    /// The `All` tab draws the projection's sections, folds one, and reopens it from the persisted
+    /// state. A row shared by two sections stays in both; a view nothing pinned stays out.
+    func testAllOverviewDrawsSectionsAndFoldsOne() {
+        let app = UIUXPanelLaunch.open(fixture: "allSections", centeredWindow: true)
+        XCTAssertTrue(element(app, "all-overview").waitForExistence(timeout: 5),
+                      "All draws the projection rather than the ordinary list")
+
+        let reviewsToggle = element(app, "all-section-toggle-builtin-review-requested")
+        XCTAssertTrue(reviewsToggle.waitForExistence(timeout: 5), "The pinned view is one section")
+        XCTAssertEqual(text(reviewsToggle), "expanded")
+
+        // PR 1001 sits in My PRs and Reviews; PR 1002 only in Reviews; 9999 is in no section.
+        XCTAssertTrue(element(app, "all-row-builtin-authored-example/project#1001").exists)
+        let reviewsOnlyRow = element(app, "all-row-builtin-review-requested-example/a-very-long-repository-name-for-native-panel-layout#1002")
+        XCTAssertTrue(reviewsOnlyRow.exists)
+        XCTAssertFalse(
+            element(app, "all-section-builtin-mentions").exists,
+            "A view the profile did not pin must not become a section"
+        )
+
+        reviewsToggle.click()
+        XCTAssertEqual(text(reviewsToggle), "collapsed")
+        XCTAssertFalse(reviewsOnlyRow.exists, "A folded section draws no rows")
+        reviewsToggle.click()
+        XCTAssertEqual(text(reviewsToggle), "expanded")
+        XCTAssertTrue(reviewsOnlyRow.exists)
+    }
+
+    /// The panel's search field still narrows All: an unmatched query says so, a matching one keeps
+    /// only the rows it names, and Escape restores the round.
+    func testAllSearchNarrowsSectionsAndClearsBackToTheRound() {
+        let app = UIUXPanelLaunch.open(fixture: "allSections", centeredWindow: true)
+        XCTAssertTrue(element(app, "all-overview").waitForExistence(timeout: 5))
+
+        let search = element(app, "panel-search")
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.click()
+        search.typeText("zzz-no-such-pr")
+        XCTAssertTrue(element(app, "all-sections-no-matches").waitForExistence(timeout: 5),
+                      "A query that names nothing must say so rather than draw empty headings")
+
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertFalse(element(app, "all-sections-no-matches").exists)
+        XCTAssertTrue(element(app, "all-row-builtin-authored-example/project#1001").waitForExistence(timeout: 5),
+                      "Clearing the query restores the round, not a filtered copy of it")
+
+        search.click()
+        search.typeText("1001")
+        XCTAssertTrue(element(app, "all-row-builtin-authored-example/project#1001").waitForExistence(timeout: 5))
+        XCTAssertTrue(element(app, "all-row-builtin-review-requested-example/project#1001").waitForExistence(timeout: 5),
+                      "A row shared with another section matches in both")
+        XCTAssertFalse(element(app, "all-row-builtin-review-requested-example/a-very-long-repository-name-for-native-panel-layout#1002").exists,
+                       "A row the query does not name is not drawn")
+    }
+
     func testPriorityCountAndInboxBothChangeTheSelectedList() {
         // Keep the header reachable while the priority banner changes the available height.
         // The native status-item presentation is exercised by the other rail smoke cases.

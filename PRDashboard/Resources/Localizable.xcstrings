@@ -1116,6 +1116,26 @@
         }
       }
     },
+    "Copy Agent Prompt": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制 Agent 提示词"
+          }
+        }
+      }
+    },
+    "Copy a prompt that lets Claude Code, Cursor, or Codex configure your profiles via the ghpr CLI.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制一段提示词，让 Claude Code、Cursor 或 Codex 通过 ghpr CLI 配置你的档案。"
+          }
+        }
+      }
+    },
     "Create a classic Personal Access Token at GitHub Settings > Developer settings > Personal access tokens (classic)": {
       "localizations": {
         "zh-Hans": {
@@ -2271,6 +2291,23 @@
         }
       }
     },
+    "savedViews.builtin.milestones": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Milestones"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "里程碑"
+          }
+        }
+      }
+    },
     "savedViews.builtin.ready": {
       "extractionState": "manual",
       "localizations": {
@@ -2509,6 +2546,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "跳过"
+          }
+        }
+      }
+    },
+    "Skip manual setup?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不想手动设置？"
           }
         }
       }
@@ -2806,7 +2853,3787 @@
         }
       }
     },
-    "·": {}
+    "·": {},
+    "Saved Views": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存视图"
+          }
+        }
+      }
+    },
+    "Editing profile: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在编辑配置档案：%@"
+          }
+        }
+      }
+    },
+    "This file was written by a newer version of the app, so the views cannot be edited here.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此文件由更新版本的应用写入，因此无法在此编辑视图。"
+          }
+        }
+      }
+    },
+    "Started with the built-in views: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已使用内置视图启动：%@"
+          }
+        }
+      }
+    },
+    "Menu Bar Preview": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "菜单栏预览"
+          }
+        }
+      }
+    },
+    "Apply Recommended Views": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用推荐视图"
+          }
+        }
+      }
+    },
+    "Update this profile's draft with recommended menu bar views": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用推荐的菜单栏视图更新此配置档案的草稿"
+          }
+        }
+      }
+    },
+    "Views Library": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "视图库"
+          }
+        }
+      }
+    },
+    "New Search View": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建搜索视图"
+          }
+        }
+      }
+    },
+    "New Milestone View": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建里程碑视图"
+          }
+        }
+      }
+    },
+    "New View…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建视图…"
+          }
+        }
+      }
+    },
+    "Built-in": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内置"
+          }
+        }
+      }
+    },
+    "Custom": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义"
+          }
+        }
+      }
+    },
+    "Reload": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新载入"
+          }
+        }
+      }
+    },
+    "Read the saved views again and discard the draft": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新读取已保存的视图并丢弃草稿"
+          }
+        }
+      }
+    },
+    "No built-in views": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无内置视图"
+          }
+        }
+      }
+    },
+    "No custom views": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无自定义视图"
+          }
+        }
+      }
+    },
+    "Drag a pinned view here to remove it from the menu bar": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将已置顶的视图拖到此处，即可从菜单栏移除"
+          }
+        }
+      }
+    },
+    "Views are read-only in this version.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此版本中的视图为只读。"
+          }
+        }
+      }
+    },
+    "Drag rows to reorder. Drag a view to the preview to pin it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖动行可重新排序。将视图拖到预览区即可置顶。"
+          }
+        }
+      }
+    },
+    "Team search": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队搜索"
+          }
+        }
+      }
+    },
+    "Search": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索"
+          }
+        }
+      }
+    },
+    "All open pull requests": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有打开的拉取请求"
+          }
+        }
+      }
+    },
+    "Milestone": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "里程碑"
+          }
+        }
+      }
+    },
+    "Milestone not configured": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未配置里程碑"
+          }
+        }
+      }
+    },
+    "Pull requests you opened": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你创建的拉取请求"
+          }
+        }
+      }
+    },
+    "Waiting for your review": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待你评审"
+          }
+        }
+      }
+    },
+    "Pull requests mentioning you": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提及你的拉取请求"
+          }
+        }
+      }
+    },
+    "Pull requests with blockers": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有阻塞项的拉取请求"
+          }
+        }
+      }
+    },
+    "Ready to merge": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可合并"
+          }
+        }
+      }
+    },
+    "Pull requests with failing CI": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CI 失败的拉取请求"
+          }
+        }
+      }
+    },
+    "Team pull requests without an owner": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队中无人负责的拉取请求"
+          }
+        }
+      }
+    },
+    "Draft pull requests": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "草稿拉取请求"
+          }
+        }
+      }
+    },
+    "Open pull requests by milestone": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按里程碑查看打开的拉取请求"
+          }
+        }
+      }
+    },
+    "Imported team view": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入的团队视图"
+          }
+        }
+      }
+    },
+    "Built-in view": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内置视图"
+          }
+        }
+      }
+    },
+    "All": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部"
+          }
+        }
+      }
+    },
+    "Drag to reorder, or drag onto the menu bar to pin": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖动可重新排序，或拖到菜单栏置顶"
+          }
+        }
+      }
+    },
+    "Name": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名称"
+          }
+        }
+      }
+    },
+    "e.g. Release blockers": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如：发布阻塞项"
+          }
+        }
+      }
+    },
+    "Slot %lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "槽位 %lld"
+          }
+        }
+      }
+    },
+    "⌘%lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "⌘%lld"
+          }
+        }
+      }
+    },
+    "Pin": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "置顶"
+          }
+        }
+      }
+    },
+    "Remove from the menu bar order": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从菜单栏顺序中移除"
+          }
+        }
+      }
+    },
+    "Pin to the menu bar order": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "置顶到菜单栏顺序"
+          }
+        }
+      }
+    },
+    "Move up": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上移"
+          }
+        }
+      }
+    },
+    "Move down": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下移"
+          }
+        }
+      }
+    },
+    "Move %@ up": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将 %@ 上移"
+          }
+        }
+      }
+    },
+    "Move %@ down": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将 %@ 下移"
+          }
+        }
+      }
+    },
+    "Edit this view": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑此视图"
+          }
+        }
+      }
+    },
+    "Edit %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑 %@"
+          }
+        }
+      }
+    },
+    "Delete this view": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除此视图"
+          }
+        }
+      }
+    },
+    "Delete %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除 %@"
+          }
+        }
+      }
+    },
+    "New view": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建视图"
+          }
+        }
+      }
+    },
+    "Fields marked * are required.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标有 * 的字段为必填项。"
+          }
+        }
+      }
+    },
+    "Kind": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "类型"
+          }
+        }
+      }
+    },
+    "Query": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查询"
+          }
+        }
+      }
+    },
+    "e.g. is:pr is:open label:bug": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如：is:pr is:open label:bug"
+          }
+        }
+      }
+    },
+    "State": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "状态"
+          }
+        }
+      }
+    },
+    "Any": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不限"
+          }
+        }
+      }
+    },
+    "Open": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开"
+          }
+        }
+      }
+    },
+    "Closed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已关闭"
+          }
+        }
+      }
+    },
+    "Assigned to me": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指派给我"
+          }
+        }
+      }
+    },
+    "Review requested from me": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请求我评审"
+          }
+        }
+      }
+    },
+    "Organization": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "组织"
+          }
+        }
+      }
+    },
+    "Pick the organization first: the repository and milestone lists narrow to it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先选择组织：仓库和里程碑列表会随之缩小范围。"
+          }
+        }
+      }
+    },
+    "org (e.g. Kong)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "组织（例如 Kong）"
+          }
+        }
+      }
+    },
+    "Refresh organizations": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新组织"
+          }
+        }
+      }
+    },
+    "Repository": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仓库"
+          }
+        }
+      }
+    },
+    "repository (e.g. kong)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仓库（例如 kong）"
+          }
+        }
+      }
+    },
+    "Choose an organization first.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先选择组织。"
+          }
+        }
+      }
+    },
+    "Milestone (title or number)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "里程碑（标题或编号）"
+          }
+        }
+      }
+    },
+    "Type the milestone title, e.g. aigw-2.4.1, or GitHub's number, e.g. 42.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入里程碑标题（例如 aigw-2.4.1），或 GitHub 编号（例如 42）。"
+          }
+        }
+      }
+    },
+    "aigw-2.4.1 or 42": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "aigw-2.4.1 或 42"
+          }
+        }
+      }
+    },
+    "Choose an organization and repository first.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先选择组织和仓库。"
+          }
+        }
+      }
+    },
+    "Refresh open milestones": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新未关闭的里程碑"
+          }
+        }
+      }
+    },
+    "Reads this repository's open milestones. Closed milestones are never listed: a view keeps collecting new pull requests.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取此仓库未关闭的里程碑。已关闭的里程碑不会列出：视图会持续收集新的拉取请求。"
+          }
+        }
+      }
+    },
+    "Commit": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提交"
+          }
+        }
+      }
+    },
+    "Preview": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览"
+          }
+        }
+      }
+    },
+    "A preview is not available in this build.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此构建版本不提供预览。"
+          }
+        }
+      }
+    },
+    "The profile this view belongs to no longer exists, so it cannot be saved or previewed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此视图所属的配置档案已不存在，因此无法保存或预览。"
+          }
+        }
+      }
+    },
+    "This list may be incomplete.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此列表可能不完整。"
+          }
+        }
+      }
+    },
+    "Optional": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选"
+          }
+        }
+      }
+    },
+    "Looking up milestone #%lld…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在查找里程碑 #%lld…"
+          }
+        }
+      }
+    },
+    "Milestone #%lld is “%@”.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "里程碑 #%lld 为“%@”。"
+          }
+        }
+      }
+    },
+    "Suggestions come from this repository's collected pull requests.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "建议来自此仓库已收集的拉取请求。"
+          }
+        }
+      }
+    },
+    "This account belongs to no organization.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此账号不属于任何组织。"
+          }
+        }
+      }
+    },
+    "Read %lld organization(s).": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已读取 %lld 个组织。"
+          }
+        }
+      }
+    },
+    "Could not read organizations: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取组织：%@"
+          }
+        }
+      }
+    },
+    "Confirm the repository before reading its milestones.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先确认仓库，再读取其里程碑。"
+          }
+        }
+      }
+    },
+    "%@ has no open milestone.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 没有未关闭的里程碑。"
+          }
+        }
+      }
+    },
+    "Read %lld open milestone(s) in %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已读取 %2$@ 中 %1$lld 个未关闭的里程碑。"
+          }
+        }
+      }
+    },
+    "Could not read %@'s milestones: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取 %1$@ 的里程碑：%2$@"
+          }
+        }
+      }
+    },
+    "The saved views changed elsewhere; reload before saving your edits.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存的视图在其他位置发生了变化；请重新载入后再保存修改。"
+          }
+        }
+      }
+    },
+    "Cannot save %@: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法保存 %1$@：%2$@"
+          }
+        }
+      }
+    },
+    "This round did not read every open pull request, so the preview cannot give a total.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本轮未读取所有打开的拉取请求，因此预览无法给出总数。"
+          }
+        }
+      }
+    },
+    "This view has no milestone number, so delivery progress is not counted. The list is filtered by milestone title.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此视图没有里程碑编号，因此不计交付进度。列表按里程碑标题筛选。"
+          }
+        }
+      }
+    },
+    "No tracked pull request in this repository carries this milestone title this round.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本轮此仓库中没有受跟踪的拉取请求带有该里程碑标题。"
+          }
+        }
+      }
+    },
+    "This build cannot look up milestone numbers. Type the milestone title instead.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此构建版本无法查找里程碑编号。请改为输入里程碑标题。"
+          }
+        }
+      }
+    },
+    "Enter the repository as owner/name before looking up milestone #%lld.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先以 owner/name 格式输入仓库，再查找里程碑 #%lld。"
+          }
+        }
+      }
+    },
+    "The saved views file was written by a newer version and is read-only.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存视图文件由更新版本写入，当前为只读。"
+          }
+        }
+      }
+    },
+    "Could not lock the saved views file (%@). Try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法锁定已保存视图文件（%@）。请重试。"
+          }
+        }
+      }
+    },
+    "The saved views file exists but cannot be read, so it was left untouched.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存视图文件存在但无法读取，因此未做任何改动。"
+          }
+        }
+      }
+    },
+    "Saving the views failed: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存视图失败：%@"
+          }
+        }
+      }
+    },
+    "a view has no name": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有视图没有名称"
+          }
+        }
+      }
+    },
+    "a name is too long (%lld characters)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有名称过长（%lld 个字符）"
+          }
+        }
+      }
+    },
+    "\"%@\" is not a valid identifier": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”不是有效的标识符"
+          }
+        }
+      }
+    },
+    "\"%@\" is used by two views": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”被两个视图同时使用"
+          }
+        }
+      }
+    },
+    "Nothing was saved: %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未保存任何内容：%@。"
+          }
+        }
+      }
+    },
+    "Enter a name for this view.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请为此视图输入名称。"
+          }
+        }
+      }
+    },
+    "Names are limited to %lld characters; this one has %lld.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名称最多 %1$lld 个字符；此名称有 %2$lld 个字符。"
+          }
+        }
+      }
+    },
+    "The view ID %@ is invalid: start with a lowercase letter or digit and use only lowercase letters, digits, - and _.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "视图 ID %@ 无效：须以小写字母或数字开头，且只能包含小写字母、数字、- 和 _。"
+          }
+        }
+      }
+    },
+    "The view ID %@ is already in use.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "视图 ID %@ 已被使用。"
+          }
+        }
+      }
+    },
+    "A search view needs a GitHub search query.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索视图需要填写 GitHub 搜索查询。"
+          }
+        }
+      }
+    },
+    "A Labels template takes exactly one label; type it as label:NAME.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Labels 模板只接受一个标签；请以 label:NAME 的形式填写。"
+          }
+        }
+      }
+    },
+    "Choose a repository for this milestone view.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请为此里程碑视图选择仓库。"
+          }
+        }
+      }
+    },
+    "Enter the milestone's title, or its number.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入里程碑的标题或编号。"
+          }
+        }
+      }
+    },
+    "Milestone #%lld could not be turned into a title for this repository. Check the number, or type the milestone title.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将里程碑 #%lld 转换为该仓库的标题。请检查编号，或直接输入里程碑标题。"
+          }
+        }
+      }
+    },
+    "The repository %@ must be written as owner/name.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仓库 %@ 必须写成 owner/name 格式。"
+          }
+        }
+      }
+    },
+    "The refresh interval must be at least %lld seconds; this one is %lld.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新间隔不得少于 %1$lld 秒；当前为 %2$lld 秒。"
+          }
+        }
+      }
+    },
+    "The list size must be between %lld and %lld; this one is %lld.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列表大小必须在 %1$lld 到 %2$lld 之间；当前为 %3$lld。"
+          }
+        }
+      }
+    },
+    "%lld of %lld fetched": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已读取 %1$lld / %2$lld"
+          }
+        }
+      }
+    },
+    ", total unknown": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "，总数未知"
+          }
+        }
+      }
+    },
+    ", %lld match": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "，%1$lld 项匹配"
+          }
+        }
+      }
+    },
+    ", %lld matches": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "，%1$lld 项匹配"
+          }
+        }
+      }
+    },
+    "%@ · #%lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · #%lld"
+          }
+        }
+      }
+    },
+    "%lld hours": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 小时"
+          }
+        }
+      }
+    },
+    "*": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "*"
+          }
+        }
+      }
+    },
+    "@%@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "@%@"
+          }
+        }
+      }
+    },
+    "A hand-written roster needs at least one member.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手工名单至少需要一名成员。"
+          }
+        }
+      }
+    },
+    "Accent (optional)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "强调色（可选）"
+          }
+        }
+      }
+    },
+    "Accent Color": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "强调色"
+          }
+        }
+      }
+    },
+    "Accent color %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "强调色 %@"
+          }
+        }
+      }
+    },
+    "Action required": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要处理"
+          }
+        }
+      }
+    },
+    "Active": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用中"
+          }
+        }
+      }
+    },
+    "Add": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加"
+          }
+        }
+      }
+    },
+    "All open": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有未关闭"
+          }
+        }
+      }
+    },
+    "Allow digest notifications": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许摘要通知"
+          }
+        }
+      }
+    },
+    "Allow ready without review": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许无需评审即就绪"
+          }
+        }
+      }
+    },
+    "Background": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台"
+          }
+        }
+      }
+    },
+    "Background refresh": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台刷新"
+          }
+        }
+      }
+    },
+    "Basic": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "基本信息"
+          }
+        }
+      }
+    },
+    "Blank Custom Profile": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空白自定义配置档案"
+          }
+        }
+      }
+    },
+    "Blocked only": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅阻塞"
+          }
+        }
+      }
+    },
+    "Blocker Rules": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "阻塞规则"
+          }
+        }
+      }
+    },
+    "Blocker rules preset": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "阻塞规则预设"
+          }
+        }
+      }
+    },
+    "Busy open reviews": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "繁忙未关闭评审"
+          }
+        }
+      }
+    },
+    "CI common cause": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CI 共因"
+          }
+        }
+      }
+    },
+    "Choose a .ghpr-profile.json package to import as a new profile.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择要作为新配置档案导入的 .ghpr-profile.json 包。"
+          }
+        }
+      }
+    },
+    "Common-cause CI failures": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共因 CI 失败"
+          }
+        }
+      }
+    },
+    "Copied": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制"
+          }
+        }
+      }
+    },
+    "Copied — paste into your agent": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制 — 粘贴到你的编程代理"
+          }
+        }
+      }
+    },
+    "Copy": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制"
+          }
+        }
+      }
+    },
+    "Copy identifier": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制标识符"
+          }
+        }
+      }
+    },
+    "Count Mode": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "计数模式"
+          }
+        }
+      }
+    },
+    "Create": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建"
+          }
+        }
+      }
+    },
+    "Created as \"%@\" · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建为“%1$@” · %2$@"
+          }
+        }
+      }
+    },
+    "Created “%@”.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已创建“%@”。"
+          }
+        }
+      }
+    },
+    "Custom Thresholds": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义阈值"
+          }
+        }
+      }
+    },
+    "Custom badge": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义徽标"
+          }
+        }
+      }
+    },
+    "Delete Profile": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除配置档案"
+          }
+        }
+      }
+    },
+    "Delete Profile…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除配置档案…"
+          }
+        }
+      }
+    },
+    "Delete this profile": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除此配置档案"
+          }
+        }
+      }
+    },
+    "Delete “%@”?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除“%@”？"
+          }
+        }
+      }
+    },
+    "Digest": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "摘要"
+          }
+        }
+      }
+    },
+    "Digest notifications": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "摘要通知"
+          }
+        }
+      }
+    },
+    "Discard Changes": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "丢弃更改"
+          }
+        }
+      }
+    },
+    "Duplicate": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制"
+          }
+        }
+      }
+    },
+    "Edit": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑"
+          }
+        }
+      }
+    },
+    "Edit Profile": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑配置档案"
+          }
+        }
+      }
+    },
+    "Exclude weekends from staleness": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不计入周末"
+          }
+        }
+      }
+    },
+    "Export Profile…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出配置档案…"
+          }
+        }
+      }
+    },
+    "Export this profile as a package.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将此配置档案导出为包。"
+          }
+        }
+      }
+    },
+    "Exported “%@”.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导出“%@”。"
+          }
+        }
+      }
+    },
+    "Export…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出…"
+          }
+        }
+      }
+    },
+    "Focus Mute": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "专注静音"
+          }
+        }
+      }
+    },
+    "Focus Mute silences notifications from this profile without stopping its PR state from updating.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "专注静音会屏蔽此配置档案的通知，但不会停止更新其 PR 状态。"
+          }
+        }
+      }
+    },
+    "From Blank Custom": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从空白自定义开始"
+          }
+        }
+      }
+    },
+    "GitHub Team": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub 团队"
+          }
+        }
+      }
+    },
+    "GitHub organization": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub 组织"
+          }
+        }
+      }
+    },
+    "GitHub team": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub 团队"
+          }
+        }
+      }
+    },
+    "Hybrid": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "混合"
+          }
+        }
+      }
+    },
+    "Icon": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图标"
+          }
+        }
+      }
+    },
+    "Icon (optional)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图标（可选）"
+          }
+        }
+      }
+    },
+    "Icon preview": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图标预览"
+          }
+        }
+      }
+    },
+    "Identifier": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标识符"
+          }
+        }
+      }
+    },
+    "Ignore bot-only threads": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "忽略仅机器人参与的讨论"
+          }
+        }
+      }
+    },
+    "Import Profile…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入配置档案…"
+          }
+        }
+      }
+    },
+    "Imported “%@” as a new profile. Notifications are off for it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将“%@”作为新配置档案导入，其通知已关闭。"
+          }
+        }
+      }
+    },
+    "Import…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入…"
+          }
+        }
+      }
+    },
+    "Inactive Profile Behavior": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非活动配置档案行为"
+          }
+        }
+      }
+    },
+    "Inactive profiles stay quiet by default. Background refresh, badges and digest notifications use extra GitHub quota and battery; digests are still sent at most once every 30 minutes and only when there is new work.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非活动配置档案默认保持安静。后台刷新、徽标和摘要通知会额外消耗 GitHub 配额与电量；摘要最多每 30 分钟发送一次，且仅在有新工作时发送。"
+          }
+        }
+      }
+    },
+    "Include in the menu bar badge": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "计入菜单栏徽标"
+          }
+        }
+      }
+    },
+    "Interval (seconds)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "间隔（秒）"
+          }
+        }
+      }
+    },
+    "Keep refreshing in the background": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在后台持续刷新"
+          }
+        }
+      }
+    },
+    "Leave the organization and team empty and the roster is whatever you type here. Filling both lets the roster sync from GitHub; typed members stay as overrides.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将组织和团队留空时，名单就是你在此处输入的内容。两者都填写后会从 GitHub 同步名单；手动输入的成员保留为覆盖项。"
+          }
+        }
+      }
+    },
+    "Make Active": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设为活动"
+          }
+        }
+      }
+    },
+    "Manual": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手动"
+          }
+        }
+      }
+    },
+    "Max items": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最大条目数"
+          }
+        }
+      }
+    },
+    "Members": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "成员"
+          }
+        }
+      }
+    },
+    "Members (optional)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "成员（可选）"
+          }
+        }
+      }
+    },
+    "Menu Bar Badge Policy": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "菜单栏徽标策略"
+          }
+        }
+      }
+    },
+    "Menu bar": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "菜单栏"
+          }
+        }
+      }
+    },
+    "Menu bar badge": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "菜单栏徽标"
+          }
+        }
+      }
+    },
+    "New Profile": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建配置档案"
+          }
+        }
+      }
+    },
+    "New Profile…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建配置档案…"
+          }
+        }
+      }
+    },
+    "New…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建…"
+          }
+        }
+      }
+    },
+    "No SLA override": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无 SLA 覆盖"
+          }
+        }
+      }
+    },
+    "No members yet. Sync the team or add a login above.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无成员。请同步团队或在上方添加登录名。"
+          }
+        }
+      }
+    },
+    "No profiles": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无配置档案"
+          }
+        }
+      }
+    },
+    "No views in this profile yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此配置档案还没有视图。"
+          }
+        }
+      }
+    },
+    "Normal": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正常"
+          }
+        }
+      }
+    },
+    "Nudge template": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "催办模板"
+          }
+        }
+      }
+    },
+    "On demand": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按需"
+          }
+        }
+      }
+    },
+    "Overdue review hours": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "评审逾期小时数"
+          }
+        }
+      }
+    },
+    "Per-view refresh policy": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "逐视图刷新策略"
+          }
+        }
+      }
+    },
+    "Personal": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "个人"
+          }
+        }
+      }
+    },
+    "Pin the recommended views for this profile kind in the menu bar": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将此类型配置档案的推荐视图置顶到菜单栏"
+          }
+        }
+      }
+    },
+    "Profile actions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置档案操作"
+          }
+        }
+      }
+    },
+    "Profile name": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置档案名称"
+          }
+        }
+      }
+    },
+    "Profiles": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置档案"
+          }
+        }
+      }
+    },
+    "Read milestones": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取里程碑"
+          }
+        }
+      }
+    },
+    "Read organizations": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取组织"
+          }
+        }
+      }
+    },
+    "Read teams": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取团队"
+          }
+        }
+      }
+    },
+    "Refresh mode": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新模式"
+          }
+        }
+      }
+    },
+    "Relaxed (48h)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "宽松（48 小时）"
+          }
+        }
+      }
+    },
+    "Remove %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除 %@"
+          }
+        }
+      }
+    },
+    "Remove @%@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除 @%@"
+          }
+        }
+      }
+    },
+    "SF Symbol": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SF Symbol"
+          }
+        }
+      }
+    },
+    "SF Symbol (e.g. person.3.fill)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SF Symbol（例如 person.3.fill）"
+          }
+        }
+      }
+    },
+    "SF Symbol, e.g. person.3.fill": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SF Symbol，例如 person.3.fill"
+          }
+        }
+      }
+    },
+    "SLA %lldh": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SLA %lldh"
+          }
+        }
+      }
+    },
+    "SLA default": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SLA 默认"
+          }
+        }
+      }
+    },
+    "SLA for %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 的 SLA"
+          }
+        }
+      }
+    },
+    "Save or discard changes before deleting this profile.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除此配置档案前，请先保存或丢弃更改。"
+          }
+        }
+      }
+    },
+    "Save or discard this profile before opening another one.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开其他配置档案前，请先保存或丢弃当前配置档案。"
+          }
+        }
+      }
+    },
+    "Saved “%@”.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存“%@”。"
+          }
+        }
+      }
+    },
+    "Silence notifications (focus mute)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "静音通知（专注静音）"
+          }
+        }
+      }
+    },
+    "Source": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来源"
+          }
+        }
+      }
+    },
+    "Stale after hours": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "超过多少小时视为停滞"
+          }
+        }
+      }
+    },
+    "Standard (24h)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标准（24 小时）"
+          }
+        }
+      }
+    },
+    "Start from": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "起始模板"
+          }
+        }
+      }
+    },
+    "Strict Release (12h)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "严格发布（12 小时）"
+          }
+        }
+      }
+    },
+    "Switch Profile": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换配置档案"
+          }
+        }
+      }
+    },
+    "Sync": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同步"
+          }
+        }
+      }
+    },
+    "Sync Now": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即同步"
+          }
+        }
+      }
+    },
+    "Syncing…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在同步…"
+          }
+        }
+      }
+    },
+    "Team": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队"
+          }
+        }
+      }
+    },
+    "Team Ops Thresholds": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队运维阈值"
+          }
+        }
+      }
+    },
+    "Team Roster": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队名单"
+          }
+        }
+      }
+    },
+    "Team Slug": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队 Slug"
+          }
+        }
+      }
+    },
+    "The profile opens on this milestone and keeps it pinned next to All.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置档案将打开到此里程碑，并把它置顶在「全部」旁边。"
+          }
+        }
+      }
+    },
+    "The profiles file changed since this form was opened (revision %@). Your edits are kept — cancel and reopen the profile to see the latest, then save again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开此表单后 profiles 文件已发生变化（版本 %@）。你的修改已保留——请取消并重新打开配置档案以查看最新内容，然后再次保存。"
+          }
+        }
+      }
+    },
+    "The profiles file could not be read.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取 profiles 文件。"
+          }
+        }
+      }
+    },
+    "The profiles file could not be read; fix it before editing profiles.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取 profiles 文件；请先修复后再编辑配置档案。"
+          }
+        }
+      }
+    },
+    "The profiles file is newer than this build and is read-only.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "profiles 文件比此构建版本更新，现为只读。"
+          }
+        }
+      }
+    },
+    "The profiles file is schema %@, newer than this build supports; it is read-only.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "profiles 文件为 schema %@，比此构建支持的版本更新，现为只读。"
+          }
+        }
+      }
+    },
+    "This profile has unsaved changes.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此配置档案有未保存的更改。"
+          }
+        }
+      }
+    },
+    "This removes the profile and its saved Views. This action cannot be undone.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此操作会删除该配置档案及其已保存视图，且无法撤销。"
+          }
+        }
+      }
+    },
+    "Treat drafts as blocked": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将草稿视为阻塞"
+          }
+        }
+      }
+    },
+    "Treat optional CI failures as blocked": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将非必需 CI 失败视为阻塞"
+          }
+        }
+      }
+    },
+    "Unassigned review hours": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未分配评审小时数"
+          }
+        }
+      }
+    },
+    "Use a custom badge policy": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用自定义徽标策略"
+          }
+        }
+      }
+    },
+    "Variables: {login}, {repo}, {number}. The CI common-cause alert needs this many pull requests.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "变量：{login}、{repo}、{number}。CI 共因提醒需要达到这么多个拉取请求。"
+          }
+        }
+      }
+    },
+    "Views": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "视图"
+          }
+        }
+      }
+    },
+    "color name or #RRGGBB": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "颜色名称或 #RRGGBB"
+          }
+        }
+      }
+    },
+    "color name or #RRGGBB (e.g. mint, #3E86F5)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "颜色名称或 #RRGGBB（例如 mint、#3E86F5）"
+          }
+        }
+      }
+    },
+    "comma-separated GitHub logins": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "逗号分隔的 GitHub 登录名"
+          }
+        }
+      }
+    },
+    "comma-separated GitHub logins (e.g. octocat, hubot)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "逗号分隔的 GitHub 登录名（例如 octocat, hubot）"
+          }
+        }
+      }
+    },
+    "e.g. #3E86F5 or blue": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如 #3E86F5 或 blue"
+          }
+        }
+      }
+    },
+    "e.g. 24": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如 24"
+          }
+        }
+      }
+    },
+    "e.g. 3.10.0": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如 3.10.0"
+          }
+        }
+      }
+    },
+    "e.g. Kong": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如 Kong"
+          }
+        }
+      }
+    },
+    "e.g. Team backend": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如 Team backend"
+          }
+        }
+      }
+    },
+    "e.g. alice, bob": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如 alice, bob"
+          }
+        }
+      }
+    },
+    "e.g. gateway-team": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如 gateway-team"
+          }
+        }
+      }
+    },
+    "e.g. kong": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如 kong"
+          }
+        }
+      }
+    },
+    "lower-case, no spaces": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "小写字母，不含空格"
+          }
+        }
+      }
+    },
+    "lower-case, no spaces (e.g. team-dev)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "小写字母，不含空格（例如 team-dev）"
+          }
+        }
+      }
+    },
+    "required": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "必填"
+          }
+        }
+      }
+    },
+    "selected": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已选中"
+          }
+        }
+      }
+    },
+    "Global": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全局"
+          }
+        }
+      }
+    },
+    "notifications off": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通知已关闭"
+          }
+        }
+      }
+    },
+    "%lld members": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 名成员"
+          }
+        }
+      }
+    },
+    "GitHub": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub"
+          }
+        }
+      }
+    },
+    "Both": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "两者"
+          }
+        }
+      }
+    },
+    "Never synced.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从未同步。"
+          }
+        }
+      }
+    },
+    "Last attempt failed: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次尝试失败：%@"
+          }
+        }
+      }
+    },
+    "Last synced %@: %lld members.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次同步于 %@：共 %lld 名成员。"
+          }
+        }
+      }
+    },
+    "Basic & Team": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "基本与团队"
+          }
+        }
+      }
+    },
+    "Views & Menu Bar": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "视图与菜单栏"
+          }
+        }
+      }
+    },
+    "Profile settings section": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置档案设置分区"
+          }
+        }
+      }
+    },
+    "Cannot save: %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法保存：%@。"
+          }
+        }
+      }
+    },
+    "Add by GitHub login…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按 GitHub 登录名添加…"
+          }
+        }
+      }
+    },
+    "e.g. backend": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如 backend"
+          }
+        }
+      }
+    },
+    "team slug (e.g. gateway-core)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队 Slug（例如 gateway-core）"
+          }
+        }
+      }
+    },
+    "GitHub login (e.g. octocat)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub 登录名（例如 octocat）"
+          }
+        }
+      }
+    },
+    "All, My PRs, Reviews and Milestones — the everyday overview.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部、我的 PR、评审和里程碑——日常总览。"
+          }
+        }
+      }
+    },
+    "Quieter notifications and a smaller badge; the same views.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更安静的通知和更精简的徽标；视图相同。"
+          }
+        }
+      }
+    },
+    "Milestones, Unassigned and Blocked, scoped to a GitHub team.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "里程碑、未分配和阻塞项，限定到一个 GitHub 团队。"
+          }
+        }
+      }
+    },
+    "Track one open milestone in one repository.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟踪一个仓库中的一个未关闭里程碑。"
+          }
+        }
+      }
+    },
+    "Enter both the organization and the team, or leave both empty.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请同时填写组织和团队，或将两者都留空。"
+          }
+        }
+      }
+    },
+    "Choose or type the milestone to watch.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择或输入要跟踪的里程碑。"
+          }
+        }
+      }
+    },
+    "%@ has no team this account can see.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 没有此账号可见的团队。"
+          }
+        }
+      }
+    },
+    "Read %lld team(s) in %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已读取 %2$@ 中 %1$lld 个团队。"
+          }
+        }
+      }
+    },
+    "Could not read %@'s teams: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取 %1$@ 的团队：%2$@"
+          }
+        }
+      }
+    },
+    "Choose an organization and a repository first.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先选择组织和仓库。"
+          }
+        }
+      }
+    },
+    "Deleted “%@”.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除“%@”。"
+          }
+        }
+      }
+    },
+    "Deleted “%@”. The active profile is now %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除“%@”，当前活动配置档案现为 %2$@。"
+          }
+        }
+      }
+    },
+    "Duplicated “%@”.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制“%@”。"
+          }
+        }
+      }
+    },
+    "The profiles file changed elsewhere (revision %llu). Your edits are still here; discard and reopen to use the newer version.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "profiles 文件已在其他位置发生变化（版本 %llu）。你的修改仍保留在此；请丢弃并重新打开以使用较新版本。"
+          }
+        }
+      }
+    },
+    "The profiles file is schema %lld, newer than this build supports; it is read-only.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "profiles 文件为 schema %lld，比此构建支持的版本更新，现为只读。"
+          }
+        }
+      }
+    },
+    "Profile “%@” is no longer available. Your edits are still here.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置档案“%@”已不可用。你的修改仍保留在此。"
+          }
+        }
+      }
+    },
+    "Synced %lld member.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已同步 %lld 名成员。"
+          }
+        }
+      }
+    },
+    "Synced %lld members.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已同步 %lld 名成员。"
+          }
+        }
+      }
+    },
+    "“%@” is active.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”已设为活动。"
+          }
+        }
+      }
+    },
+    "That profile is no longer available. The current draft is unchanged.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该配置档案已不可用。当前草稿保持不变。"
+          }
+        }
+      }
+    },
+    "The duplicated profile could not be opened.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开复制出的配置档案。"
+          }
+        }
+      }
+    },
+    "The profile could not be activated. Your current selection and drafts are unchanged.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法激活该配置档案。当前选择与草稿保持不变。"
+          }
+        }
+      }
+    },
+    "The profile this page edits no longer exists.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此页面正在编辑的配置档案已不存在。"
+          }
+        }
+      }
+    },
+    "The profile was removed before the save completed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存完成前，该配置档案已被删除。"
+          }
+        }
+      }
+    },
+    "The profiles file is read-only in this version.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此版本中 profiles 文件为只读。"
+          }
+        }
+      }
+    },
+    "The team configuration was updated elsewhere while this page was open. Your edits are still here; Discard drops them and loads the latest configuration.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此页面打开期间，团队配置已在其他位置更新。你的修改仍保留在此；丢弃后将加载最新配置。"
+          }
+        }
+      }
+    },
+    "The team returned no members; the previous roster and its failure were kept.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "团队未返回任何成员；已保留先前的名单及其失败状态。"
+          }
+        }
+      }
+    },
+    "This build cannot read GitHub teams.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此构建版本无法读取 GitHub 团队。"
+          }
+        }
+      }
+    },
+    "Save these team settings first: Sync now reads the roster for the team as it is saved.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先保存这些团队设置：立即同步读取的是已保存的团队名单。"
+          }
+        }
+      }
+    },
+    "Activate this profile before syncing its team roster.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先激活此配置档案，再同步其团队名单。"
+          }
+        }
+      }
+    },
+    "'%@' appears more than once": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”出现了多次"
+          }
+        }
+      }
+    },
+    "'%@' has a name outside 1-48 characters": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”的名称不在 1–48 个字符范围内"
+          }
+        }
+      }
+    },
+    "'%@' has an empty hand-written roster": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”的手工名单为空"
+          }
+        }
+      }
+    },
+    "'%@' is a personal profile with a team roster": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”是个人配置档案，却带有团队名单"
+          }
+        }
+      }
+    },
+    "'%@' is a team profile without a roster": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”是团队配置档案，却缺少名单"
+          }
+        }
+      }
+    },
+    "'%@' is not a valid profile id": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”不是有效的配置档案 ID"
+          }
+        }
+      }
+    },
+    "'%@' lists the same member twice": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”重复列出了同一名成员"
+          }
+        }
+      }
+    },
+    "'%@' names %lld members, which is above the limit": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”列出了 %lld 名成员，超过上限"
+          }
+        }
+      }
+    },
+    "'%@' pins %lld views; at most 3 can be pinned": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”置顶了 %lld 个视图；最多只能置顶 3 个"
+          }
+        }
+      }
+    },
+    "another profile is already called '%@'": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已有另一个配置档案名为“%@”"
+          }
+        }
+      }
+    },
+    "the active profile '%@' is not in the file": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "活动配置档案“%@”不在文件中"
+          }
+        }
+      }
+    },
+    "the default personal profile cannot be imported": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不能导入默认个人配置档案"
+          }
+        }
+      }
+    },
+    "the file must contain at least one profile": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件必须至少包含一个配置档案"
+          }
+        }
+      }
+    },
+    "the profile package could not be read": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取配置档案包"
+          }
+        }
+      }
+    },
+    "the profile package is schema %lld, newer than this build supports": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置档案包为 schema %lld，比此构建支持的版本更新"
+          }
+        }
+      }
+    },
+    "\"%@\" is not a valid profile identifier.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”不是有效的配置档案标识符。"
+          }
+        }
+      }
+    },
+    "\"%@\" is not a valid profile name.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”不是有效的配置档案名称。"
+          }
+        }
+      }
+    },
+    "\"%@\" is not owner/name.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”不是 owner/name 格式。"
+          }
+        }
+      }
+    },
+    "Enter the GitHub organization for the team.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入团队的 GitHub 组织。"
+          }
+        }
+      }
+    },
+    "Enter the team slug (the last part of github.com/orgs/<org>/teams/<slug>).": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入团队 Slug（github.com/orgs/<org>/teams/<slug> 的最后一段）。"
+          }
+        }
+      }
+    },
+    "Organization and team slug are separate: write them without a slash.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "组织和团队 Slug 是分开的：填写时不要带斜杠。"
+          }
+        }
+      }
+    },
+    "A team can have at most %lld members.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一个团队最多只能有 %lld 名成员。"
+          }
+        }
+      }
+    },
+    "Two members have the same login.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有两个成员的登录名相同。"
+          }
+        }
+      }
+    },
+    "Logins use letters, digits and hyphens only.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录名只能包含字母、数字和连字符。"
+          }
+        }
+      }
+    },
+    "Unsaved changes": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未保存的更改"
+          }
+        }
+      }
+    },
+    "Profile settings could not be opened.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开配置档案设置。"
+          }
+        }
+      }
+    },
+    "Save or discard the current changes before leaving.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "离开前请保存或丢弃当前更改。"
+          }
+        }
+      }
+    },
+    "Save or discard the current changes before opening the requested profile section.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开请求的配置档案分区前，请保存或丢弃当前更改。"
+          }
+        }
+      }
+    },
+    "Settings has unsaved changes.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设置中有未保存的更改。"
+          }
+        }
+      }
+    },
+    "OK": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确定"
+          }
+        }
+      }
+    },
+    "Drag a view here": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将视图拖到此处"
+          }
+        }
+      }
+    },
+    "Empty slot %lld, drag a view here": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Empty slot %lld, drag a view here"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空槽位 %lld，将视图拖到此处"
+          }
+        }
+      }
+    },
+    "Drop replaces the view in this slot": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放下将替换此槽位中的视图"
+          }
+        }
+      }
+    },
+    "Drop moves the view here, the others shift along": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放下会将视图移到此槽位，其余槽位顺次移动"
+          }
+        }
+      }
+    },
+    "Drop adds the view here, the others shift along": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放下会将视图添加到此槽位，其余槽位顺次移动"
+          }
+        }
+      }
+    },
+    "This view is not available in this build": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此构建版本中无法使用该视图"
+          }
+        }
+      }
+    },
+    "Command %lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令 %lld"
+          }
+        }
+      }
+    },
+    "Selected": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已选中"
+          }
+        }
+      }
+    },
+    "%@, filtered, %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, filtered, %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@，已筛选，%2$@"
+          }
+        }
+      }
+    },
+    "%@, %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@，%2$@"
+          }
+        }
+      }
+    },
+    "Automatic": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动"
+          }
+        }
+      }
+    },
+    "Configure with Coding Agent": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用 Coding Agent 配置"
+          }
+        }
+      }
+    },
+    "Let your agent inspect your repos and set up views via ghpr CLI.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "让你的代理检查仓库并通过 ghpr CLI 配置视图。"
+          }
+        }
+      }
+    },
+    "Recommended": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "推荐"
+          }
+        }
+      }
+    },
+    "or set up manually": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "或手动设置"
+          }
+        }
+      }
+    },
+    "Configure via Coding Agent": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过 Coding Agent 配置"
+          }
+        }
+      }
+    },
+    "and more": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以及更多"
+          }
+        }
+      }
+    },
+    "Claude Code, Codex, VS Code, OpenCode, Pi, OMP, and more. Any Coding Agent that can run the ghpr CLI works too.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claude Code、Codex、VS Code、OpenCode、Pi、OMP 以及更多。任何能运行 ghpr CLI 的 Coding Agent 都可以使用。"
+          }
+        }
+      }
+    }
   },
   "version": "1.0"
 }

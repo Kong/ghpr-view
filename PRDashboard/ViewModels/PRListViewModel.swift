@@ -917,6 +917,25 @@ final class PRListViewModel: ObservableObject {
         prManager.setPRMuted(muted, reference: pr.reference)
     }
 
+    /// The record the pipeline will actually honour for this pull request, legacy entry included.
+    func activityMuteState(for identity: String) -> PRMuteState {
+        prManager.activityMuteState(for: identity)
+    }
+
+    func setActivityMuteState(_ state: PRMuteState, pr: MonitoredPR) {
+        prManager.setActivityMuteState(state, reference: pr.reference)
+    }
+
+    /// Clears the unread dot on one card. Recorded events are not deleted: the card stays and says
+    /// what happened, it just stops claiming the person has not looked.
+    func markActivityRead(_ eventIDs: Set<String>) {
+        prManager.notificationRecorder.markRead(eventIDs, at: Date())
+    }
+
+    var notificationRecorder: NotificationEventRecorder {
+        prManager.notificationRecorder
+    }
+
     func retryActivityDigest(_ batch: DigestBatch) {
         prManager.activityMonitor.retryDigestBatch(id: batch.id)
     }

@@ -1281,3 +1281,146 @@ final class CollectionFingerprintTests: XCTestCase {
         XCTAssertEqual(base, changed { $0.jiraServerURL = "https://example.atlassian.net" })
     }
 }
+
+/// Team Ops' two-step setup: what counts as done, and the states that are not "not set up".
+final class TeamOpsSetupTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let defaultViews = BuiltinViews.normalized([])
+    private let teamViews = RecommendedViews.applying(
+        to: BuiltinViews.normalized([]),
+        preset: .team
+    )
+
+    private func setup(
+        kind: ProfileKind = .team,
+        context: TeamContext,
+        views: [SavedViewDefinition]? = nil,
+        syncOutcome: TeamSyncOutcome = .notAttempted,
+        openSetComplete: Bool = true,
+        prs: [PRSnapshot] = [PRSnapshot(repo: "kong/kong", number: 1)]
+    ) -> TeamOpsSetup {
+        TeamOpsSetup.resolve(
+            profileKind: kind,
+            teamContext: context,
+            views: views ?? defaultViews,
+            syncOutcome: syncOutcome,
+            openSetComplete: openSetComplete,
+            allPRs: prs,
+            now: now
+        )
+    }
+
+    func testAPersonalProfileNeverShowsTheTeamGuide() {
+        let result = setup(
+            kind: .personal,
+            context: TeamContext(memberSource: .manual, members: [])
+        )
+        XCTAssertFalse(result.isTeamProfile)
+        XCTAssertFalse(result.needsOnboarding)
+    }
+
+    func testATeamWithNoMembersHasBothStepsPending() {
+        let result = setup(context: TeamContext(memberSource: .manual, members: []))
+        XCTAssertTrue(result.needsOnboarding)
+        XCTAssertFalse(result.hasConfiguredRoster)
+        XCTAssertFalse(result.hasTeamViews)
+        XCTAssertEqual(result.memberCount, 0)
+    }
+
+    func testMembersWithoutTeamViewsMarksStepOneCompleteAndStepTwoPending() {
+        let result = setup(context: TeamContext(
+            memberSource: .manual,
+            members: [TeamMemberEntry(login: "alice")]
+        ))
+        XCTAssertTrue(result.needsOnboarding)
+        XCTAssertTrue(result.hasConfiguredRoster)
+        XCTAssertFalse(result.hasTeamViews)
+        XCTAssertEqual(result.memberCount, 1)
+    }
+
+    func testAChosenGitHubTeamIsConfiguredEvenWhenTheSyncFailed() {
+        let context = TeamContext(
+            memberSource: .githubTeam,
+            members: [],
+            githubTeam: GitHubTeamCache(
+                org: "kong",
+                slug: "gateway",
+                lastSyncedAt: now.addingTimeInterval(-100),
+                logins: [],
+                lastFailure: TeamSyncFailure(reason: "forbidden", at: now)
+            )
+        )
+        let result = setup(
+            context: context,
+            syncOutcome: .failed(reason: "forbidden"),
+            prs: []
+        )
+        XCTAssertTrue(result.hasConfiguredRoster, "choosing a GitHub Team is step one")
+        XCTAssertFalse(result.hasMembersAvailable)
+        XCTAssertEqual(result.memberCount, 0)
+        XCTAssertEqual(result.syncFailureReason, "forbidden",
+                       "a chosen team whose sync failed is not 'no members configured'")
+    }
+
+    func testApplyingTheTeamPresetMarksStepTwoCompleteAndHidesTheGuide() {
+        let result = setup(
+            context: TeamContext(
+                memberSource: .manual,
+                members: [TeamMemberEntry(login: "alice")]
+            ),
+            views: teamViews
+        )
+        XCTAssertFalse(result.needsOnboarding)
+        XCTAssertTrue(result.hasConfiguredRoster)
+        XCTAssertTrue(result.hasTeamViews)
+        XCTAssertTrue(result.hasPullRequests)
+    }
+
+    func testConfiguredTeamWithoutPullRequestsIsNotOnboarding() {
+        let result = setup(
+            context: TeamContext(
+                memberSource: .manual,
+                members: [TeamMemberEntry(login: "alice")]
+            ),
+            views: teamViews,
+            prs: []
+        )
+        XCTAssertFalse(result.needsOnboarding)
+        XCTAssertFalse(result.hasPullRequests)
+    }
+
+    func testPinningOnlyMilestonesIsNotTeamViews() {
+        let onlyMilestones = BuiltinViews.normalized([]).map { view -> SavedViewDefinition in
+            var copy = view
+            copy.display.pinned = view.id == BuiltinViews.milestonesID
+            return copy
+        }
+        let result = setup(
+            context: TeamContext(
+                memberSource: .manual,
+                members: [TeamMemberEntry(login: "alice")]
+            ),
+            views: onlyMilestones
+        )
+        XCTAssertFalse(result.hasTeamViews, "the Personal preset pins Milestones too")
+        XCTAssertTrue(result.needsOnboarding)
+        XCTAssertEqual(result.viewsStepAction, .applyTeamViews)
+    }
+
+    func testCompletedViewsStepOnlyOpensSettingsAndNeverReappliesThePreset() {
+        let withTeamViewsButNoRoster = setup(
+            context: TeamContext(memberSource: .manual, members: []),
+            views: teamViews
+        )
+        XCTAssertTrue(withTeamViewsButNoRoster.needsOnboarding)
+        XCTAssertTrue(withTeamViewsButNoRoster.hasTeamViews)
+        XCTAssertFalse(withTeamViewsButNoRoster.hasConfiguredRoster)
+        XCTAssertEqual(withTeamViewsButNoRoster.teamStepAction, .openTeamSettings)
+        XCTAssertEqual(withTeamViewsButNoRoster.viewsStepAction, .openViewsSettings,
+                       "a completed step only navigates; it must not reorder the draft again")
+
+        let pending = setup(context: TeamContext(memberSource: .manual, members: []))
+        XCTAssertEqual(pending.viewsStepAction, .applyTeamViews)
+        XCTAssertEqual(pending.teamStepAction, .openTeamSettings)
+    }
+}

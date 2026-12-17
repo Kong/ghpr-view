@@ -507,6 +507,25 @@ enum SavedViewsDecoder {
         if let value = object["scope"], let violation = enumViolation(value, as: SavedViewScope.self, field: "scope") {
             violations.append(violation)
         }
+        var teamScope: SavedViewTeamScope?
+        if let rawTeamScope = object["teamScope"] {
+            guard let teamScopeObject = rawTeamScope as? [String: Any],
+                  let org = teamScopeObject["org"] as? String,
+                  let teamSlug = teamScopeObject["teamSlug"] as? String,
+                  !org.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !teamSlug.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                diagnostics.append(SavedViewsDiagnostic(
+                    "View \(identifier): teamScope needs a non-empty org and teamSlug.",
+                    viewID: identifier
+                ))
+                violations.append(.wrongType(field: "teamScope"))
+                return nil
+            }
+            teamScope = SavedViewTeamScope(
+                org: org.trimmingCharacters(in: .whitespacesAndNewlines),
+                teamSlug: teamSlug.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        }
         var isHidden = false
         if let rawHidden = object["isHidden"] {
             guard let hidden = JSONType.boolean(rawHidden) else {
@@ -527,7 +546,8 @@ enum SavedViewsDecoder {
             display: display,
             refreshPolicy: refreshPolicy,
             notifications: notifications,
-            isHidden: isHidden
+            isHidden: isHidden,
+            teamScope: teamScope
         )
     }
 

@@ -259,21 +259,25 @@ private struct RailCell: View {
         }
     }
 
-    private var shortcutWords: String? { keyHint.map { "Command \($0)" } }
+    private var shortcutWords: String? {
+        keyHint.map { String(localized: "Command \($0)") }
+    }
 
     /// What the drop would do, in words an assistive reader gets the same way a sighted reader gets
     /// the colour.
     private var effectWords: String {
         switch effect {
-        case .replaces: return "Drop replaces the view in this slot"
-        case .moves: return "Drop moves the view here, the others shift along"
-        case .inserts: return "Drop adds the view here, the others shift along"
+        case .replaces: return String(localized: "Drop replaces the view in this slot")
+        case .moves: return String(localized: "Drop moves the view here, the others shift along")
+        case .inserts: return String(localized: "Drop adds the view here, the others shift along")
         case .none: return ""
         }
     }
 
     private var labelHelp: String {
-        if item.kind == .unresolvable { return "This view is not available in this build" }
+        if item.kind == .unresolvable {
+            return String(localized: "This view is not available in this build")
+        }
         guard let shortcutWords else { return item.title }
         return "\(item.title) (\(shortcutWords))"
     }

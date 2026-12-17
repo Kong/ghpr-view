@@ -173,6 +173,23 @@ final class SavedViewUIStateController: ObservableObject {
         persist()
     }
 
+    // MARK: - All overview folds
+
+    /// Fold state of one `All` section, keyed by the view so a slot move keeps it. Persisted at once,
+    /// like a pin: a fold is a discrete user action, not a per-frame reading.
+    func isAllSectionCollapsed(_ viewID: String) -> Bool {
+        state.isAllSectionCollapsed(viewID: viewID, in: profileID)
+    }
+
+    func setAllSectionCollapsed(_ collapsed: Bool, for viewID: String) {
+        state.setAllSectionCollapsed(collapsed, viewID: viewID, in: profileID)
+        persist()
+    }
+
+    func toggleAllSection(_ viewID: String) {
+        setAllSectionCollapsed(!isAllSectionCollapsed(viewID), for: viewID)
+    }
+
     // MARK: - Rendering
 
     /// One call a surface makes: the evaluated view plus shared state into what it draws.

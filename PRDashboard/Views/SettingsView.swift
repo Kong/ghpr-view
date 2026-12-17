@@ -1,22 +1,33 @@
 import SwiftUI
 import ServiceManagement
+import AppKit
 
 enum SettingsWindowMetrics {
-    static let width: CGFloat = 620
-    static let height: CGFloat = 620
-    static let sidebarWidth: CGFloat = 156
+    /// Wide enough for the six-item sidebar plus the full-width profile editor without clipping
+    /// the section picker, the form fields or the bottom Save button.
+    static let width: CGFloat = 780
+    static let height: CGFloat = 580
+    static let sidebarWidth: CGFloat = 180
 }
 
 /// Settings pages. Add a preference to an existing page unless it is its own product surface.
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case general
     case profiles
+    case general
     case pullRequests
-    case views
-    case team
     case alerts
     case integrations
     case advanced
+    case views
+    case team
+
+    static var allCases: [SettingsTab] {
+        [.profiles, .general, .pullRequests, .alerts, .integrations, .advanced]
+    }
+
+    static var globalCases: [SettingsTab] {
+        [.general, .pullRequests, .alerts, .integrations, .advanced]
+    }
 
     var id: String { rawValue }
 
@@ -53,21 +64,34 @@ final class SettingsNavigation: ObservableObject {
     /// Created once per Settings window: the Views draft has to survive a tab switch, and the
     /// window's own Save and red button have to reach the very same model.
     private var storedViewsModel: SettingsViewsModel?
+    private var storedViewsProfileID: String?
 
     func viewsModel(
         previewProvider: SettingsViewsModel.PreviewProvider?,
         milestoneResolver: SettingsViewsModel.MilestoneResolver? = nil,
         milestoneSuggestions: SettingsViewsModel.MilestoneSuggestionProvider? = nil,
-        onSaved: (() -> Void)?
+        milestoneOrganizations: SettingsViewsModel.OrganizationSuggestionProvider? = nil,
+        milestoneRepositories: SettingsViewsModel.RepositorySuggestionProvider? = nil,
+        directory: InputDirectory? = nil,
+        profileID: String? = nil,
+        onSaved: (() -> Void)?,
+        replacingStored: Bool = false
     ) -> SettingsViewsModel {
-        if let storedViewsModel { return storedViewsModel }
+        if !replacingStored,
+           storedViewsProfileID == profileID,
+           let storedViewsModel { return storedViewsModel }
         let model = SettingsViewsModel(
             previewProvider: previewProvider,
             milestoneResolver: milestoneResolver,
             milestoneSuggestions: milestoneSuggestions,
+            milestoneOrganizations: milestoneOrganizations,
+            milestoneRepositories: milestoneRepositories,
+            directory: directory,
+            profileID: profileID,
             onSaved: onSaved
         )
         storedViewsModel = model
+        storedViewsProfileID = profileID
         return model
     }
 
@@ -81,7 +105,274 @@ final class SettingsNavigation: ObservableObject {
 
     /// Called when the Settings window goes away: the next visit must read the file again rather
     /// than inherit whatever the last visit's draft happened to be.
-    func releaseViewsModel() { storedViewsModel = nil }
+    func releaseViewsModel() {
+        storedViewsModel = nil
+        storedViewsProfileID = nil
+    }
+
+    /// A one-shot request from Team Ops' setup guide to apply the Team recommended preset to a
+    /// Team profile's Views draft. It names the profile that asked: the Settings window pins the
+    /// profile it opened for, and a preset run on another profile's draft would edit the wrong
+    /// one. The request stays here until it has been applied once, so closing and reopening
+    /// Settings never replays a request that already ran.
+    struct RecommendedViewsApplyRequest: Equatable, Sendable {
+        let profileID: String
+        let serial: Int
+        let preset: RecommendedViews.Preset?
+    }
+
+    @Published private(set) var pendingRecommendedViewsApply: RecommendedViewsApplyRequest?
+    @Published private(set) var pendingProfileSettingsRoute: ProfileSettingsRouteRequest?
+
+    private var nextRecommendedViewsApplySerial = 0
+    private var nextProfileSettingsRouteSerial = 0
+
+    /// Whether the captured target still exists, asked at consumption time as well as capture.
+    /// The app installs the live store's read; a standalone navigation assumes it does.
+    var profileExists: (String) -> Bool = { _ in true }
+    /// The compatibility pages can only edit the active profile. The consolidated page will use
+    /// the captured id directly; until then, an intervening profile switch ends the route safely.
+    var activeProfileID: () -> String? = { nil }
+    var hasUnsavedProfileWork: () -> Bool = { false }
+    var saveProfileWork: () -> Bool = { true }
+    var discardProfileWork: () -> Void = {}
+    var hasUnsavedWorkspaceWork: () -> Bool = { false }
+    var saveWorkspaceWork: () -> SettingsTab? = { nil }
+    var discardWorkspaceWork: () -> Void = {}
+    var reloadAfterExternalProfileWrite: () -> Void = {}
+
+    var hasUnsavedWindowWork: Bool {
+        hasUnsavedProfileWork() || hasUnsavedWorkspaceWork()
+    }
+
+    func profileStoreDidChange() {
+        guard !hasUnsavedWindowWork else { return }
+        reloadAfterExternalProfileWrite()
+    }
+
+    func requestApplyRecommendedViews(
+        profileID: String,
+        preset: RecommendedViews.Preset? = nil
+    ) {
+        nextRecommendedViewsApplySerial &+= 1
+        pendingRecommendedViewsApply = RecommendedViewsApplyRequest(
+            profileID: profileID,
+            serial: nextRecommendedViewsApplySerial,
+            preset: preset
+        )
+    }
+
+    /// Clears the request once it has been handed to the draft it named. Only the request that is
+    /// still pending is cleared: a newer one is not cancelled by an older window.
+    func consumeRecommendedViewsApply(_ request: RecommendedViewsApplyRequest) {
+        guard pendingRecommendedViewsApply == request else { return }
+        pendingRecommendedViewsApply = nil
+    }
+
+    /// Ends one attempt without applying it. Matching the exact request keeps a newer request
+    /// alive when an older window or save finishes late.
+    func cancelRecommendedViewsApply(_ request: RecommendedViewsApplyRequest) {
+        consumeRecommendedViewsApply(request)
+    }
+
+    func requestProfileSettingsRoute(_ route: ProfileSettingsRoute) -> ProfileSettingsRouteRequest {
+        nextProfileSettingsRouteSerial &+= 1
+        let request = ProfileSettingsRouteRequest(route: route, serial: nextProfileSettingsRouteSerial)
+        pendingProfileSettingsRoute = request
+        return request
+    }
+
+    func consumeProfileSettingsRoute(_ request: ProfileSettingsRouteRequest) {
+        guard pendingProfileSettingsRoute == request else { return }
+        pendingProfileSettingsRoute = nil
+    }
+
+    func cancelProfileSettingsRoute(_ request: ProfileSettingsRouteRequest) {
+        consumeProfileSettingsRoute(request)
+    }
+
+    enum ProfileSettingsRouteAnswerOutcome: Equatable {
+        case proceed
+        case cancelled
+        case saveFailed(SettingsTab?)
+        case profileUnavailable
+        case activeProfileChanged
+        case superseded
+    }
+
+    func answerProfileSettingsRoute(
+        _ request: ProfileSettingsRouteRequest,
+        owner: ProfileSettingsRouteGuard.DraftOwner,
+        answer: SettingsViewsLeaveGuard.Answer
+    ) -> ProfileSettingsRouteAnswerOutcome {
+        guard pendingProfileSettingsRoute == request else { return .superseded }
+        guard answer != .cancel else {
+            cancelProfileSettingsRoute(request)
+            return .cancelled
+        }
+        let route = request.route
+        let targetIsAvailable = route.profileID.map(profileExists) ?? false
+        if !targetIsAvailable, route.intent != .manageProfiles {
+            cancelProfileSettingsRoute(request)
+            return .profileUnavailable
+        }
+        if targetIsAvailable, activeProfileID() != route.profileID {
+            cancelProfileSettingsRoute(request)
+            return .activeProfileChanged
+        }
+
+        switch (owner, answer) {
+        case (.profileForm, .save):
+            guard saveProfileWork() else {
+                cancelProfileSettingsRoute(request)
+                return .saveFailed(.profiles)
+            }
+        case (.profileForm, .discard):
+            discardProfileWork()
+        case (.workspacePages, .save):
+            if let refused = saveWorkspaceWork() {
+                cancelProfileSettingsRoute(request)
+                return .saveFailed(refused)
+            }
+        case (.workspacePages, .discard):
+            discardWorkspaceWork()
+        case (_, .cancel):
+            cancelProfileSettingsRoute(request)
+            return .cancelled
+        }
+
+        guard pendingProfileSettingsRoute == request else { return .superseded }
+        let targetStillAvailable = route.profileID.map(profileExists) ?? false
+        if !targetStillAvailable, route.intent != .manageProfiles {
+            cancelProfileSettingsRoute(request)
+            return .profileUnavailable
+        }
+        if targetStillAvailable, activeProfileID() != route.profileID {
+            cancelProfileSettingsRoute(request)
+            return .activeProfileChanged
+        }
+        return .proceed
+    }
+
+    func cancelPendingProfileSettingsRoute() {
+        guard let request = pendingProfileSettingsRoute else { return }
+        cancelProfileSettingsRoute(request)
+    }
+
+    func cancelPendingRecommendedViewsApply() {
+        guard let request = pendingRecommendedViewsApply else { return }
+        cancelRecommendedViewsApply(request)
+    }
+
+    func releaseWindowHandlers() {
+        hasUnsavedProfileWork = { false }
+        saveProfileWork = { true }
+        discardProfileWork = {}
+        hasUnsavedWorkspaceWork = { false }
+        saveWorkspaceWork = { nil }
+        discardWorkspaceWork = {}
+        reloadAfterExternalProfileWrite = {}
+        activeProfileID = { nil }
+        profileExists = { _ in true }
+    }
+}
+
+/// Applies Team Ops' one-shot recommended-views request to a Settings Views draft.
+///
+/// The request names the Team profile that asked. A Settings window pins the profile it opened
+/// for; when that is not the requested profile the draft on screen is left exactly as it is and
+/// both the page and navigation explain that the attempt ended. Reopening Settings cannot replay it.
+@MainActor
+enum RecommendedViewsApplyHandler {
+    enum Outcome: Equatable {
+        case noRequest
+        case waitingForDraft
+        case applied(profileID: String)
+        case profileMismatch(editingProfileID: String?)
+        case profileRemoved(profileID: String)
+    }
+
+    static let mismatchMessage =
+        "These views belong to another profile. They were not changed; reopen Settings for that profile and choose Apply Recommended Views again."
+
+    static let removedMessage =
+        "That profile no longer exists, so the recommended views were not applied."
+
+    @discardableResult
+    static func handle(_ navigation: SettingsNavigation, model: SettingsViewsModel?) -> Outcome {
+        guard let request = navigation.pendingRecommendedViewsApply else { return .noRequest }
+        guard navigation.profileExists(request.profileID) else {
+            navigation.cancelRecommendedViewsApply(request)
+            model?.report(removedMessage)
+            return .profileRemoved(profileID: request.profileID)
+        }
+        guard let model else { return .waitingForDraft }
+        guard model.editingProfileID == request.profileID else {
+            model.report(mismatchMessage)
+            navigation.cancelRecommendedViewsApply(request)
+            return .profileMismatch(editingProfileID: model.editingProfileID)
+        }
+        model.applyRecommendedViews(preset: request.preset)
+        navigation.consumeRecommendedViewsApply(request)
+        return .applied(profileID: request.profileID)
+    }
+}
+
+enum ProfileSettingsRouteGuard {
+    enum DraftOwner: Equatable {
+        case profileForm
+        case workspacePages
+    }
+
+    /// Where a route can actually land, judged against the profile that exists right now.
+    enum Target: Equatable {
+        case profile(String)
+        /// Manage Profiles still opens the management page when the active id names no profile.
+        case manageProfilesWithoutTarget
+        /// A profile-specific entry whose captured target is gone: a visible unavailable state,
+        /// never a fallback to another profile.
+        case targetUnavailable
+    }
+
+    enum Decision: Equatable {
+        case proceed
+        case confirm(DraftOwner)
+        case multipleDrafts
+    }
+
+    static func target(
+        of route: ProfileSettingsRoute,
+        profileExists: (String) -> Bool
+    ) -> Target {
+        if let profileID = route.profileID, profileExists(profileID) {
+            return .profile(profileID)
+        }
+        return route.intent == .manageProfiles ? .manageProfilesWithoutTarget : .targetUnavailable
+    }
+
+    static func decision(
+        profileFormIsDirty: Bool,
+        viewsAreDirty: Bool,
+        teamIsDirty: Bool
+    ) -> Decision {
+        let workspaceIsDirty = viewsAreDirty || teamIsDirty
+        if profileFormIsDirty && workspaceIsDirty { return .multipleDrafts }
+        if profileFormIsDirty { return .confirm(.profileForm) }
+        if workspaceIsDirty { return .confirm(.workspacePages) }
+        return .proceed
+    }
+}
+
+extension ProfileSettingsSection {
+    /// The old page each profile section used to live on. The consolidated Settings window
+    /// decides where a route lands from `ProfileSettingsRoute.settingsTab`; this mapping keeps
+    /// the legacy route-receipt assertions honest.
+    var legacyTab: SettingsTab {
+        switch self {
+        case .basicAndTeam, .advanced: return .profiles
+        case .viewsAndMenuBar: return .views
+        }
+    }
 }
 
 
@@ -189,6 +480,9 @@ struct SettingsView: View {
     var presentationCoordinator: AppPresentationCoordinator? = nil
     /// Called after Saved Views were saved to disk, so the app can re-read what its surfaces draw.
     var onSavedViewsChanged: (() -> Void)? = nil
+    /// Commits a profile selection through the same activation entry as the panel switcher.
+    var activateProfile: ((String) -> ProfileSwitch.Receipt?)? = nil
+    var activateDeletedProfile: ((ProfilesDocument) -> Void)? = nil
     /// Injected by the app so the Views page reuses its own read-only evaluation for previews.
     var savedViewsPreview: SettingsViewsModel.PreviewProvider? = nil
     /// Injected by the app so a typed milestone number can be turned into the title filtering
@@ -196,6 +490,16 @@ struct SettingsView: View {
     var milestoneResolver: SettingsViewsModel.MilestoneResolver? = nil
     /// Injected by the app so the milestone field can offer titles it has already collected.
     var milestoneSuggestions: SettingsViewsModel.MilestoneSuggestionProvider? = nil
+    /// Injected by the app so the milestone editor can offer organizations it has already seen.
+    var milestoneOrganizations: SettingsViewsModel.OrganizationSuggestionProvider? = nil
+    /// Injected by the app so the Repository field narrows to one organization's repositories.
+    var milestoneRepositories: SettingsViewsModel.RepositorySuggestionProvider? = nil
+    /// Injected by the app so the Organization and Milestone fields can refresh the account's real
+    /// directories. Nil leaves them on the local lists, which is what an unsigned build shows.
+    var directory: InputDirectory? = nil
+    /// Injected by the app so the Team page's fields can offer organizations, team slugs and logins
+    /// the app has already seen. Asked when the window appears; never per keystroke.
+    var inputCandidates: (() -> InputCandidateSource)? = nil
     /// Injected by the app so the Team page can ask for a roster without reaching GitHub itself.
     var teamRosterRefresher: TeamRosterRefresher? = nil
     /// Handed the document the Profiles page just committed.
@@ -213,11 +517,17 @@ struct SettingsView: View {
 
     var body: some View {
         SettingsContent(onSavedViewsChanged: onSavedViewsChanged,
+                        activateProfile: activateProfile,
+                        activateDeletedProfile: activateDeletedProfile,
                         draft: $draft, status: status, navigation: navigation, actions: actions,
                         raftExternalAgentIntegration: RaftExternalAgentIntegration.shared,
                         savedViewsPreview: savedViewsPreview,
                         milestoneResolver: milestoneResolver,
+                        inputCandidates: inputCandidates,
                         milestoneSuggestions: milestoneSuggestions,
+                        milestoneOrganizations: milestoneOrganizations,
+                        milestoneRepositories: milestoneRepositories,
+                        directory: directory,
                         teamRosterRefresher: teamRosterRefresher,
                         adoptCommittedProfiles: adoptCommittedProfiles)
             .onAppear(perform: loadCurrentSettings)
@@ -575,6 +885,9 @@ struct SettingsView: View {
 struct SettingsContent: View {
     /// Reaches the Saved Views page so a successful save can re-read what the app draws.
     var onSavedViewsChanged: (() -> Void)? = nil
+    /// Uses AppDelegate's shared profile activation path, including the new-profile refresh round.
+    var activateProfile: ((String) -> ProfileSwitch.Receipt?)? = nil
+    var activateDeletedProfile: ((ProfilesDocument) -> Void)? = nil
     @Binding var draft: SettingsDraft
     var status: SettingsStatus
     @ObservedObject var navigation: SettingsNavigation
@@ -585,8 +898,17 @@ struct SettingsContent: View {
     /// Injected by the app so a typed milestone number resolves to its title without the page
     /// reaching GitHub itself.
     var milestoneResolver: SettingsViewsModel.MilestoneResolver? = nil
+    /// Injected by the app so the Team page's fields offer what the app has already seen.
+    var inputCandidates: (() -> InputCandidateSource)? = nil
     /// Injected by the app so the milestone field can offer titles it has already collected.
     var milestoneSuggestions: SettingsViewsModel.MilestoneSuggestionProvider? = nil
+    /// Injected by the app so the Organization field can offer organizations already seen.
+    var milestoneOrganizations: SettingsViewsModel.OrganizationSuggestionProvider? = nil
+    /// Injected by the app so the Repository field narrows to one organization's repositories.
+    var milestoneRepositories: SettingsViewsModel.RepositorySuggestionProvider? = nil
+    /// Injected by the app so the Organization and Milestone fields can refresh the account's real
+    /// directories. Nil leaves both fields on their local lists.
+    var directory: InputDirectory? = nil
     /// Injected by the app so the Team page can ask for a roster without reaching GitHub itself.
     var teamRosterRefresher: TeamRosterRefresher? = nil
     /// Handed the document a profile write just committed, so the panel's accent bar and the status
@@ -602,8 +924,17 @@ struct SettingsContent: View {
     /// The Profiles page. Its list is re-read whenever the page is selected, so a profile created by
     /// the CLI or another window shows up without reopening Settings.
     @StateObject private var profileSettings = ProfileSettingsModel()
+    @StateObject private var profilesWorkspace = ProfilesSettingsWorkspaceModel()
+    @State private var profileSection: ProfileSettingsSection = .basicAndTeam
+    @State private var pendingProfileRouteConfirmation: ProfileSettingsRouteRequest?
+    @State private var profileRouteDraftOwner: ProfileSettingsRouteGuard.DraftOwner?
+    @State private var showProfileRouteConfirmation = false
+    @State private var profileRouteNotice: String?
+    @State private var showProfileRouteNotice = false
     @State private var showClearCacheConfirmation = false
     @State private var showAllEventCategories = false
+    @State private var agentPromptCopied = false
+    @State private var agentPromptFeedbackTask: Task<Void, Never>?
 
     private let refreshIntervalOptions: [(LocalizedStringKey, Double)] = [
         ("1 minute", 60),
@@ -635,60 +966,84 @@ struct SettingsContent: View {
     var body: some View {
         HStack(spacing: 0) {
             List(selection: sidebarSelection) {
-                ForEach(SettingsTab.allCases) { tab in
-                    Label(tab.title, systemImage: tab.symbol)
-                        .tag(tab)
-                        .accessibilityIdentifier("settings-page-\(tab.rawValue)")
+                Section {
+                    ForEach([SettingsTab.profiles]) { tab in
+                        Label(tab.title, systemImage: tab.symbol)
+                            .tag(tab)
+                            .accessibilityIdentifier("settings-page-\(tab.rawValue)")
+                    }
+                }
+                Section("Global") {
+                    ForEach(SettingsTab.globalCases) { tab in
+                        Label(tab.title, systemImage: tab.symbol)
+                            .tag(tab)
+                            .accessibilityIdentifier("settings-page-\(tab.rawValue)")
+                    }
                 }
             }
             .listStyle(.sidebar)
             .frame(width: SettingsWindowMetrics.sidebarWidth)
+            .overlay(alignment: .trailing) {
+                Divider()
+            }
             .accessibilityIdentifier("settings-sidebar")
 
-            Divider()
-
             VStack(spacing: 0) {
-                Text(navigation.tab.title)
-                    .font(.title2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
+                // Profiles carries its own single-line context bar at the top of the right pane;
+                // the other five pages keep the large page title.
+                if navigation.tab != .profiles {
+                    Text(navigation.tab.title)
+                        .font(.title2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                }
 
                 settingsForm
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 Divider()
 
-                HStack {
+                HStack(spacing: 12) {
+                    Spacer(minLength: 8)
+                    if settingsHasUnsavedChanges {
+                        Label("Unsaved changes", systemImage: "exclamationmark.circle.fill")
+                            .font(.callout)
+                            .foregroundStyle(.orange)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .accessibilityIdentifier("settings-window-unsaved")
+                    }
                     Button("Cancel", role: .cancel) {
                         if viewsLeave.requestLeave(to: .close) {
                             showLeaveConfirmation = true
                         } else {
                             navigation.discardViews()
+                            profilesWorkspace.discard()
+                            viewsModel?.reload()
                             actions.cancel()
                         }
                     }
                         .keyboardShortcut(.cancelAction)
-                    Spacer()
+                        .fixedSize()
+                        .accessibilityIdentifier("settings-window-cancel")
                     Button("Save") {
-                        // One Save for the whole window, and it is synchronous: the Views catalog
-                        // and the team roster live in the same file, so they are written by one
-                        // transaction, and a refusal keeps the person on the page that refused it
-                        // with the drafts still in hand.
-                        if let refused = SettingsWindowSave(views: viewsModel, team: teamMembers).run() {
-                            navigation.tab = refused
-                            return
-                        }
+                        guard saveAllProfileSettingsWork() else { return }
                         actions.save(draft)
                     }
                         .keyboardShortcut(.defaultAction)
                         .buttonStyle(.borderedProminent)
-                        // An open profile form owns Return: the window Save waits until the form is
-                        // finished, so it can never close the window over unsaved profile input.
                         .disabled(showPATSwitchSheet || profileSettings.form != nil)
+                        .fixedSize()
                         .accessibilityIdentifier("settings-window-save")
                 }
-                .padding()
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(
+                minWidth: SettingsWindowMetrics.width - SettingsWindowMetrics.sidebarWidth,
+                maxWidth: .infinity,
+                maxHeight: .infinity
+            )
         }
         .frame(minWidth: SettingsWindowMetrics.width, minHeight: SettingsWindowMetrics.height)
         .onChange(of: navigation.tab) { tab in
@@ -697,35 +1052,86 @@ struct SettingsContent: View {
             // entering loads the list (or keeps the form already being filled), leaving drops it.
             if tab == .profiles {
                 profileSettings.show()
+                let hadWorkspaceDraft = profilesWorkspace.hasUnsavedWork
+                profilesWorkspace.show()
+                if viewsModel?.editingProfileID != profilesWorkspace.selectedProfileID {
+                    if let selectedProfileID = profilesWorkspace.selectedProfileID {
+                        selectWorkspaceProfile(selectedProfileID)
+                    }
+                } else if !hadWorkspaceDraft {
+                    viewsModel?.reload()
+                }
             } else {
                 profileSettings.leavePage()
             }
         }
+        .onChange(of: navigation.pendingRecommendedViewsApply) { _ in
+            RecommendedViewsApplyHandler.handle(navigation, model: viewsModel)
+        }
+        .onChange(of: navigation.pendingProfileSettingsRoute) { _ in
+            handlePendingProfileSettingsRoute()
+        }
         .onAppear {
-            let model = navigation.viewsModel(
-                previewProvider: savedViewsPreview,
-                milestoneResolver: milestoneResolver,
-                milestoneSuggestions: milestoneSuggestions,
-                onSaved: onSavedViewsChanged
-            )
-            viewsModel = model
-            viewsLeave.isDirty = { model.hasUnsavedWork }
+            if navigation.tab == .profiles {
+                profileSettings.show()
+                profilesWorkspace.show()
+            }
+            let model = makeViewsModel(profileID: profilesWorkspace.selectedProfileID)
             // The Team page reads and writes the same profiles file, so its fetch entry point is
             // handed over here rather than found by the page itself.
             teamMembers.refresher = teamRosterRefresher
+            profilesWorkspace.rosterRefresher = teamRosterRefresher
+            profilesWorkspace.onRosterCommitted = onSavedViewsChanged
+            profilesWorkspace.onProfileCommitted = onSavedViewsChanged
+            profilesWorkspace.profileActivator = activateProfile
+            profilesWorkspace.activateDeletedProfile = activateDeletedProfile
+            // Its Organization and Team fields read the same account directories the milestone
+            // editor does — one session cache, not a second one per page.
+            teamMembers.directory = directory
+            teamMembers.restoreDirectoryCache()
+            // Same reasoning for its text fields: one read of local state per window, not a
+            // request per keystroke.
+            teamMembers.candidateSource = inputCandidates?() ?? InputCandidateSource()
+            navigation.hasUnsavedProfileWork = {
+                profileSettings.form != nil
+                    || profileSettings.hasUnsavedWork
+                    || (profileSettings.form == nil && profilesWorkspace.hasUnsavedWork)
+            }
+            navigation.saveProfileWork = {
+                if profileSettings.form != nil {
+                    guard let profileID = profileSettings.saveForm() else { return false }
+                    profilesWorkspace.reload(selecting: profileID)
+                    selectWorkspaceProfile(profileID)
+                    return true
+                }
+                return saveAllProfileSettingsWork()
+            }
+            navigation.discardProfileWork = {
+                profileSettings.cancelForm()
+                profilesWorkspace.discard()
+                viewsModel?.reload()
+            }
             // The Profiles page writes the same file; the app is told so its accent bar and status
             // menu follow a create, edit or import without waiting for a restart.
             profileSettings.adoptCommittedProfiles = adoptCommittedProfiles
-            if navigation.tab == .profiles { profileSettings.show() }
-            // The two pages write one file. Each hands the other the pair it wrote, so a save made
-            // here never makes the other page's draft look stale — and a revision neither page saw
-            // still does. The wiring is one shared function (also driven by the tests) that only
-            // connects them when both resolve to the same `profiles.json`.
-            SettingsWindowSave.installReceipts(views: model, team: teamMembers, profiles: profileSettings)
+            profilesWorkspace.adoptCommittedProfiles = adoptCommittedProfiles
+            installViewsModel(model)
+            navigation.reloadAfterExternalProfileWrite = {
+                profileSettings.show()
+                profilesWorkspace.reload()
+                teamMembers.reload()
+                if viewsModel?.editingProfileID == profilesWorkspace.selectedProfileID {
+                    viewsModel?.reload()
+                } else {
+                    installViewsModel(makeViewsModel(replacingStored: true))
+                }
+            }
+            RecommendedViewsApplyHandler.handle(navigation, model: viewsModel)
+            handlePendingProfileSettingsRoute()
         }
         .sheet(isPresented: $showPATSwitchSheet) { patSwitchSheet }
         .confirmationDialog(
-            "This view has unsaved changes.",
+            "Settings has unsaved changes.",
             isPresented: $showLeaveConfirmation,
             titleVisibility: .visible
         ) {
@@ -733,7 +1139,23 @@ struct SettingsContent: View {
             Button("Discard Changes", role: .destructive) { finishLeaving(.discard) }
             Button("Cancel", role: .cancel) { _ = viewsLeave.answer(.cancel) }
         } message: {
-            Text("Save them before leaving, or discard them.")
+            Text("Save or discard the current changes before leaving.")
+        }
+        .confirmationDialog(
+            "Settings has unsaved changes.",
+            isPresented: $showProfileRouteConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Save") { answerProfileSettingsRoute(.save) }
+            Button("Discard Changes", role: .destructive) { answerProfileSettingsRoute(.discard) }
+            Button("Cancel", role: .cancel) { answerProfileSettingsRoute(.cancel) }
+        } message: {
+            Text("Save or discard the current changes before opening the requested profile section.")
+        }
+        .alert("Profile settings could not be opened.", isPresented: $showProfileRouteNotice) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(profileRouteNotice ?? "")
         }
         .environment(\.openURL, OpenURLAction { url in
             actions.browser.openURL(url)
@@ -741,19 +1163,312 @@ struct SettingsContent: View {
         })
     }
 
+    private func makeViewsModel(
+        replacingStored: Bool = false,
+        profileID: String? = nil
+    ) -> SettingsViewsModel {
+        navigation.viewsModel(
+            previewProvider: savedViewsPreview,
+            milestoneResolver: milestoneResolver,
+            milestoneSuggestions: milestoneSuggestions,
+            milestoneOrganizations: milestoneOrganizations,
+            milestoneRepositories: milestoneRepositories,
+            directory: directory,
+            profileID: profileID ?? profilesWorkspace.selectedProfileID,
+            onSaved: onSavedViewsChanged,
+            replacingStored: replacingStored
+        )
+    }
+
+    private func installViewsModel(_ model: SettingsViewsModel) {
+        viewsModel = model
+        viewsLeave.isDirty = { navigation.hasUnsavedWindowWork }
+        navigation.hasUnsavedWorkspaceWork = {
+            profilesWorkspace.hasUnsavedWork || model.hasUnsavedWork || teamMembers.hasChanges
+        }
+        navigation.saveWorkspaceWork = {
+            if profilesWorkspace.hasUnsavedWork || model.hasUnsavedWork {
+                guard !teamMembers.hasChanges, saveProfileWorkspaceDraft() else { return .profiles }
+                return nil
+            }
+            return SettingsWindowSave(views: model, team: teamMembers).run()
+        }
+        navigation.discardWorkspaceWork = {
+            profilesWorkspace.discard()
+            model.discardEverything()
+            teamMembers.discard()
+        }
+        // The two pages write one file. Each hands the other the pair it wrote, so a save made
+        // here never makes the other page's draft look stale — and a revision neither page saw
+        // still does. Reinstall when a profile switch replaces the Views draft owner.
+        SettingsWindowSave.installReceipts(views: model, team: teamMembers, profiles: profileSettings)
+        SettingsWindowSave.installRosterRefresh(team: teamMembers, onSavedViewsChanged: onSavedViewsChanged)
+        let viewsURL = model.profilesFileURL
+        let teamURL = teamMembers.profilesFileURL
+        let profilesURL = profilesWorkspace.profilesFileURL
+        profilesWorkspace.onOwnWrite = { [weak model, weak teamMembers, weak profileSettings] before, written in
+            if SettingsViewsModel.sameProfilesFile(profilesURL, teamURL) {
+                teamMembers?.adoptOwnWrite(from: before, to: written)
+            }
+            if SettingsViewsModel.sameProfilesFile(profilesURL, viewsURL) {
+                model?.adoptOwnWrite(from: before, to: written)
+            }
+            if SettingsViewsModel.sameProfilesFile(profilesURL, profileSettings?.profilesFileURL) {
+                profileSettings?.adoptOwnWrite(from: before, to: written)
+            }
+        }
+    }
+
+    private func saveProfileWorkspaceDraft() -> Bool {
+        guard let viewsModel else { return profilesWorkspace.save() }
+        if viewsModel.editingProfileID == profilesWorkspace.selectedProfileID {
+            viewsModel.commitEditing()
+            guard viewsModel.editor == nil else { return false }
+            profilesWorkspace.updateDraft { $0.views = viewsModel.draft }
+        }
+        guard !teamMembers.hasChanges else { return false }
+        guard profilesWorkspace.save() else { return false }
+        viewsModel.reload()
+        return true
+    }
+
+    private func saveAllProfileSettingsWork() -> Bool {
+        if profileSettings.form != nil {
+            guard let profileID = profileSettings.saveForm() else { return false }
+            profilesWorkspace.reload(selecting: profileID)
+            selectWorkspaceProfile(profileID)
+            return true
+        }
+        let profileDraftIsDirty = profilesWorkspace.hasUnsavedWork || viewsModel?.hasUnsavedWork == true
+        if profileDraftIsDirty {
+            guard !teamMembers.hasChanges else {
+                showProfileSettingsRouteNotice(
+                    "The Profiles workspace and older Team page have separate drafts. Save or discard them separately."
+                )
+                return false
+            }
+            guard saveProfileWorkspaceDraft() else { return false }
+        }
+        guard let refused = SettingsWindowSave(
+            views: profileDraftIsDirty ? nil : viewsModel,
+            team: teamMembers
+        ).run() else { return true }
+        navigation.tab = refused
+        return false
+    }
+
+    private func selectWorkspaceProfile(_ profileID: String) {
+        let model = makeViewsModel(replacingStored: true, profileID: profileID)
+        installViewsModel(model)
+    }
+
+    private func handlePendingProfileSettingsRoute(using draftModel: SettingsViewsModel? = nil) {
+        guard let request = navigation.pendingProfileSettingsRoute else { return }
+        let route = request.route
+        let target = ProfileSettingsRouteGuard.target(
+            of: route,
+            profileExists: navigation.profileExists
+        )
+        switch target {
+        case .targetUnavailable:
+            cancelProfileSettingsRoute(request, notice: ProfileSettingsRouting.unavailableMessage(for: route))
+            return
+        case .profile(let profileID):
+            guard navigation.activeProfileID() == profileID else {
+                cancelProfileSettingsRoute(
+                    request,
+                    notice: "The active profile changed before Settings opened. Nothing was changed; try again."
+                )
+                return
+            }
+        case .manageProfilesWithoutTarget:
+            break
+        }
+        guard (draftModel ?? self.viewsModel) != nil else { return }
+        let decision = ProfileSettingsRouteGuard.decision(
+            profileFormIsDirty: profileSettings.form != nil,
+            viewsAreDirty: profilesWorkspace.hasUnsavedWork
+                || (draftModel ?? viewsModel)?.hasUnsavedWork == true,
+            teamIsDirty: teamMembers.hasChanges
+        )
+        if (profilesWorkspace.hasUnsavedWork || (draftModel ?? viewsModel)?.hasUnsavedWork == true)
+            && teamMembers.hasChanges {
+            cancelProfileSettingsRoute(
+                request,
+                notice: "The Profiles workspace and older Team page have separate drafts. Save or discard them before trying this shortcut again."
+            )
+            return
+        }
+        switch decision {
+        case .multipleDrafts:
+            cancelProfileSettingsRoute(
+                request,
+                notice: "The profile form and Profiles workspace have separate drafts. Save or discard them before trying this shortcut again."
+            )
+        case .confirm(let owner):
+            pendingProfileRouteConfirmation = request
+            profileRouteDraftOwner = owner
+            showProfileRouteConfirmation = true
+        case .proceed:
+            finishProfileSettingsRoute(request)
+        }
+    }
+
+    private func answerProfileSettingsRoute(_ answer: SettingsViewsLeaveGuard.Answer) {
+        guard let request = pendingProfileRouteConfirmation,
+              navigation.pendingProfileSettingsRoute == request,
+              let owner = profileRouteDraftOwner else { return }
+        pendingProfileRouteConfirmation = nil
+        profileRouteDraftOwner = nil
+
+        switch navigation.answerProfileSettingsRoute(request, owner: owner, answer: answer) {
+        case .proceed:
+            finishProfileSettingsRoute(request)
+        case .profileUnavailable:
+            showProfileSettingsRouteNotice(ProfileSettingsRouting.unavailableMessage(for: request.route))
+        case .activeProfileChanged:
+            showProfileSettingsRouteNotice(
+                "The requested profile is no longer active. The current draft was left unchanged."
+            )
+        case .saveFailed(let refused):
+            if let refused { navigation.tab = refused }
+        case .cancelled, .superseded:
+            return
+        }
+    }
+
+    private func finishProfileSettingsRoute(_ request: ProfileSettingsRouteRequest) {
+        guard navigation.pendingProfileSettingsRoute == request else { return }
+        let route = request.route
+        switch ProfileSettingsRouteGuard.target(
+            of: route,
+            profileExists: navigation.profileExists
+        ) {
+        case .targetUnavailable:
+            cancelProfileSettingsRoute(request, notice: ProfileSettingsRouting.unavailableMessage(for: route))
+            return
+        case .manageProfilesWithoutTarget:
+            navigation.consumeProfileSettingsRoute(request)
+            profileSettings.show()
+            profileSection = route.workspaceSection
+            navigation.tab = route.settingsTab
+            return
+        case .profile(let profileID):
+            landProfileSettingsRoute(request, profileID: profileID)
+        }
+    }
+
+    private func landProfileSettingsRoute(
+        _ request: ProfileSettingsRouteRequest,
+        profileID: String
+    ) {
+        let route = request.route
+        guard navigation.profileExists(profileID),
+              navigation.activeProfileID() == profileID else {
+            cancelProfileSettingsRoute(
+                request,
+                notice: ProfileSettingsRouting.unavailableMessage(for: route)
+            )
+            return
+        }
+        if profilesWorkspace.selectedProfileID != profileID {
+            guard profilesWorkspace.selectProfile(profileID) else {
+                cancelProfileSettingsRoute(request, notice: ProfileSettingsRouting.unavailableMessage(for: route))
+                return
+            }
+            selectWorkspaceProfile(profileID)
+        } else if viewsModel?.editingProfileID != profileID {
+            selectWorkspaceProfile(profileID)
+        }
+        guard let targetViewsModel = viewsModel,
+              targetViewsModel.editingProfileID == profileID else {
+            cancelProfileSettingsRoute(
+                request,
+                notice: "The requested profile's draft is unavailable. Nothing was changed; try again."
+            )
+            return
+        }
+
+        if route.intent == .applyRecommendedViews {
+            guard let preset = route.recommendedPreset,
+                  targetViewsModel.applyRecommendedViews(preset: preset) else {
+                cancelProfileSettingsRoute(
+                    request,
+                    notice: "Recommended views could not be applied to the requested profile."
+                )
+                return
+            }
+            profilesWorkspace.updateDraft { $0.views = targetViewsModel.draft }
+        }
+
+        profileSection = route.workspaceSection
+        navigation.consumeProfileSettingsRoute(request)
+        profileSettings.show()
+        navigation.tab = route.settingsTab
+    }
+
+    private func cancelProfileSettingsRoute(
+        _ request: ProfileSettingsRouteRequest,
+        notice: String
+    ) {
+        navigation.cancelProfileSettingsRoute(request)
+        pendingProfileRouteConfirmation = nil
+        profileRouteDraftOwner = nil
+        showProfileSettingsRouteNotice(notice)
+    }
+
+    private func showProfileSettingsRouteNotice(_ notice: String) {
+        profileRouteNotice = notice
+        showProfileRouteNotice = true
+    }
+
     /// Acts on the user's answer: write or drop the draft, then go where they wanted to go. A save
     /// that fails leaves the page open and the draft intact, which is the whole point of asking.
     private func finishLeaving(_ answer: SettingsViewsLeaveGuard.Answer) {
         let destination = viewsLeave.answer(answer)
         guard let destination else { return }
+
+        let workspaceIsDirty = profilesWorkspace.hasUnsavedWork || viewsModel?.hasUnsavedWork == true
+        let decision = ProfileSettingsRouteGuard.decision(
+            profileFormIsDirty: profileSettings.form != nil,
+            viewsAreDirty: workspaceIsDirty,
+            teamIsDirty: teamMembers.hasChanges
+        )
+        if (profileSettings.form != nil && (workspaceIsDirty || teamMembers.hasChanges))
+            || (workspaceIsDirty && teamMembers.hasChanges) {
+            showProfileSettingsRouteNotice(
+                "These Settings drafts cannot be committed as one change. Save or discard them separately, then try again."
+            )
+            return
+        }
         switch answer {
         case .save:
-            guard navigation.saveViews() else {
-                navigation.tab = .views
+            switch decision {
+            case .proceed:
+                break
+            case .confirm(let owner):
+                if !saveLegacyDraft(owner) {
+                    if owner == .workspacePages { navigation.tab = .profiles }
+                    return
+                }
+            case .multipleDrafts:
+                showProfileSettingsRouteNotice(
+                    "These older Settings pages cannot save all of these drafts together. Save or discard each page, then try again."
+                )
                 return
             }
         case .discard:
-            navigation.discardViews()
+            switch decision {
+            case .proceed:
+                break
+            case .confirm(let owner):
+                discardLegacyDraft(owner)
+            case .multipleDrafts:
+                showProfileSettingsRouteNotice(
+                    "These older Settings pages cannot discard all of these drafts together. Discard each page, then try again."
+                )
+                return
+            }
         case .cancel:
             return
         }
@@ -767,30 +1482,96 @@ struct SettingsContent: View {
         }
     }
 
-    private var settingsForm: some View {
-        Form {
-            switch navigation.tab {
-            case .general:
-                generalSettings
-            case .pullRequests:
-                pullRequestSettings
-            case .views:
-                if let viewsModel {
-                    SettingsViewsSection(model: viewsModel)
-                }
-            case .team:
-                TeamMembersSettingsPage(model: teamMembers)
-            case .profiles:
-                ProfilesSettingsPage(model: profileSettings)
-            case .alerts:
-                alertSettings
-            case .integrations:
-                integrationSettings
-            case .advanced:
-                advancedSettings
-            }
+    private func saveLegacyDraft(_ owner: ProfileSettingsRouteGuard.DraftOwner) -> Bool {
+        switch owner {
+        case .profileForm:
+            return navigation.saveProfileWork()
+        case .workspacePages:
+            return navigation.saveWorkspaceWork() == nil
         }
-        .formStyle(.grouped)
+    }
+
+    private func discardLegacyDraft(_ owner: ProfileSettingsRouteGuard.DraftOwner) {
+        switch owner {
+        case .profileForm:
+            navigation.discardProfileWork()
+        case .workspacePages:
+            navigation.discardWorkspaceWork()
+        }
+    }
+
+    private var settingsHasUnsavedChanges: Bool {
+        guard navigation.tab == .profiles else { return navigation.hasUnsavedWindowWork }
+        return profileSettings.form != nil
+            || profileSettings.hasUnsavedWork
+            || profilesWorkspace.hasUnsavedWork
+            || viewsModel?.hasUnsavedWork == true
+            || teamMembers.hasChanges
+    }
+
+    private func copyAgentPrompt() {
+        let context = profilesWorkspace.committedAgentPromptContext
+        let cli = ProfileAgentCLILocator.resolve()
+        let prompt = ProfileAgentPrompt.make(
+            profiles: context.profiles,
+            activeProfileID: context.activeProfileID,
+            cli: cli
+        )
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        guard pasteboard.setString(prompt, forType: .string) else { return }
+        agentPromptCopied = true
+        agentPromptFeedbackTask?.cancel()
+        agentPromptFeedbackTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled else { return }
+            agentPromptCopied = false
+        }
+    }
+
+    @ViewBuilder
+    private var settingsForm: some View {
+        if navigation.tab == .profiles {
+            if let viewsModel {
+                ProfilesSettingsWorkspace(
+                    model: profilesWorkspace,
+                    packageModel: profileSettings,
+                    viewsModel: viewsModel,
+                    section: $profileSection,
+                    inputCandidates: inputCandidates?() ?? InputCandidateSource(),
+                    directory: directory,
+                    onProfileSelected: selectWorkspaceProfile,
+                    promptCopied: agentPromptCopied,
+                    onCopyAgentPrompt: copyAgentPrompt
+                )
+            } else {
+                ProgressView()
+            }
+        } else {
+            Form {
+                switch navigation.tab {
+                case .general:
+                    generalSettings
+                case .pullRequests:
+                    pullRequestSettings
+                case .views:
+                    if let viewsModel {
+                        SettingsViewsSection(model: viewsModel)
+                    }
+                case .team:
+                    TeamMembersSettingsPage(model: teamMembers)
+                case .profiles:
+                    EmptyView()
+                case .alerts:
+                    alertSettings
+                case .integrations:
+                    integrationSettings
+                case .advanced:
+                    advancedSettings
+                }
+            }
+            .formStyle(.grouped)
+        }
     }
     @ViewBuilder
     private var generalSettings: some View {
@@ -915,7 +1696,8 @@ struct SettingsContent: View {
                     HelpHint("Filter PRs to specific repos. Format: owner/repo, comma-separated (e.g., owner/repo1, owner/repo2). Leave empty to show PRs from all repos.")
                     Spacer()
                 }
-                TextField("", text: $draft.repositories)
+                TextField("", text: $draft.repositories,
+                          prompt: Text("owner/repo, owner/repo2 (empty = all repositories)"))
                     .labelsHidden()
                     .accessibilityLabel("Repositories (comma-separated, leave empty for all)")
                     .textFieldStyle(.roundedBorder)
@@ -945,7 +1727,7 @@ struct SettingsContent: View {
                     HelpHint("Exclude CI status checks whose name contains this keyword (e.g., \"review\" hides checks like \"code-review\"). Leave empty to include all checks.")
                     Spacer()
                 }
-                TextField("", text: $draft.ciStatusExcludeFilter)
+                TextField("", text: $draft.ciStatusExcludeFilter, prompt: Text("keyword (e.g. review)"))
                     .labelsHidden()
                     .accessibilityLabel("CI status exclude filter")
                     .textFieldStyle(.roundedBorder)
@@ -1612,7 +2394,7 @@ final class SettingsViewsModel: ObservableObject {
     /// `nil` means the store pins no profile at all (the legacy single file), and the provider
     /// supplies its own fallback. A pinned profile that has been deleted never reaches the provider:
     /// the page reports the preview as unavailable instead, because a Save would be refused.
-    typealias PreviewProvider = (SavedViewDefinition, BlockerRules?) -> SavedViewEvaluation?
+    typealias PreviewProvider = (SavedViewDefinition, BlockerRules?, TeamContext?) -> SavedViewEvaluation?
 
     private let previewProvider: PreviewProvider?
 
@@ -1643,9 +2425,240 @@ final class SettingsViewsModel: ObservableObject {
         guard let editor, editor.kind == .milestone, let provider = milestoneSuggestionProvider else {
             return []
         }
+        // A repository the person has not confirmed is still being typed: asking for its milestones
+        // would query the wrong repository on every keystroke, and offer titles from a repository
+        // they are about to leave.
+        guard isMilestoneRepositoryConfirmed else { return [] }
         let repo = editor.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !repo.isEmpty else { return [] }
-        return provider(repo)
+        return CandidateMatching.deduplicated(provider(repo) + directoryMilestoneTitles(for: repo))
+    }
+
+    /// This repository's open milestones as the session already knows them, read live: the account
+    /// the fields belong to right now, and the repository they name right now. A copy taken when the
+    /// editor opened would keep showing the previous account's answer, and would not come back after
+    /// the repository was switched away from and back to.
+    private func directoryMilestones(for repo: String) -> [OpenMilestone] {
+        directory?.current.milestones[repo.lowercased()] ?? []
+    }
+
+    private func directoryMilestoneTitles(for repo: String) -> [String] {
+        directoryMilestones(for: repo).map(\.title)
+    }
+
+    /// Organizations the milestone editor offers. The two fields below are a presentation of the
+    /// one stored `owner/name`; nothing about what is saved changes.
+    typealias OrganizationSuggestionProvider = () -> [String]
+    /// Repositories under one organization, as full `owner/name` names.
+    typealias RepositorySuggestionProvider = (_ organization: String) -> [String]
+
+    private let organizationSuggestionProvider: OrganizationSuggestionProvider?
+    private let repositorySuggestionProvider: RepositorySuggestionProvider?
+
+    /// Everything the Organization field offers: owners of collected repositories first, then the
+    /// organizations cached team rosters live in.
+    var milestoneOrganizationSuggestions: [String] {
+        guard let editor, editor.kind == .milestone else { return [] }
+        // What the app has already seen first, then what the account's own directory answered: the
+        // local names are the ones this person was working in a moment ago.
+        return CandidateMatching.deduplicated((organizationSuggestionProvider?() ?? []) + (directory?.current.organizations ?? []))
+    }
+
+    /// The first half of the draft's `owner/name`.
+    var milestoneOrganization: String {
+        guard let editor, editor.kind == .milestone else { return "" }
+        return RepositoryName.organization(of: editor.milestoneRepo)
+    }
+
+    /// The second half. The field shows this alone, so the parent's name is not repeated in it.
+    var milestoneRepositoryName: String {
+        guard let editor, editor.kind == .milestone else { return "" }
+        return RepositoryName.name(of: editor.milestoneRepo)
+    }
+
+    /// Repositories the Repository field offers once an organization is named.
+    var milestoneRepositorySuggestions: [String] {
+        guard let editor, editor.kind == .milestone, let provider = repositorySuggestionProvider else {
+            return []
+        }
+        let organization = RepositoryName.organization(of: editor.milestoneRepo)
+        guard !organization.isEmpty else { return [] }
+        return provider(organization)
+    }
+
+    /// Writes the Organization field. The repository name stays, because it is still a name — what
+    /// changes is whose it is. A milestone already chosen for the previous repository is dropped:
+    /// a title or number belongs to the repository it was read in.
+    ///
+    /// Clearing the field clears the repository with it. A repository name without an owner is not
+    /// a repository, and keeping the bare name behind would read back as an organization of its own
+    /// (`joined(organization: "", name: "repo")` is just `"repo"`), which is how a cleared field
+    /// used to refill itself.
+    func setMilestoneOrganization(_ value: String) {
+        guard var current = editor, current.kind == .milestone else { return }
+        let typed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let next: String
+        if typed.isEmpty {
+            next = ""
+        } else if typed.contains("/") {
+            // A pasted `owner/name` fills both halves from whichever field received it.
+            next = RepositoryName.joined(
+                organization: RepositoryName.organization(of: typed),
+                name: RepositoryName.name(of: typed)
+            )
+        } else {
+            next = RepositoryName.joined(
+                organization: typed,
+                name: RepositoryName.name(of: current.milestoneRepo)
+            )
+        }
+        writeMilestoneRepo(next, into: &current)
+    }
+
+    /// Writes the Repository field. A pasted `owner/name` fills both halves instead of landing in
+    /// the name, so the two fields together still accept what the one field used to.
+    func setMilestoneRepositoryName(_ value: String) {
+        guard var current = editor, current.kind == .milestone else { return }
+        let organization = RepositoryName.organization(of: current.milestoneRepo)
+        let joined: String
+        if value.contains("/") {
+            joined = RepositoryName.joined(
+                organization: RepositoryName.organization(of: value),
+                name: RepositoryName.name(of: value)
+            )
+        } else if organization.isEmpty {
+            // No organization to hang a bare name off yet; the field is disabled in this state, and
+            // storing the name alone would read back as an organization.
+            return
+        } else {
+            joined = RepositoryName.joined(
+                organization: organization,
+                name: value
+            )
+        }
+        writeMilestoneRepo(joined, into: &current)
+    }
+
+    /// The repository text the person has finished typing. A field change starts the count again,
+    /// so switching the organization keeps the repository *name* on screen but nothing is queried
+    /// for it until the person confirms it under the new owner.
+    @Published private(set) var confirmedMilestoneRepository: String?
+
+    /// Whether the draft's repository has been confirmed since it last changed. Until it has, the
+    /// milestone list and the number lookup stay silent: they would otherwise query a repository
+    /// mid-edit and answer for the owner the person just left.
+    var isMilestoneRepositoryConfirmed: Bool {
+        guard let editor, editor.kind == .milestone,
+              let confirmed = confirmedMilestoneRepository else { return false }
+        let current = editor.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard current.contains("/") else { return false }
+        return confirmed.compare(current, options: .caseInsensitive) == .orderedSame
+    }
+
+    /// Called when the Repository field is submitted or loses focus. A half-filled form (no
+    /// organization, or no repository name) confirms nothing.
+    func confirmMilestoneRepository() {
+        guard let editor, editor.kind == .milestone else { return }
+        let current = editor.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard current.contains("/"), RepositoryName.name(of: current).isEmpty == false else { return }
+        confirmedMilestoneRepository = current
+        resolveMilestoneIfNeeded()
+    }
+
+    // MARK: - Account directories
+
+    /// Reads the organizations the signed-in account belongs to. One request, asked for by the
+    /// person: typing in a field never reaches GitHub, and nothing is read on a keystroke.
+    func refreshDirectoryOrganizations() {
+        guard let directory, directory.isAvailable else { return }
+        directoryBusy = true
+        directoryNotice = nil
+        Task { @MainActor [weak self] in
+            let result = await directory.organizations()
+            guard let self else { return }
+            self.directoryBusy = false
+            switch result {
+            case .success(let names):
+                self.directoryNotice = names.isEmpty
+                    ? String(localized: "This account belongs to no organization.")
+                    : String(localized: "Read \(names.count) organization(s).")
+            case .failure(let failure):
+                // The field goes on offering what the app already knows, and goes on accepting
+                // anything typed: a failed read costs suggestions, never an edit.
+                self.directoryNotice = String(localized: "Could not read organizations: \(failure.message)")
+            }
+        }
+    }
+
+    /// Reads the open milestones of the repository this draft has settled on. Closed milestones
+    /// are never read: a view that keeps collecting pull requests cannot match them.
+    func refreshDirectoryMilestones() {
+        guard let directory, directory.isAvailable, let editor, editor.kind == .milestone else { return }
+        guard isMilestoneRepositoryConfirmed else {
+            directoryNotice = String(localized: "Confirm the repository before reading its milestones.")
+            return
+        }
+        let repo = editor.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+        directoryBusy = true
+        directoryNotice = nil
+        Task { @MainActor [weak self] in
+            let result = await directory.openMilestones(in: repo)
+            guard let self else { return }
+            self.directoryBusy = false
+            switch result {
+            case .success(let milestones):
+                self.directoryNotice = milestones.isEmpty
+                    ? String(localized: "\(repo) has no open milestone.")
+                    : String(localized: "Read \(milestones.count) open milestone(s) in \(repo).")
+            case .failure(let failure):
+                self.directoryNotice = String(localized: "Could not read \(repo)'s milestones: \(failure.message)")
+            }
+        }
+    }
+
+    /// What the session already knows for this account and this draft, shown without a request:
+    /// reopening the editor on a repository read a minute ago never reads it again.
+    private func restoreDirectoryCache(for draft: SavedViewDraft) {
+        guard let directory else { return }
+        // The organization list is read once per account per session, not once per keystroke and
+        // not once per editor: a person who never touches the button still gets a useful list. The
+        // answer for a different account does not count as "loaded", so switching accounts asks
+        // again the next time an editor opens.
+        if draft.kind == .milestone, !directory.current.organizationsLoaded {
+            refreshDirectoryOrganizations()
+        }
+    }
+
+    /// The one write path for both fields. Changing which repository the view names invalidates the
+    /// milestone chosen for the old one, so the editor drops it here rather than letting a stale
+    /// title sit under a repository it was never read in.
+    private func writeMilestoneRepo(_ repo: String, into draft: inout SavedViewDraft) {
+        let previous = draft.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+        let next = repo.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard previous.compare(next, options: .caseInsensitive) != .orderedSame else {
+            // Same repository, different capitalisation. The person typed it, so the text they
+            // typed is what the field keeps — but no milestone is invalidated, because nothing
+            // about which repository this is has changed.
+            if previous != next {
+                draft.milestoneRepo = next
+                editor = draft
+            }
+            return
+        }
+        // The repository text changed, so whatever was confirmed no longer describes this draft.
+        confirmedMilestoneRepository = nil
+        draft.milestoneRepo = next
+        if !previous.isEmpty {
+            draft.milestoneIdentifier = ""
+            draft.milestoneTitle = nil
+            draft.milestoneNumber = nil
+            draft.milestoneResolvedFor = draft.currentMilestoneResolutionKey
+            milestoneLookupTask?.cancel()
+            milestoneLookupTask = nil
+            milestoneLookup = .idle
+        }
+        editor = draft
+        refreshEditorIssues()
     }
 
     /// What the milestone-number lookup is doing, shown beside the field it belongs to.
@@ -1658,6 +2671,19 @@ final class SettingsViewsModel: ObservableObject {
     @Published private(set) var milestoneLookup: MilestoneLookup = .idle
     private var milestoneLookupTask: Task<Void, Never>?
 
+    /// Where the Organization and Milestone fields can read the account's real directories from.
+    /// Nil means this build cannot, and both fields keep their local list and stay free text.
+    private let directory: InputDirectory?
+
+    /// One sentence about the last directory read, shown beside the button that asked for it.
+    @Published private(set) var directoryNotice: String?
+    @Published private(set) var directoryBusy = false
+    /// Organizations the account belongs to, as of the last successful read.
+
+    /// Whether this build can read directories at all, so the page can leave the button out
+    /// instead of showing one that does nothing.
+    var canRefreshDirectories: Bool { directory?.isAvailable == true }
+
     /// The profile this editor writes to, named for the page header (errata (b)).
     ///
     /// Read from `store.editingProfileID` — the same pinned id the write path uses — so the label
@@ -1665,18 +2691,29 @@ final class SettingsViewsModel: ObservableObject {
     /// Nil when the store does not edit a named profile (the legacy single-file store).
     var editingProfileTitle: String? { store.editingProfileName }
 
+    /// The id of the profile this draft writes to, from the same pinned store the write uses.
+    /// Team Ops' apply request names a profile, and the page has to know whether this draft is it.
+    var editingProfileID: String? { store.editingProfileID }
+
     init(
         store: (any ViewsCatalogStore)? = nil,
         previewProvider: PreviewProvider? = nil,
         milestoneResolver: MilestoneResolver? = nil,
         milestoneSuggestions: MilestoneSuggestionProvider? = nil,
+        milestoneOrganizations: OrganizationSuggestionProvider? = nil,
+        milestoneRepositories: RepositorySuggestionProvider? = nil,
+        directory: InputDirectory? = nil,
+        profileID: String? = nil,
         onSaved: (() -> Void)? = nil
     ) {
-        self.store = store ?? Self.defaultStore()
+        self.store = store ?? Self.defaultStore(profileID: profileID)
         // An explicitly requested Debug fixture takes precedence over the wired app provider.
         self.previewProvider = Self.fixturePreviewProvider() ?? previewProvider
         self.milestoneResolver = milestoneResolver
         self.milestoneSuggestionProvider = Self.fixtureMilestoneSuggestionProvider() ?? milestoneSuggestions
+        self.organizationSuggestionProvider = Self.fixtureOrganizationSuggestionProvider() ?? milestoneOrganizations
+        self.repositorySuggestionProvider = Self.fixtureRepositorySuggestionProvider() ?? milestoneRepositories
+        self.directory = directory
         self.onSaved = onSaved
         reload()
     }
@@ -1686,7 +2723,7 @@ final class SettingsViewsModel: ObservableObject {
     private static func fixturePreviewProvider() -> PreviewProvider? {
         #if DEBUG
         if let mode = ProcessInfo.processInfo.environment["GHPR_VIEWS_PREVIEW_FIXTURE"], !mode.isEmpty {
-            return { definition, _ in SettingsPreviewFixture.preview(mode: mode, for: definition) }
+            return { definition, _, _ in SettingsPreviewFixture.preview(mode: mode, for: definition) }
         }
         #endif
         return nil
@@ -1714,20 +2751,59 @@ final class SettingsViewsModel: ObservableObject {
         #endif
     }
 
+    /// A UI test can name the organizations its Repository field should narrow to, and the
+    /// repositories each one holds: `Kong=kong/kong,kong/insomnia;acme=acme/alpha`. Debug only;
+    /// it exists so a smoke test can watch the cascade with no snapshot and no network.
+    private static func fixtureOrganizationSuggestionProvider() -> OrganizationSuggestionProvider? {
+        #if DEBUG
+        guard let raw = ProcessInfo.processInfo.environment["GHPR_VIEWS_MILESTONE_REPOSITIONS"],
+              !raw.isEmpty else { return nil }
+        let organizations = raw.split(separator: ";").compactMap { entry -> String? in
+            entry.split(separator: "=", maxSplits: 1).first.map(String.init)
+        }
+        return { CandidateMatching.deduplicated(organizations) }
+        #else
+        return nil
+        #endif
+    }
+
+    private static func fixtureRepositorySuggestionProvider() -> RepositorySuggestionProvider? {
+        #if DEBUG
+        guard let raw = ProcessInfo.processInfo.environment["GHPR_VIEWS_MILESTONE_REPOSITIONS"],
+              !raw.isEmpty else { return nil }
+        var byOrganization: [String: [String]] = [:]
+        for entry in raw.split(separator: ";") {
+            let halves = entry.split(separator: "=", maxSplits: 1)
+            guard halves.count == 2 else { continue }
+            byOrganization[halves[0].lowercased()] = halves[1].split(separator: ",").map(String.init)
+        }
+        return { organization in
+            byOrganization[organization.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()] ?? []
+        }
+        #else
+        return nil
+        #endif
+    }
+
     /// A UI test points `GHPR_VIEWS_DIR` at a temporary directory so a save never
     /// touches the real `views.json`; the shipped build always uses the default.
     ///
     /// The shipped editor writes the profile's `views[]` in `profiles.json`. The profile the
     /// editor was opened for is pinned here, at open time, so a Save after switching to another
     /// profile still writes the profile the draft was edited under, not the one active at Save.
-    private static func defaultStore() -> any ViewsCatalogStore {
+    private static func defaultStore(profileID: String?) -> any ViewsCatalogStore {
         #if DEBUG
         if let path = ProcessInfo.processInfo.environment["GHPR_VIEWS_DIR"], !path.isEmpty {
             return SavedViewsStore(directory: URL(fileURLWithPath: path, isDirectory: true))
         }
+        if let path = ProcessInfo.processInfo.environment["GHPR_PROFILES_DIR"], !path.isEmpty {
+            let profileStore = ProfileStore(directory: URL(fileURLWithPath: path, isDirectory: true))
+            let pinned = profileID ?? profileStore.snapshot().document.activeProfileID
+            return ProfileViewsStore(store: profileStore, profileID: { pinned })
+        }
         #endif
         let profileStore = ProfileStore()
-        let pinned = profileStore.snapshot().document.activeProfileID
+        let pinned = profileID ?? profileStore.snapshot().document.activeProfileID
         return ProfileViewsStore(store: profileStore, profileID: { pinned })
     }
 
@@ -1739,7 +2815,7 @@ final class SettingsViewsModel: ObservableObject {
 
     /// The one sentence a refused save uses, whichever page noticed: the draft describes a file
     /// that has since moved, and the way out is the same either way.
-    static let staleDraftMessage = "The saved views changed elsewhere; reload before saving your edits."
+    static let staleDraftMessage = String(localized: "The saved views changed elsewhere; reload before saving your edits.")
 
     /// What the window's single Save can do with this page.
     enum WindowDraft: Equatable {
@@ -1759,6 +2835,10 @@ final class SettingsViewsModel: ObservableObject {
     /// keeps the whole click from writing anything.
     func windowDraft() -> WindowDraft {
         guard !(isReadOnly && hasChanges) else { return .refused }
+        if let sentence = Self.refreshPolicyRefusal(for: draft, against: saved) {
+            report(sentence)
+            return .refused
+        }
         commitEditing()
         guard editor == nil else { return .refused }
         guard hasChanges else { return .nothingToSave }
@@ -1767,6 +2847,24 @@ final class SettingsViewsModel: ObservableObject {
             views: draft,
             revision: baseRevision
         ))
+    }
+
+    /// One sentence for the first new or edited view whose refresh policy breaks the editor's
+    /// rules, or nil. A legacy file may already hold an out-of-bounds value; an untouched value
+    /// keeps saving other fields, while anything introduced or changed here is still refused.
+    static func refreshPolicyRefusal(
+        for views: [SavedViewDefinition],
+        against saved: [SavedViewDefinition]
+    ) -> String? {
+        for view in views {
+            if saved.first(where: { $0.id == view.id })?.refreshPolicy == view.refreshPolicy {
+                continue
+            }
+            if let issue = view.refreshPolicy.validationIssues.first {
+                return String(localized: "Cannot save \(view.name): \(issue.message)")
+            }
+        }
+        return nil
     }
 
     /// Takes the catalog the window's transaction wrote, and the revision that transaction
@@ -1826,6 +2924,10 @@ final class SettingsViewsModel: ObservableObject {
     func saveNow() -> Bool {
         // A read-only file was never writable, so "saved" would be a lie even though nothing threw.
         guard !(isReadOnly && hasChanges) else { return false }
+        if let sentence = Self.refreshPolicyRefusal(for: draft, against: saved) {
+            errorMessage = sentence
+            return false
+        }
         commitEditing()
         // A refused edit leaves an open editor behind: that is a failed save, not a silent one.
         guard editor == nil else { return false }
@@ -1861,6 +2963,31 @@ final class SettingsViewsModel: ObservableObject {
     func cancel() {
         draft = saved
         errorMessage = nil
+    }
+
+    /// What the store can say about the profile this draft writes to, for choosing a preset.
+    var recommendedViewsContext: RecommendedViews.Context? { store.editingProfileContext }
+
+    /// Pins the recommended views for the editing profile's kind, changing only the draft. The
+    /// 400pt preview reads the same draft, Cancel restores the saved catalog, and nothing reaches
+    /// the store until Save — the same path every other edit on this page takes.
+    @discardableResult
+    func applyRecommendedViews(
+        preset requestedPreset: RecommendedViews.Preset? = nil,
+        context suppliedContext: RecommendedViews.Context? = nil
+    ) -> Bool {
+        guard !isReadOnly else { return false }
+        let context = suppliedContext ?? store.editingProfileContext
+        let preset = requestedPreset ?? context?.preset ?? .personal
+        let next = RecommendedViews.applying(
+            to: draft,
+            preset: preset,
+            defaults: context?.defaultBlockerRules ?? BlockerRules(),
+            teamScope: context?.teamScope
+        )
+        guard next != draft else { return false }
+        draft = next
+        return true
     }
 
     /// Throws away everything the page is holding, not just the list: an open editor, the slot a
@@ -1904,6 +3031,13 @@ final class SettingsViewsModel: ObservableObject {
         draft[index].display.pinned.toggle()
     }
 
+    /// Changes one view's refresh policy in the draft the Views page and the window Save share.
+    /// Nothing reaches the file until Save, and the policy rules are checked on that path.
+    func updateRefreshPolicy(_ id: String, _ change: (inout ViewRefreshPolicy) -> Void) {
+        guard let index = draft.firstIndex(where: { $0.id == id }) else { return }
+        change(&draft[index].refreshPolicy)
+    }
+
     func rename(_ id: String, to name: String) {
         guard let index = draft.firstIndex(where: { $0.id == id }), !draft[index].isBuiltin else { return }
         draft[index].name = name
@@ -1943,6 +3077,11 @@ final class SettingsViewsModel: ObservableObject {
         milestoneLookup = Self.milestoneLookupState(for: draft)
         milestoneLookupTask?.cancel()
         milestoneLookupTask = nil
+        // A repository that came from the saved file is one the person already chose; only a change
+        // made in this editor has to be confirmed again.
+        let savedRepository = draft.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+        confirmedMilestoneRepository = savedRepository.contains("/") ? savedRepository : nil
+        restoreDirectoryCache(for: draft)
         // The previous draft's preview verdict does not carry over: this editor may be for a view
         // whose profile is perfectly fine, and the notice says otherwise.
         previewTargetMissing = false
@@ -1954,6 +3093,7 @@ final class SettingsViewsModel: ObservableObject {
         milestoneLookupTask?.cancel()
         milestoneLookupTask = nil
         milestoneLookup = .idle
+        confirmedMilestoneRepository = nil
         editorIssues = []
         preview = nil
         previewNote = nil
@@ -2019,7 +3159,8 @@ final class SettingsViewsModel: ObservableObject {
         }
         previewUnavailable = false
         previewTargetMissing = false
-        guard let previewProvider, let evaluation = previewProvider(definition, pinned.rules) else {
+        guard let previewProvider,
+              let evaluation = previewProvider(definition, pinned.rules, store.editingProfileContext?.team) else {
             preview = nil
             previewNote = nil
             previewUnavailable = true
@@ -2038,14 +3179,14 @@ final class SettingsViewsModel: ObservableObject {
     /// number. The note says that instead of promising a total later.
     private static func previewNote(for preview: SavedViewDraftPreview, definition: SavedViewDefinition) -> String? {
         if !preview.isComplete {
-            return "This round did not read every open pull request, so the preview cannot give a total."
+            return String(localized: "This round did not read every open pull request, so the preview cannot give a total.")
         }
         if definition.kind == .milestone {
             if definition.source.milestone?.number == nil {
-                return "This view has no milestone number, so delivery progress is not counted. The list is filtered by milestone title."
+                return String(localized: "This view has no milestone number, so delivery progress is not counted. The list is filtered by milestone title.")
             }
             if preview.total == 0 {
-                return "No tracked pull request in this repository carries this milestone title this round."
+                return String(localized: "No tracked pull request in this repository carries this milestone title this round.")
             }
         }
         return nil
@@ -2083,7 +3224,7 @@ final class SettingsViewsModel: ObservableObject {
         guard let resolver = milestoneResolver else {
             milestoneLookup = .failed(
                 number,
-                message: "This build cannot look up milestone numbers. Type the milestone title instead."
+                message: String(localized: "This build cannot look up milestone numbers. Type the milestone title instead.")
             )
             return
         }
@@ -2091,7 +3232,7 @@ final class SettingsViewsModel: ObservableObject {
         guard repo.split(separator: "/").count == 2 else {
             milestoneLookup = .failed(
                 number,
-                message: "Enter the repository as owner/name before looking up milestone #\(number)."
+                message: String(localized: "Enter the repository as owner/name before looking up milestone #\(number).")
             )
             return
         }
@@ -2145,7 +3286,12 @@ final class SettingsViewsModel: ObservableObject {
         guard !trimmed.isEmpty else { return }
         current.milestoneIdentifier = trimmed
         current.milestoneTitle = trimmed
-        current.milestoneNumber = nil
+        // A suggestion read from GitHub brings its number with it, so picking one records both
+        // facts at once. A title that came from the collected pull requests has no number to add.
+        let repo = current.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+        current.milestoneNumber = directoryMilestones(for: repo)
+            .first { $0.title.compare(trimmed, options: .caseInsensitive) == .orderedSame }?
+            .number
         current.milestoneResolvedFor = SavedViewDraft.milestoneResolutionKey(
             repo: current.milestoneRepo,
             identifier: trimmed
@@ -2258,6 +3404,10 @@ final class SettingsViewsModel: ObservableObject {
     /// the draft stays on screen, so the user does not lose the edits they just made.
     func save() {
         guard !isReadOnly else { return }
+        if let sentence = Self.refreshPolicyRefusal(for: draft, against: saved) {
+            errorMessage = sentence
+            return
+        }
         let before = baseRevision
         do {
             let written = try store.applyViews(draft, expectedRevision: before)
@@ -2282,18 +3432,18 @@ final class SettingsViewsModel: ObservableObject {
         if let storeError = error as? SavedViewsStoreError {
             switch storeError {
             case .readOnly:
-                return "The saved views file was written by a newer version and is read-only."
+                return String(localized: "The saved views file was written by a newer version and is read-only.")
             case .lockUnavailable(let reason):
-                return "Could not lock the saved views file (\(reason)). Try again."
+                return String(localized: "Could not lock the saved views file (\(reason)). Try again.")
             case .fileUnreadable:
-                return "The saved views file exists but cannot be read, so it was left untouched."
+                return String(localized: "The saved views file exists but cannot be read, so it was left untouched.")
             case .invalidDraft(let violations):
                 return Self.sentence(for: violations)
             default:
-                return "Saving the views failed: \(storeError)"
+                return String(localized: "Saving the views failed: \(String(describing: storeError))")
             }
         }
-        return "Saving the views failed: \(error)"
+        return String(localized: "Saving the views failed: \(String(describing: error))")
     }
 
     /// Each violation already carries a stable case, so the sentence is built from those
@@ -2305,16 +3455,17 @@ final class SettingsViewsModel: ObservableObject {
         let reasons = violations.map { violation -> String in
             switch violation {
             case .missingName:
-                return "a view has no name"
+                return String(localized: "a view has no name")
             case .nameTooLong(let length):
-                return "a name is too long (\(length) characters)"
+                return String(localized: "a name is too long (\(length) characters)")
             case .invalidIdentifier(let identifier):
-                return "\"\(identifier)\" is not a valid identifier"
+                return String(localized: "\"\(identifier)\" is not a valid identifier")
             case .duplicateIdentifier(let identifier):
-                return "\"\(identifier)\" is used by two views"
+                return String(localized: "\"\(identifier)\" is used by two views")
             }
         }
-        return "Nothing was saved: " + Set(reasons).sorted().joined(separator: "; ") + "."
+        let list = Set(reasons).sorted().joined(separator: "; ")
+        return String(localized: "Nothing was saved: \(list).")
     }
 }
 
@@ -2380,6 +3531,16 @@ struct SettingsWindowSave {
                 }
             }
         }
+    }
+
+    /// Connects the Team page's committed-roster signal to the round push the window was given, so
+    /// saving the roster alone (or a sync that wrote it) recomputes Team Ops from the file's roster
+    /// right away. Assigning replaces any previous closure, so a second `onAppear` cannot stack.
+    static func installRosterRefresh(
+        team: SettingsTeamMembersModel,
+        onSavedViewsChanged: (() -> Void)?
+    ) {
+        team.onRosterCommitted = onSavedViewsChanged
     }
 
     /// Writes what the window's Save owns. Returns the page to land on when something refused, or
@@ -2496,90 +3657,109 @@ struct SettingsViewsSection: View {
     /// Owned by the Settings window, not by this page: a draft has to outlive a tab switch, and the
     /// window's own Save and close button have to reach the same model.
     @ObservedObject var model: SettingsViewsModel
+    var isProfileTransaction = false
+    var recommendedViewsContext: RecommendedViews.Context? = nil
 
+    @ViewBuilder
     var body: some View {
-        Section("Saved Views") {
+        if isProfileTransaction {
+            content
+        } else {
+            Section("Saved Views") {
+                content
+            }
+        }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 14) {
             if let title = model.editingProfileTitle {
-                // Says which profile a Save will reach. The editor is pinned to the profile it was
-                // opened under, so this must not follow the active profile.
                 Label("Editing profile: \(title)", systemImage: "person.crop.circle")
-                    .font(.callout)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("settings-views-editing-profile")
             }
             if model.isReadOnly {
                 Text("This file was written by a newer version of the app, so the views cannot be edited here.")
                     .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("settings-views-read-only")
             }
             if let problem = model.loadProblem, !model.isReadOnly {
                 Text("Started with the built-in views: \(problem)")
                     .foregroundStyle(.secondary)
-            }
-            pinnedPreview
-            // Templates are not views: dropping one on a slot opens the editor, and the slot
-            // stays free until a valid definition exists. They are never listed as views, so an
-            // unconfigured template can never reach the bar or the CLI.
-            HStack(spacing: 12) {
-                Label("Labels", systemImage: "tag").draggable(Self.templatePrefix + "label")
-                    .accessibilityIdentifier("settings-views-template-label")
-                Label("Milestone", systemImage: "flag").draggable(Self.templatePrefix + "milestone")
-                    .accessibilityIdentifier("settings-views-template-milestone")
-                Text("Drag a template onto a slot").font(.caption2).foregroundStyle(.secondary)
-            }
-            // Two pools: what the app ships, and what the user made. Dragging from either one is
-            // the same gesture, so both rows go through the same model calls as the buttons.
-            // Dropping a pinned view outside the preview takes it off the bar. The rail's cells
-            // start the drag with the view id, so this area only has to translate that id back
-            // into the slot it currently sits in — and the same `unpinSlot` the button uses.
-            HStack {
-                Image(systemName: "rectangle.slash")
-                Text("Drop a pinned view here to remove it from the menu bar")
-                    .font(.caption2)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(6)
-            .background(RoundedRectangle(cornerRadius: 6).strokeBorder(.secondary.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [4])))
-            .accessibilityIdentifier("settings-views-drop-out")
-            .dropDestination(for: String.self) { dropped, _ in
-                var removed = false
-                for payload in dropped {
-                    guard let id = SettingsViewsDrop.viewToUnpin(payload) else { continue }
-                    if let slot = model.draftSlots.slot(of: id) {
-                        model.unpinSlot(at: slot)
-                        removed = true
-                    }
-                }
-                return removed
+                    .accessibilityIdentifier("settings-views-load-problem")
             }
 
-            Text("Built-in Views").font(.caption).foregroundStyle(.secondary)
-                .accessibilityIdentifier("settings-views-pool-builtin")
-            ForEach(model.draft.filter(\.isBuiltin), id: \.id) { view in
-                row(view)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Menu Bar Preview")
+                        .font(.headline)
+                    Spacer(minLength: 8)
+                    Button("Apply Recommended Views") {
+                        if let recommendedViewsContext {
+                            model.applyRecommendedViews(context: recommendedViewsContext)
+                        } else {
+                            model.applyRecommendedViews()
+                        }
+                    }
+                    .disabled(model.isReadOnly)
+                    .help("Update this profile's draft with recommended menu bar views")
+                    .accessibilityIdentifier("settings-views-apply-recommended")
+                }
+                pinnedPreview
             }
-            Text("Custom Views").font(.caption).foregroundStyle(.secondary)
-                .accessibilityIdentifier("settings-views-pool-custom")
-            ForEach(model.draft.filter { !$0.isBuiltin }, id: \.id) { view in
-                row(view)
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Views Library")
+                        .font(.headline)
+                    Spacer(minLength: 8)
+                    Menu {
+                        Button {
+                            model.beginNewView(kind: .search)
+                        } label: {
+                            Label("New Search View", systemImage: "line.3.horizontal.decrease.circle")
+                        }
+                        .accessibilityIdentifier("settings-views-new-search")
+                        Button {
+                            model.beginNewView(kind: .milestone)
+                        } label: {
+                            Label("New Milestone View", systemImage: "flag")
+                        }
+                        .accessibilityIdentifier("settings-views-new-milestone")
+                    } label: {
+                        Label("New View…", systemImage: "plus")
+                    }
+                    .disabled(model.isReadOnly)
+                    .accessibilityIdentifier("settings-views-new-menu")
+                }
+
+                libraryGroup(
+                    title: "Built-in",
+                    emptyText: "No built-in views",
+                    identifier: "settings-views-pool-builtin",
+                    views: model.draft.filter(\.isBuiltin)
+                )
+                libraryGroup(
+                    title: "Custom",
+                    emptyText: "No custom views",
+                    identifier: "settings-views-pool-custom",
+                    views: model.draft.filter { !$0.isBuiltin }
+                )
             }
-            HStack {
-                Button("Save") { model.save() }
-                    .accessibilityIdentifier("settings-views-save")
-                    .disabled(!model.hasChanges || model.isReadOnly)
-                Button("Cancel") { model.cancel() }
-                    .accessibilityIdentifier("settings-views-cancel")
-                    .disabled(!model.hasChanges)
-                // The stale-save message asks the user to reload, so the page has to offer it:
-                // only this button throws the draft away, never the failure that reported it.
-                Button("Reload") { model.reload() }
-                    .help("Read the saved views again and discard the draft")
-                    .accessibilityIdentifier("settings-views-reload")
-            }
-            HStack {
-                Button("New Search View") { model.beginNewView(kind: .search) }
-                    .accessibilityIdentifier("settings-views-new-search")
-                Button("New Milestone View") { model.beginNewView(kind: .milestone) }
-                    .accessibilityIdentifier("settings-views-new-milestone")
+
+            if !isProfileTransaction {
+                HStack {
+                    Button("Save") { model.save() }
+                        .accessibilityIdentifier("settings-views-save")
+                        .disabled(!model.hasChanges || model.isReadOnly)
+                    Button("Cancel") { model.cancel() }
+                        .accessibilityIdentifier("settings-views-cancel")
+                        .disabled(!model.hasChanges)
+                    Button("Reload") { model.reload() }
+                        .help("Read the saved views again and discard the draft")
+                        .accessibilityIdentifier("settings-views-reload")
+                }
             }
             if let error = model.errorMessage {
                 Text(error).foregroundStyle(.red)
@@ -2587,92 +3767,172 @@ struct SettingsViewsSection: View {
             }
             if model.editor != nil {
                 SettingsViewEditor(model: model)
+                    .padding(.top, 2)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func libraryGroup(
+        title: LocalizedStringKey,
+        emptyText: LocalizedStringKey,
+        identifier: String,
+        views: [SavedViewDefinition]
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier(identifier)
+            if views.isEmpty {
+                Text(emptyText)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+            } else {
+                ForEach(views, id: \.id) { view in
+                    row(view)
+                }
             }
         }
     }
 
-    /// The menu bar as this draft would leave it. It draws the shared rail, so the page shows the
-    /// same four cells the bar will, and the shortcut it labels each cell with comes from the slot
-    /// the draft puts it in — the preview never registers a shortcut of its own.
+    /// Drop a pinned rail item here to remove it from the menu bar without changing library order.
+    private var unpinDropTarget: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "rectangle.slash")
+            Text("Drag a pinned view here to remove it from the menu bar")
+                .font(.caption)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+        .padding(.horizontal, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 7)
+                .strokeBorder(.secondary.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [4]))
+        )
+        .accessibilityIdentifier("settings-views-drop-out")
+        .dropDestination(for: String.self) { dropped, _ in
+            guard !model.isReadOnly else { return false }
+            var removed = false
+            for payload in dropped {
+                guard let id = SettingsViewsDrop.viewToUnpin(payload) else { continue }
+                if let slot = model.draftSlots.slot(of: id) {
+                    model.unpinSlot(at: slot)
+                    removed = true
+                }
+            }
+            return removed
+        }
+    }
+
+    private var sectionDescription: String {
+        model.isReadOnly
+            ? String(localized: "Views are read-only in this version.")
+            : String(localized: "Drag rows to reorder. Drag a view to the preview to pin it.")
+    }
+
+    private func ruleSummary(for view: SavedViewDefinition) -> String {
+        let kind: String
+        let rule: String
+        switch view.kind {
+        case .builtin:
+            kind = String(localized: "Built-in")
+            rule = builtinSummary(for: view)
+        case .search:
+            kind = view.scope == .teamImported ? String(localized: "Team search") : String(localized: "Search")
+            let query = view.source.query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            rule = query.isEmpty ? String(localized: "All open pull requests") : query
+        case .milestone:
+            kind = String(localized: "Milestone")
+            if let milestone = view.source.milestone {
+                rule = [milestone.repo, milestone.title].filter { !$0.isEmpty }.joined(separator: " · ")
+            } else {
+                rule = String(localized: "Milestone not configured")
+            }
+        }
+        return [kind, rule].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private func builtinSummary(for view: SavedViewDefinition) -> String {
+        switch view.id {
+        case BuiltinViews.authoredID: return String(localized: "Pull requests you opened")
+        case BuiltinViews.reviewRequestedID: return String(localized: "Waiting for your review")
+        case BuiltinViews.mentionsID: return String(localized: "Pull requests mentioning you")
+        case BuiltinViews.blockedID: return String(localized: "Pull requests with blockers")
+        case BuiltinViews.readyID: return String(localized: "Ready to merge")
+        case BuiltinViews.ciFailingID: return String(localized: "Pull requests with failing CI")
+        case BuiltinViews.unassignedID: return String(localized: "Team pull requests without an owner")
+        case BuiltinViews.draftsID: return String(localized: "Draft pull requests")
+        case BuiltinViews.milestonesID: return String(localized: "Open pull requests by milestone")
+        default: return view.scope == .teamImported ? String(localized: "Imported team view") : String(localized: "Built-in view")
+        }
+    }
+
+    /// The menu bar preview draws the same 400pt rail and draft drop model used by the app.
     private var pinnedPreview: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text("Menu bar").font(.caption).foregroundStyle(.secondary)
-                Text("Shortcuts take effect after saving").font(.caption2).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("settings-views-preview-note")
-            }
-            SavedViewsFilterRail(
-                items: railItems,
-                selection: nil,
-                isPreview: true,
-                isEnabled: !model.isReadOnly,
-                onSelect: { _ in },
-                onToggleNumber: { _ in },
-                keyHint: { id in
-                    // `slot(of:)` is zero-based while the keys are one-based: the fixed
-                    // whole-list cell in place 0 is ⌘1, so the number is the slot plus one.
-                    model.draftSlots.slot(of: id).map { $0 + 1 }
-                },
-                drag: RailDragSupport(
-                    canDrag: { index in index > 0 },
-                    payload: { index in
-                        let occupants = model.draftSlots.occupants
-                        guard index < occupants.count else { return "" }
-                        switch occupants[index] {
-                        // The bar says where the drag came from, so the drop never has to guess.
-                        // Through the encoder, so a cell dragged off the bar and a pool row
-                        // cannot drift into two different spellings of their origin.
-                        case .view(let id), .unknown(let id):
-                            return SavedViewsRail.DragPayload.encode(id, from: .bar)
-                        case .fixed, .empty: return ""
-                        }
+        VStack(alignment: .leading, spacing: 8) {
+            Text(sectionDescription)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("settings-views-preview-note")
+            HStack {
+                Spacer(minLength: 0)
+                SavedViewsFilterRail(
+                    items: railItems,
+                    selection: nil,
+                    isPreview: true,
+                    isEnabled: !model.isReadOnly,
+                    onSelect: { _ in },
+                    onToggleNumber: { _ in },
+                    keyHint: { id in
+                        model.draftSlots.slot(of: id).map { $0 + 1 }
                     },
-                    effect: { index, payload in
-                        // The rail draws exactly what the drop will do: one answer, two callers.
-                        if Self.templateKind(of: payload) != nil {
-                            return model.templateDropEffect(on: index)
+                    drag: RailDragSupport(
+                        canDrag: { index in index > 0 },
+                        payload: { index in
+                            let occupants = model.draftSlots.occupants
+                            guard index < occupants.count else { return "" }
+                            switch occupants[index] {
+                            case .view(let id), .unknown(let id):
+                                return SavedViewsRail.DragPayload.encode(id, from: .bar)
+                            case .fixed, .empty:
+                                return ""
+                            }
+                        },
+                        effect: { index, payload in
+                            let split = SavedViewsRail.DragPayload.split(payload)
+                            guard split.origin == .bar || split.origin == .pool else { return .none }
+                            return model.dropEffect(
+                                split.id,
+                                on: index,
+                                fromPool: split.origin == .pool
+                            )
+                        },
+                        drop: { index, payload in
+                            let split = SavedViewsRail.DragPayload.split(payload)
+                            guard split.origin == .bar || split.origin == .pool else { return false }
+                            return model.dropView(
+                                split.id,
+                                on: index,
+                                fromPool: split.origin == .pool
+                            )
                         }
-                        let split = SavedViewsRail.DragPayload.split(payload)
-                        guard split.origin == .bar || split.origin == .pool else { return .none }
-                        return model.dropEffect(
-                            split.id,
-                            on: index,
-                            fromPool: split.origin == .pool
-                        )
-                    },
-                    drop: { index, payload in
-                        // A template is not a view yet: it opens the editor and the slot stays
-                        // free until a valid definition exists. Everything else lands here.
-                        if let kind = Self.templateKind(of: payload) {
-                            guard model.templateDropEffect(on: index).changesAnything else { return false }
-                            model.beginNewView(kind: kind)
-                            model.pendingSlot = index
-                            model.templateRequestsOneLabel = (kind == .search && payload == Self.templatePrefix + "label")
-                            return true
-                        }
-                        let split = SavedViewsRail.DragPayload.split(payload)
-                        guard split.origin == .bar || split.origin == .pool else { return false }
-                        return model.dropView(split.id, on: index, fromPool: split.origin == .pool)
-                    }
+                    )
                 )
-            )
-            .frame(width: 400)
-            .accessibilityIdentifier("settings-views-preview")
+                .frame(width: 400)
+                .accessibilityIdentifier("settings-views-preview")
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity)
+            unpinDropTarget
         }
-    }
-
-    /// Encoding and decoding both live in the rail, so a payload written by the bar and read by
-    /// this page can never drift into two rules for what `template:` means.
-    static let templatePrefix = SavedViewsRail.DragPayload.encode("", from: .template)
-
-    /// The kind a dragged template starts, or nil when the payload names a real view.
-    static func templateKind(of payload: String) -> SavedViewKind? {
-        guard payload.hasPrefix(templatePrefix) else { return nil }
-        switch payload.dropFirst(templatePrefix.count) {
-        case "label": return .search
-        case "milestone": return .milestone
-        default: return nil
-        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            Color(nsColor: .underPageBackgroundColor),
+            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+        )
     }
 
     private var railItems: [SavedViewsRailItem] {
@@ -2697,13 +3957,20 @@ struct SettingsViewsSection: View {
         )
     }
 
+    private func pinTitle(_ view: SavedViewDefinition) -> LocalizedStringKey {
+        view.display.pinned ? "Unpin" : "Pin"
+    }
+
+    private func pinHelp(_ view: SavedViewDefinition) -> LocalizedStringKey {
+        view.display.pinned ? "Remove from the menu bar order" : "Pin to the menu bar order"
+    }
+
     @ViewBuilder
     private func row(_ view: SavedViewDefinition) -> some View {
         let shortcut = model.shortcuts[view.id]
+        let slot = model.draftSlots.slot(of: view.id)
         HStack(spacing: 8) {
-            // A visible handle: the row has been draggable for a while, but nothing on it said so.
-            // Six dots, laid out here rather than borrowed from a symbol, so the shape is the same
-            // on every macOS version.
+            // Six dots, laid out in SwiftUI so the grip keeps the same shape on every macOS version.
             VStack(spacing: 2) {
                 ForEach(0..<3, id: \.self) { _ in
                     HStack(spacing: 2) {
@@ -2719,29 +3986,62 @@ struct SettingsViewsSection: View {
             .accessibilityIdentifier("settings-view-grip-\(view.id)")
             Image(systemName: view.icon ?? "bookmark")
                 .foregroundStyle(.secondary)
-            if view.isBuiltin {
-                // Built-in titles are product names: the page renders the localisation key
-                // rather than the name stored in the file.
-                Text(LocalizedStringKey(view.titleKey ?? view.name))
-            } else {
-                TextField("Name", text: Binding(
-                    get: { model.draft.first { $0.id == view.id }?.name ?? view.name },
-                    set: { model.rename(view.id, to: $0) }
-                ))
-                .textFieldStyle(.plain)
-            }
-            Spacer()
-            if let shortcut {
-                Text("⌘\(shortcut)")
+                .frame(width: 18)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    if view.isBuiltin {
+                        // Built-in titles are product names: the page renders the localisation key
+                        // rather than the name stored in the file.
+                        Text(LocalizedStringKey(view.titleKey ?? view.name))
+                            .lineLimit(1)
+                    } else {
+                        TextField("Name", text: Binding(
+                            get: { model.draft.first { $0.id == view.id }?.name ?? view.name },
+                            set: { model.rename(view.id, to: $0) }
+                        ), prompt: Text("e.g. Release blockers"))
+                        .textFieldStyle(.plain)
+                        .lineLimit(1)
+                        .disabled(model.isReadOnly)
+                    }
+                    if let slot {
+                        Text("Slot \(slot + 1)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(
+                                Capsule().fill(Color.secondary.opacity(0.14))
+                            )
+                            .accessibilityIdentifier("settings-view-slot-\(view.id)")
+                    }
+                    if let shortcut {
+                        Text("⌘\(shortcut)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("settings-view-shortcut-\(view.id)")
+                    }
+                }
+                Text(ruleSummary(for: view))
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("settings-view-shortcut-\(view.id)")
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
-            Button(view.display.pinned ? "Unpin" : "Pin") { model.togglePin(view.id) }
-                .help(view.display.pinned ? "Remove from the menu bar order" : "Pin to the menu bar order")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer(minLength: 4)
+            Button(pinTitle(view)) { model.togglePin(view.id) }
+                .help(pinHelp(view))
+                .disabled(model.isReadOnly)
             Button { model.move(view.id, by: -1) } label: { Image(systemName: "chevron.up") }
                 .help("Move up")
+                .accessibilityLabel("Move \(view.name) up")
+                .accessibilityIdentifier("settings-view-move-up-\(view.id)")
+                .disabled(model.isReadOnly || model.draft.first?.id == view.id)
             Button { model.move(view.id, by: 1) } label: { Image(systemName: "chevron.down") }
                 .help("Move down")
+                .accessibilityLabel("Move \(view.name) down")
+                .accessibilityIdentifier("settings-view-move-down-\(view.id)")
+                .disabled(model.isReadOnly || model.draft.last?.id == view.id)
             if !view.isBuiltin {
                 // The editor is the only place a query or milestone can change, so a committed
                 // view needs a way back into it short of deleting and recreating the row.
@@ -2749,16 +4049,28 @@ struct SettingsViewsSection: View {
                     .help("Edit this view")
                     .accessibilityLabel("Edit \(view.name)")
                     .accessibilityIdentifier("settings-view-edit-\(view.id)")
+                    .disabled(model.isReadOnly)
                 Button { model.delete(view.id) } label: { Image(systemName: "trash") }
                     .help("Delete this view")
+                    .accessibilityLabel("Delete \(view.name)")
+                    .accessibilityIdentifier("settings-view-delete-\(view.id)")
+                    .disabled(model.isReadOnly)
             }
         }
+        .frame(height: 32)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor))
+        )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings-view-row-\(view.id)")
         // The origin in the payload marks this as a row being reordered, so the "drop here to
         // unpin" area can tell it apart from a cell dragged off the menu bar.
         .onDrag { NSItemProvider(object: SettingsViewsDrop.poolPayload(view.id) as NSString) }
         .dropDestination(for: String.self) { dropped, _ in
+            guard !model.isReadOnly else { return false }
             for payload in dropped {
                 guard let id = SettingsViewsDrop.viewToMove(payload) else { continue }
                 model.move(id, before: view.id)
@@ -2829,15 +4141,17 @@ private struct SettingsViewEditor: View {
     /// fields below it does, so the editor hands the field focus when it appears: the field
     /// the user came for is the field they type into.
     @FocusState private var nameHasFocus: Bool
-    /// Leaving the milestone field triggers its number lookup, so the person does not have to
-    /// discover that pressing Commit first is what starts it.
-    @FocusState private var milestoneHasFocus: Bool
-
     var body: some View {
         if let draft = model.editor {
             VStack(alignment: .leading, spacing: 16) {
-                Text(draft.existingID == nil ? "New view" : "Edit \(draft.existingID ?? "")")
-                    .font(.headline)
+                Group {
+                    if let existingID = draft.existingID {
+                        Text("Edit \(existingID)")
+                    } else {
+                        Text("New view")
+                    }
+                }
+                .font(.headline)
 
                 Text("Fields marked * are required.")
                     .font(.caption)
@@ -2881,27 +4195,113 @@ private struct SettingsViewEditor: View {
                            isOn: conditionsBinding(\.reviewRequestedFromViewer, fallback: false))
                         .accessibilityIdentifier("settings-view-editor-review-requested")
                 case .milestone:
+                    // Two fields, one stored fact: the binding is still `owner/name`. The
+                    // organization comes first because every list below it hangs off it, and the
+                    // repository field stays disabled until it is answered rather than offering
+                    // every repository the app has ever seen.
+                    fieldRow("Organization", required: true,
+                             hint: "Pick the organization first: the repository and milestone lists narrow to it.") {
+                        CandidateField(
+                            prompt: "org (e.g. Kong)",
+                            text: Binding(
+                                get: { model.milestoneOrganization },
+                                set: { model.setMilestoneOrganization($0) }
+                            ),
+                            candidates: model.milestoneOrganizationSuggestions,
+                            identifier: "settings-view-editor-milestone-org"
+                        )
+                    }
+                    // The list under the field is what the app has seen. This asks GitHub for the
+                    // organizations the account actually belongs to — once, when pressed, never on
+                    // a keystroke.
+                    if model.canRefreshDirectories {
+                        HStack(spacing: 8) {
+                            Button {
+                                model.refreshDirectoryOrganizations()
+                            } label: {
+                                Label("Refresh organizations", systemImage: "arrow.clockwise")
+                            }
+                            .controlSize(.small)
+                            .disabled(model.directoryBusy)
+                            .accessibilityIdentifier("settings-view-editor-milestone-refresh-orgs")
+                            Spacer(minLength: 0)
+                        }
+                    }
                     fieldRow("Repository", required: true) {
-                        TextField("owner/name", text: binding(\.milestoneRepo, fallback: ""))
-                            .textFieldStyle(.roundedBorder)
-                            .accessibilityIdentifier("settings-view-editor-milestone-repo")
+                        CandidateField(
+                            prompt: "repository (e.g. kong)",
+                            text: Binding(
+                                get: { model.milestoneRepositoryName },
+                                set: { model.setMilestoneRepositoryName($0) }
+                            ),
+                            candidates: model.milestoneRepositorySuggestions,
+                            identifier: "settings-view-editor-milestone-repo",
+                            isEnabled: !model.milestoneOrganization
+                                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                            disabledExplanation: "Choose an organization first.",
+                            submit: { model.confirmMilestoneRepository() },
+                            onChoose: { _ in model.confirmMilestoneRepository() },
+                            focusChanged: { focused in
+                                // Leaving the field is the person saying "this is the repository":
+                                // only then is it safe to offer or look up its milestones.
+                                guard !focused else { return }
+                                model.confirmMilestoneRepository()
+                            }
+                        )
                     }
                     // One field, because "which milestone" is one choice: GitHub's number and the
                     // title people know it by name the same thing, and asking for both invited a
                     // number to be typed into a text role (or the reverse).
                     fieldRow("Milestone (title or number)", required: true,
                              hint: "Type the milestone title, e.g. aigw-2.4.1, or GitHub's number, e.g. 42.") {
-                        TextField("aigw-2.4.1 or 42", text: binding(\.milestoneIdentifier, fallback: ""))
-                            .textFieldStyle(.roundedBorder)
-                            .focused($milestoneHasFocus)
-                            .accessibilityIdentifier("settings-view-editor-milestone")
-                            .onSubmit { model.resolveMilestoneIfNeeded() }
-                            .onChange(of: milestoneHasFocus) { focused in
-                                guard !focused else { return }
+                        CandidateField(
+                            prompt: "aigw-2.4.1 or 42",
+                            text: binding(\.milestoneIdentifier, fallback: ""),
+                            candidates: model.milestoneSuggestions,
+                            identifier: "settings-view-editor-milestone",
+                            isEnabled: !model.milestoneOrganization
+                                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                            disabledExplanation: "Choose an organization and repository first.",
+                            submit: {
+                                // The keyboard path only asks once the repository is the one the
+                                // person settled on; Save still resolves what the draft holds.
+                                guard model.isMilestoneRepositoryConfirmed else { return }
+                                model.resolveMilestoneIfNeeded()
+                            },
+                            // Picking a suggestion records that title. A title can be a year or a
+                            // build number ("2026"), and the Return path would read it as GitHub's
+                            // milestone number instead.
+                            onChoose: { title in model.chooseMilestoneSuggestion(title) },
+                            focusChanged: { focused in
+                                // Leaving the field starts the number lookup, so nobody has to
+                                // discover that pressing Commit first is what starts it.
+                                guard !focused, model.isMilestoneRepositoryConfirmed else { return }
                                 model.resolveMilestoneIfNeeded()
                             }
+                        )
                     }
                     milestoneLookupStatus
+                    if model.canRefreshDirectories {
+                        HStack(spacing: 8) {
+                            Button {
+                                model.refreshDirectoryMilestones()
+                            } label: {
+                                Label("Refresh open milestones", systemImage: "arrow.clockwise")
+                            }
+                            .controlSize(.small)
+                            .disabled(model.directoryBusy || !model.isMilestoneRepositoryConfirmed)
+                            .help("Reads this repository's open milestones. Closed milestones are never listed: a view keeps collecting new pull requests.")
+                            .accessibilityIdentifier("settings-view-editor-milestone-refresh")
+                            Spacer(minLength: 0)
+                        }
+                        if let notice = model.directoryNotice {
+                            Text(notice)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("settings-view-editor-milestone-directory-notice")
+                        }
+                    }
                     milestoneSuggestionRow
                     // "Count merged pull requests" and "Additional query" are not drawn: nothing in
                     // the local milestone filter reads them, so a control here would look like it
@@ -2958,7 +4358,7 @@ private struct SettingsViewEditor: View {
                                 : "settings-view-preview-incomplete")
                     }
                     ForEach(Array(preview.shown.enumerated()), id: \.offset) { index, pr in
-                        Text("\(pr.repository)#\(pr.number) \(pr.title)")
+                        Text(verbatim: "\(pr.repository)#\(pr.number) \(pr.title)")
                             .accessibilityIdentifier("settings-view-preview-row-\(index)")
                     }
                     // Fallback, not dead weight: a note exists for every incomplete answer today, so
@@ -2988,9 +4388,9 @@ private struct SettingsViewEditor: View {
     /// One labelled input. The border is the point: an unstyled field inside a Form reads as text
     /// on the page, so the person cannot see where typing goes or that a field is waiting for them.
     private func fieldRow<Content: View>(
-        _ label: String,
+        _ label: LocalizedStringKey,
         required: Bool = false,
-        hint: String? = nil,
+        hint: LocalizedStringKey? = nil,
         @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -3042,24 +4442,15 @@ private struct SettingsViewEditor: View {
         }
     }
 
-    /// Quick input: the titles this app has already seen in the repository the field names. It is
-    /// a shortcut, not a picker — the field still takes anything typed, and a repository with
-    /// nothing collected simply shows no suggestions.
+    /// Where the field's suggestions come from, in one sentence. It used to be a second copy of
+    /// the same titles as link buttons; now the field itself offers them, so only the provenance
+    /// stays — a repository with nothing collected simply shows no sentence.
     @ViewBuilder private var milestoneSuggestionRow: some View {
-        let suggestions = Array(model.milestoneSuggestions.prefix(8))
-        if !suggestions.isEmpty {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Seen in this repository's collected pull requests")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    ForEach(suggestions, id: \.self) { title in
-                        Button(title) { model.chooseMilestoneSuggestion(title) }
-                            .buttonStyle(.link)
-                            .accessibilityIdentifier("settings-view-editor-milestone-suggestion-\(title)")
-                    }
-                }
-            }
+        if !model.milestoneSuggestions.isEmpty {
+            Text("Suggestions come from this repository's collected pull requests.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("settings-view-editor-milestone-suggestion-source")
         }
     }
 

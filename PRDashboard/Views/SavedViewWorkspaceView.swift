@@ -1,6 +1,13 @@
 import AppKit
 import SwiftUI
 
+/// Navigation and actions the workspace hands to its content. Injected by the app so a view never
+/// reaches for a window or Settings store it does not own.
+struct SavedViewsWorkspaceActions {
+    var openProfileSettings: (ProfileSettingsIntent) -> Void = { _ in }
+    var performAllGuideAction: (AllGuideAction) -> Void = { _ in }
+}
+
 // MARK: - Saved Views E · the workspace window
 //
 // Native three columns: views on the left, the selected view's rows in the middle, and the row the
@@ -11,7 +18,10 @@ import SwiftUI
 
 struct SavedViewWorkspaceView: View {
     @ObservedObject var model: SavedViewWorkspaceModel
+    var actions: SavedViewsWorkspaceActions = SavedViewsWorkspaceActions()
     @State private var mode: Mode = .views
+    @State private var showingAll = false
+    @State private var milestoneCollapseState = MilestoneSectionCollapseState()
 
     /// The two things this window can show. Team Ops is offered only when the active profile has a
     /// team roster, so a personal profile never gets a tab that can only say "no team".
@@ -22,8 +32,9 @@ struct SavedViewWorkspaceView: View {
 
     /// The window shows whichever view the model's profile-scoped selection resolves to; opening it
     /// on a particular view is `SavedViewsWorkspaceWindow.show(viewID:)`'s job, not a private copy.
-    init(model: SavedViewWorkspaceModel) {
+    init(model: SavedViewWorkspaceModel, actions: SavedViewsWorkspaceActions = SavedViewsWorkspaceActions()) {
         self.model = model
+        self.actions = actions
     }
 
     var body: some View {
@@ -41,7 +52,13 @@ struct SavedViewWorkspaceView: View {
                 Divider()
             }
             if mode == .teamOps, model.hasTeamOps {
-                TeamOpsView(summary: model.teamOps(for: currentViewID))
+                TeamOpsView(
+                    summary: model.teamOps(for: currentViewID),
+                    setup: model.teamOpsSetup,
+                    onOpenTeamSettings: { actions.openProfileSettings(.editTeam) },
+                    onApplyTeamViews: { actions.openProfileSettings(.applyRecommendedViews) },
+                    onOpenViewsSettings: { actions.openProfileSettings(.editViews) }
+                )
                     .accessibilityIdentifier("workspace-team-ops")
             } else {
                 HSplitView {
@@ -73,9 +90,18 @@ struct SavedViewWorkspaceView: View {
 
     private var sidebar: some View {
         List(selection: Binding(
-            get: { model.workspaceSelection.viewID },
-            set: { model.selectWorkspace($0) }
+            get: { showingAll ? PinnedSlots.allID : model.workspaceSelection.viewID },
+            set: { viewID in
+                if viewID == PinnedSlots.allID {
+                    showingAll = true
+                } else {
+                    showingAll = false
+                    model.selectWorkspace(viewID)
+                }
+            }
         )) {
+            Text("All")
+                .tag(PinnedSlots.allID)
             ForEach(model.switcherItems(), id: \.viewID) { item in
                 HStack(spacing: 6) {
                     Text(item.name)
@@ -93,39 +119,131 @@ struct SavedViewWorkspaceView: View {
 
     // MARK: - Middle
 
+    @ViewBuilder
     private var rowsColumn: some View {
-        let columns = columns
-        let phase = columns?.phase ?? model.unevaluatedPhase
-        return Group {
-            switch phase {
-            case .notYetEvaluated:
-                statusMessage(Text("This view has not been read yet."))
-            case .loading:
-                statusMessage(Text("Loading…"))
-            case .failed(let reason):
-                statusMessage(Text("Could not load: \(reason)"))
-            case .membershipUnknown:
-                statusMessage(Text("This view's PRs are unknown right now"))
-            case .incomplete(let sources):
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Some sources were not read: \(sources.joined(separator: ", "))")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                    if let columns, !columns.rows.isEmpty {
-                        rowsList(columns.rows)
-                    } else {
-                        statusMessage(Text("No PRs in the data collected so far."))
-                    }
+        if showingAll {
+            if let overview = model.allOverview {
+                ScrollView {
+                    AllOverviewSectionsView(
+                        overview: overview,
+                        isCollapsed: { model.isAllSectionCollapsed($0) },
+                        toggleSection: { model.toggleAllSection($0) },
+                        openView: { viewID in
+                            showingAll = false
+                            model.selectWorkspace(viewID)
+                        },
+                        guideAction: actions.performAllGuideAction,
+                        rowContent: workspaceAllRow,
+                        milestoneRowContent: workspaceAllMilestoneRow
+                    )
+                    .padding(8)
                 }
-            case .ready:
-                if let columns, !columns.rows.isEmpty {
-                    rowsList(columns.rows)
+                .accessibilityIdentifier("workspace-all-overview")
+            } else {
+                statusMessage(Text("All has not been read yet"))
+            }
+        } else {
+            let columns = columns
+            let phase = columns?.phase ?? model.unevaluatedPhase
+            Group {
+                if currentViewID == BuiltinViews.milestonesID, phase.showsMilestoneSections {
+                    milestoneRows(model.milestones(for: currentViewID) ?? .empty, phase: phase)
                 } else {
-                    statusMessage(columns?.hasActiveFilter == true ? Text("No PRs match this filter") : Text("No PRs"))
+                    switch phase {
+                    case .notYetEvaluated:
+                        statusMessage(Text("This view has not been read yet."))
+                    case .loading:
+                        statusMessage(Text("Loading…"))
+                    case .failed(let reason):
+                        statusMessage(Text("Could not load: \(reason)"))
+                    case .membershipUnknown:
+                        statusMessage(Text("This view's PRs are unknown right now"))
+                    case .incomplete(let sources):
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Some sources were not read: \(sources.joined(separator: ", "))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 8)
+                            if let columns, !columns.rows.isEmpty {
+                                rowsList(columns.rows)
+                            } else {
+                                statusMessage(Text("No PRs in the data collected so far."))
+                            }
+                        }
+                    case .ready:
+                        if let columns, !columns.rows.isEmpty {
+                            rowsList(columns.rows)
+                        } else {
+                            statusMessage(columns?.hasActiveFilter == true ? Text("No PRs match this filter") : Text("No PRs"))
+                        }
+                    }
                 }
             }
         }
+    }
+
+    private func milestoneRows(_ data: MilestoneViewData, phase: SavedViewPhase) -> some View {
+        ScrollView {
+            MilestoneSectionsView(
+                data: data,
+                profileID: model.activeMilestoneProfileID,
+                collapseState: $milestoneCollapseState,
+                now: Date(),
+                isFilterActive: !model.milestoneFilter(for: currentViewID).isEmpty,
+                phase: phase,
+                rowContent: { row in AnyView(milestoneRowView(row)) }
+            )
+            .padding(8)
+        }
+    }
+
+    private func milestoneRowView(_ row: MilestoneRowViewData) -> some View {
+        let saved = row.savedViewRow
+        let open = { model.open(saved.ref, in: currentViewID) }
+        return Group {
+            if let pr = model.matchedMilestonePR(for: row.snapshot) {
+                PRRowView(pr: pr, onOpen: open, onOpenJira: { _ in }, onCopyURL: {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(saved.url.absoluteString, forType: .string)
+                }, isPinned: saved.isPinned, showJiraTicket: false,
+                savedViewBlockers: saved.blockers)
+            } else {
+                ExternalSavedPRRow(row: saved, onOpen: open)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("workspace-row-\(saved.ref.identifier)")
+    }
+
+    private func workspaceAllRow(_ row: SavedViewRow, viewID: String) -> AnyView {
+        let open = { model.open(row.ref, in: PinnedSlots.allID) }
+        if let pr = model.matchedPR(for: row) {
+            return AnyView(PRRowView(pr: pr, onOpen: open, onOpenJira: { _ in }, onCopyURL: {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(row.url.absoluteString, forType: .string)
+            }, isPinned: row.isPinned, showJiraTicket: false, savedViewBlockers: row.blockers)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("workspace-all-row-\(viewID)-\(row.ref.identifier)"))
+        }
+        return AnyView(ExternalSavedPRRow(row: row, onOpen: open)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("workspace-all-row-\(viewID)-\(row.ref.identifier)"))
+    }
+
+    private func workspaceAllMilestoneRow(_ row: MilestoneRowViewData) -> AnyView {
+        let saved = row.savedViewRow
+        let open = { model.open(saved.ref, in: PinnedSlots.allID) }
+        if let pr = model.matchedMilestonePR(for: row.snapshot) {
+            return AnyView(PRRowView(pr: pr, onOpen: open, onOpenJira: { _ in }, onCopyURL: {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(saved.url.absoluteString, forType: .string)
+            }, isPinned: saved.isPinned, showJiraTicket: false, savedViewBlockers: saved.blockers)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("workspace-all-milestone-row-\(saved.ref.identifier)"))
+        }
+        return AnyView(ExternalSavedPRRow(row: saved, onOpen: open)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("workspace-all-milestone-row-\(saved.ref.identifier)"))
     }
 
     private func rowsList(_ rows: [SavedViewRow]) -> some View {
@@ -156,8 +274,9 @@ struct SavedViewWorkspaceView: View {
     // MARK: - Right
 
     private var detailColumn: some View {
-        Group {
-            if let detail = columns?.detail {
+        let detail = showingAll ? model.allDetail : (columns?.detail ?? model.milestoneDetail(for: currentViewID))
+        return Group {
+            if let detail {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(detail.title)

@@ -52,17 +52,94 @@ final class SavedViewWorkspaceModel: ObservableObject {
         var syncOutcome: TeamSyncOutcome
         var now: Date
         var calendar: Calendar
+        /// The active profile's kind and views let Team Ops tell a team setup that is unfinished
+        /// from one that is complete but has no pull requests yet. Defaulted so fixtures that only
+        /// exercise the summary keep their shape.
+        var profileKind: ProfileKind = .team
+        var views: [SavedViewDefinition] = []
     }
 
     private var teamOpsRound: TeamOpsRound?
+    private var milestoneData: MilestoneViewData = .empty
+    private var milestoneProfileID: String = ""
+    /// Built by the app context from the same evaluation/milestone round as the panel. A provider
+    /// keeps the overview current when the shared filter, pin order, or profile changes.
+    var allOverviewProvider: (() -> AllOverview?)?
 
     /// Nil means the active profile is not a team profile (or no round has been handed over): the
     /// workspace then offers no Team Ops tab at all, rather than an empty team.
     var hasTeamOps: Bool { teamOpsRound != nil }
 
+    /// The two setup steps and data state for the active team profile, or nil when there is no
+    /// team round (which is also how a personal profile never sees a Team guide).
+    var teamOpsSetup: TeamOpsSetup? {
+        guard let round = teamOpsRound else { return nil }
+        return TeamOpsSetup.resolve(
+            profileKind: round.profileKind,
+            teamContext: round.teamContext,
+            views: round.views,
+            syncOutcome: round.syncOutcome,
+            openSetComplete: round.openSetComplete,
+            allPRs: round.allPRs,
+            now: round.now
+        )
+    }
+
     func setTeamOpsRound(_ round: TeamOpsRound?) {
         teamOpsRound = round
         revision &+= 1
+    }
+
+    /// This round's Milestones sections, already scoped to the profile they were built for.
+    ///
+    /// A profile switch clears them before the new round arrives (`SavedViewsAppContext`), so the
+    /// window never shows the previous profile's milestones while the next round is in flight.
+    func setMilestones(_ data: MilestoneViewData, profileID: String) {
+        milestoneData = data
+        milestoneProfileID = profileID
+        revision &+= 1
+    }
+
+    var activeMilestoneProfileID: String { milestoneProfileID }
+
+    /// The Milestones view's sections with this surface's stored quick filter applied.
+    ///
+    /// The filter is read at call time and never written back into the round: clearing it restores
+    /// every section's rows. Other views have no sections here and answer `nil`.
+    func milestones(for viewID: String) -> MilestoneViewData? {
+        guard viewID == BuiltinViews.milestonesID else { return nil }
+        return milestoneData.filtered(
+            by: coordinator.filter(for: viewID),
+            pinOrder: coordinator.pinOrder(for: viewID)
+        )
+    }
+
+    func milestoneFilter(for viewID: String) -> SavedViewQuickFilter {
+        coordinator.filter(for: viewID)
+    }
+
+    /// The opened row in the Milestones view, resolved from the same filtered sections the column
+    /// draws. A row filtered out or no longer in the round closes the detail just like a flat view.
+    func milestoneDetail(for viewID: String) -> SavedViewRow? {
+        guard let ref = openRow[viewID],
+              let data = milestones(for: viewID) else { return nil }
+        for section in data.sections {
+            if let row = section.rows.first(where: { $0.savedViewRow.ref == ref }) {
+                return row.savedViewRow
+            }
+        }
+        return nil
+    }
+
+    /// The row open in the All overview, found in this round's section rows. If a filter, a refresh,
+    /// or a profile switch removes it from All, the detail column closes instead of holding stale
+    /// row data.
+    var allDetail: SavedViewRow? {
+        guard let ref = openRow[PinnedSlots.allID],
+              let overview = allOverview else { return nil }
+        return overview.sections.lazy
+            .flatMap(\.rows)
+            .first { $0.ref == ref }
     }
 
     /// One view's Team Ops: the cards and standup buckets follow that view's rows — its filter hit
@@ -106,6 +183,16 @@ final class SavedViewWorkspaceModel: ObservableObject {
     /// new profile's view (or a visible fallback) instead of asking for a view that profile lacks.
     var workspaceSelection: SavedViewSelection { coordinator.workspaceSelection }
 
+    var allOverview: AllOverview? { allOverviewProvider?() }
+
+    func isAllSectionCollapsed(_ viewID: String) -> Bool {
+        coordinator.isAllSectionCollapsed(viewID)
+    }
+
+    func toggleAllSection(_ viewID: String) {
+        coordinator.toggleAllSection(viewID)
+    }
+
     /// Select a view for the workspace in the active profile.
     func selectWorkspace(_ viewID: String?) { coordinator.selectWorkspace(viewID) }
 
@@ -135,6 +222,13 @@ final class SavedViewWorkspaceModel: ObservableObject {
     /// the card as not-collected rather than as a verdict.
     func matchedPR(for row: SavedViewRow) -> PullRequest? {
         rowIndex?.pullRequest(repository: row.ref.repository, number: row.ref.number)
+    }
+
+    /// The pull request behind a Milestones row's winning observation, or nil when this round did
+    /// not carry that exact observation. The shared lookup keeps the last copy per key, which can be
+    /// older than the observation the sections chose.
+    func matchedMilestonePR(for snapshot: LocalPRSnapshot) -> PullRequest? {
+        rowIndex?.pullRequest(matching: snapshot)
     }
 
     func roundDidChange() {

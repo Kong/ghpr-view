@@ -35,7 +35,7 @@ final class ProfileProtocolTests: XCTestCase {
             Set(profile),
             [
                 .profilesList, .profileUse,
-                .profileCreate, .profileUpdate, .profileImport, .profileExport,
+                .profileCreate, .profileUpdate, .profileImport, .profileExport, .profileApply,
             ]
         )
         XCTAssertEqual(Set(team), [.teamLoad, .teamBottlenecks])
@@ -217,7 +217,7 @@ final class ProfileProtocolTests: XCTestCase {
     /// the partition check.
     private static let profileAndTeamCommands: [LocalAPICommand] = [
         .profilesList, .profileUse,
-        .profileCreate, .profileUpdate, .profileImport, .profileExport,
+        .profileCreate, .profileUpdate, .profileImport, .profileExport, .profileApply,
         .teamLoad, .teamBottlenecks,
     ]
 

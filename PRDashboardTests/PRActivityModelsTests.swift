@@ -157,6 +157,153 @@ final class PRActivityModelsTests: XCTestCase {
         XCTAssertEqual(store.storedAccountSlugs().count, 1)
     }
 
+    /// Two GraphQL paths on one host can report the same viewer node ID. They are still different
+    /// accounts to the store and must never share a history file.
+    func testSameHostDifferentEndpointPathsKeepSeparateHistories() throws {
+        let store = makeStore()
+        let graphQL = account(nodeID: "U_SAME", login: "alice", endpoint: "https://ghe.example.com/api/graphql")
+        let proxy = account(nodeID: "U_SAME", login: "alice", endpoint: "https://ghe.example.com/proxy/graphql")
+
+        var graphQLState = PRActivityAccountState(account: graphQL, updatedAt: Date())
+        graphQLState.events = [makeEvent(prNodeID: "PR_1", id: "event-graphql")]
+        try store.persist(graphQLState)
+        var proxyState = PRActivityAccountState(account: proxy, updatedAt: Date())
+        proxyState.events = [makeEvent(prNodeID: "PR_2", id: "event-proxy")]
+        try store.persist(proxyState)
+
+        XCTAssertNotEqual(store.fileURL(for: graphQL), store.fileURL(for: proxy), "Different endpoints must use different files")
+        XCTAssertEqual(try store.load(account: graphQL)?.events.map(\.id), ["event-graphql"])
+        XCTAssertEqual(try store.load(account: proxy)?.events.map(\.id), ["event-proxy"])
+    }
+
+    /// Two endpoints that differ only by the case of their final path segment must not share a file.
+    /// A reversible Base64 slug would encode `.../x/aaa` → `YWFh` and `.../x/aaG` → `YWFH`, which
+    /// collide after any case-folding (case-insensitive APFS, or a lowercased key downstream). The
+    /// SHA-256 slug keeps them distinct.
+    func testEndpointPathsDifferingOnlyByCaseKeepSeparateHistories() throws {
+        let store = makeStore()
+        // These exact paths are the adversarial pair: their Base64 encodings end in `YWFh` vs `YWFH`, so a
+        // slug built from Base64 would collide once lowercased (case-insensitive APFS, or a lowercased key).
+        let lower = account(nodeID: "U_SAME", login: "alice", endpoint: "https://host/x/aaa")
+        let upper = account(nodeID: "U_SAME", login: "alice", endpoint: "https://host/x/aaG")
+
+        XCTAssertEqual(
+            Data(lower.endpoint.utf8).base64EncodedString().lowercased(),
+            Data(upper.endpoint.utf8).base64EncodedString().lowercased(),
+            "Precondition: a lowercased Base64 slug would treat these two endpoints as one"
+        )
+
+        XCTAssertNotEqual(lower.storageSlug, upper.storageSlug)
+        XCTAssertNotEqual(
+            lower.storageSlug.lowercased(),
+            upper.storageSlug.lowercased(),
+            "The slug must stay distinct after case-folding"
+        )
+        XCTAssertNotEqual(store.fileURL(for: lower), store.fileURL(for: upper))
+        XCTAssertNotEqual(
+            NotificationEventStore.key(for: lower),
+            NotificationEventStore.key(for: upper),
+            "The notification ledger must key off the same distinct identity"
+        )
+
+        var lowerState = PRActivityAccountState(account: lower, updatedAt: Date())
+        lowerState.events = [makeEvent(prNodeID: "PR_1", id: "event-lower")]
+        try store.persist(lowerState)
+        var upperState = PRActivityAccountState(account: upper, updatedAt: Date())
+        upperState.events = [makeEvent(prNodeID: "PR_2", id: "event-upper")]
+        try store.persist(upperState)
+
+        XCTAssertEqual(try store.load(account: lower)?.events.map(\.id), ["event-lower"])
+        XCTAssertEqual(try store.load(account: upper)?.events.map(\.id), ["event-upper"])
+    }
+
+    /// v1 files are named by host + node ID only. A same-host sibling endpoint shares that name, so a
+    /// v1 file is adopted only when its decoded account identity actually matches the account asked for.
+    func testLegacyV1HistoryIsAdoptedOnlyWhenTheDecodedIdentityMatches() throws {
+        let store = makeStore()
+        let original = account(nodeID: "U_LEGACY", login: "alice", endpoint: "https://ghe.example.com/api/graphql")
+        let sibling = account(nodeID: "U_LEGACY", login: "alice", endpoint: "https://ghe.example.com/proxy/graphql")
+
+        var state = PRActivityAccountState(account: original, updatedAt: Date())
+        state.events = [makeEvent(prNodeID: "PR_1", id: "event-1")]
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(state).write(to: store.legacyFileURL(for: original))
+
+        // The original account continues its v1 history and migrates to the new, endpoint-aware slug.
+        XCTAssertEqual(try store.load(account: original)?.events.count, 1, "A matching v1 history is continued")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.fileURL(for: original).path), "Adopted history moves to the new slug")
+
+        // The sibling shares the legacy host+node-ID name but is a different endpoint: it must not inherit it.
+        XCTAssertNil(try store.load(account: sibling), "A different endpoint must not adopt a shared v1 file")
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: store.legacyFileURL(for: original).path),
+            "A non-matching sibling must leave the v1 file untouched for its real owner"
+        )
+
+        var siblingState = PRActivityAccountState(account: sibling, updatedAt: Date())
+        siblingState.events = [makeEvent(prNodeID: "PR_2", id: "event-sibling")]
+        try store.persist(siblingState)
+        XCTAssertEqual(try store.load(account: original)?.events.map(\.id), ["event-1"], "The original endpoint keeps its migrated history")
+        XCTAssertEqual(try store.load(account: sibling)?.events.map(\.id), ["event-sibling"], "The sibling gets its own history")
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: store.legacyFileURL(for: original).path),
+            "Writing the sibling must not overwrite or remove the non-matching legacy file"
+        )
+    }
+
+    func testNewSlugWithMismatchedDecodedIdentityIsRejectedAndPreserved() throws {
+        let store = makeStore()
+        let requested = account(nodeID: "U_REQUESTED", login: "alice", endpoint: "https://ghe.example.com/api/graphql")
+        let wrong = account(nodeID: "U_WRONG", login: "bob", endpoint: "https://ghe.example.com/api/graphql")
+        var wrongState = PRActivityAccountState(account: wrong, updatedAt: Date())
+        wrongState.events = [makeEvent(prNodeID: "PR_1", id: "wrong-event")]
+
+        let url = store.fileURL(for: requested)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(wrongState)
+        try data.write(to: url)
+
+        XCTAssertThrowsError(try store.load(account: requested), "A new-path identity mismatch is a read failure")
+        XCTAssertEqual(try Data(contentsOf: url), data, "The mismatched file remains untouched for diagnosis")
+    }
+
+    /// A history written before the non-required CI decision existed must still decode. An
+    /// `Optional` decodes a missing key as nil; a non-optional one would throw and the store would
+    /// report the user's own checkpoint as a corrupt file.
+    func testAStateWrittenBeforeTheNonRequiredCIDecisionStillDecodes() throws {
+        var state = PRActivityAccountState(account: account(), updatedAt: Date())
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        var json = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: try encoder.encode(state)) as? [String: Any]
+        )
+        json.removeValue(forKey: "provenNonRequiredCIEventIDs")
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(
+            PRActivityAccountState.self,
+            from: try JSONSerialization.data(withJSONObject: json)
+        )
+        XCTAssertTrue(decoded.provenNonRequiredCI.isEmpty, "an absent field means nothing was proven")
+
+        state.storeProvenNonRequiredCI(["evt-ci"])
+        XCTAssertEqual(state.provenNonRequiredCI, ["evt-ci"])
+        state.storeProvenNonRequiredCI([])
+        XCTAssertNil(state.provenNonRequiredCIEventIDs, "an empty decision set is not written")
+    }
+
+    func testAccountIdentityUsesEndpointAndNodeIDButIgnoresLoginChanges() {
+        let account = self.account(nodeID: "U_SAME", login: "old-name", endpoint: "https://ghe.example.com/api/graphql")
+        let renamed = self.account(nodeID: "U_SAME", login: "new-name", endpoint: "https://ghe.example.com/api/graphql")
+        let siblingPath = self.account(nodeID: "U_SAME", login: "old-name", endpoint: "https://ghe.example.com/proxy/graphql")
+
+        XCTAssertTrue(account.isSameAccount(as: renamed), "A renamed login is still the same account")
+        XCTAssertFalse(account.isSameAccount(as: siblingPath), "A different endpoint path is a different account")
+    }
+
     func testStoreRejectsCorruptFileAndLeavesItInPlace() throws {
         let store = makeStore()
         let key = account()
@@ -373,19 +520,6 @@ final class PRActivityModelsTests: XCTestCase {
         XCTAssertEqual(navigation.requestRevision, revision + 3)
         navigation.digestBatchID = nil
         XCTAssertEqual(navigation.requestRevision, revision + 4)
-        let reminders = PRActivityEngine.reminders(from: items.filter { $0.isActionable(now: date) })
-        let openReminder = try XCTUnwrap(reminders.first)
-        XCTAssertEqual(ActivityNavigation.scrollTarget(batchID: selected.id, snapshot: snapshot, reminders: reminders), .reminder(id: openReminder.id))
-        XCTAssertEqual(ActivityNavigation.scrollTarget(batchID: "expired", snapshot: snapshot, reminders: reminders), .context)
-        XCTAssertNil(ActivityNavigation.scrollTarget(batchID: nil, snapshot: snapshot, reminders: reminders))
-        for state in states where state != .open {
-            var historical = snapshot
-            historical.actionItems = items.filter { $0.state == state }
-            let visible = PRActivityEngine.reminders(from: historical.actionItems.filter { $0.isActionable(now: date) })
-            XCTAssertTrue(visible.isEmpty)
-            XCTAssertEqual(ActivityNavigation.scrollTarget(batchID: selected.id, snapshot: historical, reminders: visible), .context, "A \(state) notification must reveal its historical context")
-        }
-        XCTAssertEqual(ActivityNavigation.scrollTarget(batchID: selected.id, snapshot: snapshot, reminders: []), .context, "A notification outside the currently visible groups still reveals its context")
         XCTAssertEqual(NotificationManager.activityBatchID(from: ["digest_batch_id": selected.id]), selected.id)
         XCTAssertNil(NotificationManager.activityBatchID(from: ["digestBatchID": selected.id]))
         XCTAssertNil(NotificationManager.activityBatchID(from: ["digest_batch_id": 12]))

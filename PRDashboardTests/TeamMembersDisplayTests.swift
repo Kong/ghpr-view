@@ -423,6 +423,72 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
         XCTAssertFalse(model.isRefreshing)
     }
 
+    func testASyncThatWroteTheRosterRecomputesTeamOps() async throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .githubTeam,
+            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+        ))], active: "team")
+        let model = model()
+        var pushes = 0
+        model.onRosterCommitted = { pushes += 1 }
+        model.refresher = { _ in .success(TeamRosterRefreshOutcome(memberCount: 2, revision: 7)) }
+
+        await model.refresh()
+
+        XCTAssertEqual(pushes, 1, "a sync that wrote the roster recomputes the round")
+    }
+
+    func testASyncThatWroteNothingDoesNotRecomputeTeamOps() async throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .githubTeam,
+            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+        ))], active: "team")
+        let model = model()
+        var pushes = 0
+        model.onRosterCommitted = { pushes += 1 }
+        model.refresher = { _ in .success(TeamRosterRefreshOutcome(memberCount: 2, revision: nil)) }
+
+        await model.refresh()
+
+        XCTAssertEqual(pushes, 0, "an unchanged roster moves nothing")
+        XCTAssertEqual(model.message, "Synced 2 members.")
+    }
+
+    func testASyncFailureThatRecordedItselfRecomputesTeamOps() async throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .githubTeam,
+            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+        ))], active: "team")
+        let model = model()
+        var pushes = 0
+        model.onRosterCommitted = { pushes += 1 }
+        model.refresher = { _ in
+            .failure(TeamRosterRefreshFailure("Could not read the team: offline", revision: 9))
+        }
+
+        await model.refresh()
+
+        XCTAssertEqual(pushes, 1, "a recorded failure is a write and shows up in the Workspace")
+        XCTAssertEqual(model.message, "Could not read the team: offline")
+    }
+
+    func testARefusedSyncFailureWritesNothingAndDoesNotRecompute() async throws {
+        try seed([profile(id: "team", name: "Gateway", context: TeamContext(
+            memberSource: .githubTeam,
+            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+        ))], active: "team")
+        let model = model()
+        var pushes = 0
+        model.onRosterCommitted = { pushes += 1 }
+        model.refresher = { _ in
+            .failure(TeamRosterRefreshFailure("The team configuration changed while the read was out; nothing was written."))
+        }
+
+        await model.refresh()
+
+        XCTAssertEqual(pushes, 0, "a refusal that wrote nothing changes nothing to recompute")
+    }
+
     func testARefreshAnswerThatLandedAfterAProfileSwitchIsNotShown() async throws {
         try seed([
             profile(id: "team-a", name: "Team A", context: TeamContext(

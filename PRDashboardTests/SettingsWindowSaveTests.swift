@@ -259,6 +259,44 @@ final class SettingsWindowSaveTests: XCTestCase {
         XCTAssertFalse(team.hasChanges)
     }
 
+    func testTeamOnlySaveRecomputesTeamOpsOnceFromTheCommittedRoster() throws {
+        let store = store()
+        try seed(into: store)
+        let team = rosterModel(store)
+        let views = catalogModel(store)
+        var pushes = 0
+        wire(views, team)
+        SettingsWindowSave.installRosterRefresh(team: team, onSavedViewsChanged: { pushes += 1 })
+        dirtRoster(team)
+
+        XCTAssertNil(SettingsWindowSave(views: views, team: team).run())
+
+        XCTAssertEqual(pushes, 1, "a Team-only save recomputes the round exactly once")
+        XCTAssertEqual(members(store, "team-kong"), ["ann", "bob"])
+    }
+
+    func testRefusedTeamSaveLeavesTheRoundAsItWas() throws {
+        let store = store()
+        try seed(into: store)
+        let team = rosterModel(store)
+        let views = catalogModel(store)
+        var pushes = 0
+        wire(views, team)
+        SettingsWindowSave.installRosterRefresh(team: team, onSavedViewsChanged: { pushes += 1 })
+        dirtRoster(team)
+        // Somebody else replaced the roster after this page loaded, so the save is refused.
+        let current = store.snapshot()
+        var document = current.document
+        let index = try XCTUnwrap(document.profiles.firstIndex { $0.id == "team-kong" })
+        document.profiles[index].teamContext?.members = [TeamMemberEntry(login: "zoe")]
+        _ = try store.applyProfiles(document, expectedRevision: current.revision)
+
+        XCTAssertEqual(SettingsWindowSave(views: views, team: team).run(), .team)
+
+        XCTAssertEqual(pushes, 0, "a refused save changes nothing to recompute")
+        XCTAssertEqual(team.message, SettingsTeamMembersModel.staleDraftMessage)
+    }
+
     func testBothPagesSaveInOneClickWithoutEitherLookingStale() throws {
         let store = store()
         try seed(into: store)

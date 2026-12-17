@@ -2902,6 +2902,80 @@ final class GitHubAPIClient: ObservableObject {
         return logins
     }
 
+    /// Every organization the signed-in account belongs to, paged.
+    ///
+    /// The Settings Organization field only *offers* these names — it stays free text — so a short
+    /// or failed answer costs a suggestion, never an edit.
+    func fetchOrganizationLogins() async throws -> [String] {
+        struct Organization: Decodable { let login: String }
+        return try await pagedREST(path: "/user/orgs") { (page: [Organization]) in page.map(\.login) }
+    }
+
+    /// Every team slug in one organization the signed-in account can see, paged.
+    func fetchTeamSlugs(org: String) async throws -> [String] {
+        struct Team: Decodable { let slug: String }
+        return try await pagedREST(path: "/orgs/\(org)/teams") { (page: [Team]) in page.map(\.slug) }
+    }
+
+    /// One repository's open milestones.
+    ///
+    /// Only `state=open` is read: a view that keeps collecting new pull requests can never start
+    /// matching against a closed milestone, so offering one would be an answer to another question.
+    func fetchOpenMilestones(repo: String) async throws -> [OpenMilestone] {
+        struct Milestone: Decodable {
+            let title: String
+            let number: Int
+        }
+        let parts = repo.split(separator: "/", maxSplits: 1)
+        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else {
+            throw APIError.unknown(String(localized: "A repository must be owner/name."))
+        }
+        return try await pagedREST(
+            path: "/repos/\(parts[0])/\(parts[1])/milestones",
+            query: [URLQueryItem(name: "state", value: "open")]
+        ) { (page: [Milestone]) in
+            page.map { OpenMilestone(title: $0.title, number: $0.number) }
+        }
+    }
+
+    /// One paged REST list, decoded per page and flattened by `transform`.
+    ///
+    /// GitHub caps a page at 100 entries, so a short page is the last one; ten pages is a ceiling
+    /// no list this app reads comes near, and it keeps a broken `Link` header from looping.
+    private func pagedREST<Item: Decodable, Value>(
+        path: String,
+        query: [URLQueryItem] = [],
+        transform: ([Item]) -> [Value]
+    ) async throws -> [Value] {
+        var values: [Value] = []
+        var page = 1
+        while page <= 10 {
+            var components = URLComponents()
+            components.scheme = "https"
+            components.host = "api.github.com"
+            components.path = path
+            components.queryItems = query + [
+                URLQueryItem(name: "per_page", value: "100"),
+                URLQueryItem(name: "page", value: String(page))
+            ]
+            guard let url = components.url else { throw APIError.unknown("unusable \(path) URL") }
+            let (data, response) = try await fetchREST(url)
+            guard response.statusCode == 200 else {
+                throw APIError.http(statusCode: response.statusCode)
+            }
+            let items: [Item]
+            do {
+                items = try JSONDecoder.githubDecoder.decode([Item].self, from: data)
+            } catch {
+                throw APIError.decoding(error)
+            }
+            values.append(contentsOf: transform(items))
+            if items.count < 100 { break }
+            page += 1
+        }
+        return values
+    }
+
     private func fetchREST(_ url: URL) async throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: url)
         let requestToken = currentToken()

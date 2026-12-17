@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 // MARK: - Account identity
@@ -30,8 +31,36 @@ struct MonitorAccountKey: Hashable, Codable {
 
     var displayName: String { login.isEmpty ? viewerNodeID : login }
 
-    /// Filesystem-safe, deterministic slug for the versioned store directory.
+    /// Two keys name the same account when their stable identity matches — normalized endpoint plus
+    /// viewer node ID. `login` is display-only and can be renamed or reused, so it is deliberately
+    /// excluded: comparing with `==` would treat a renamed login as a different account.
+    func isSameAccount(as other: MonitorAccountKey) -> Bool {
+        endpoint == other.endpoint && viewerNodeID == other.viewerNodeID
+    }
+
+    /// Fixed-length, case-canonical digest of the stable identity. Every account-scoped store — the
+    /// activity history files, the notification ledger, the mute records — keys off this one value, so
+    /// they can never disagree about which account a piece of state belongs to.
+    ///
+    /// It is a SHA-256 over an unambiguous encoding (endpoint, NUL, node ID), rendered as lowercase hex.
+    /// A reversible encoding such as Base64 is not safe: distinct paths can encode to strings that
+    /// differ only by letter case (`.../x/aaa` → `YWFh`, `.../x/aaG` → `YWFH`), which collide on a
+    /// case-insensitive filesystem and after any lowercase normalization downstream. Hashing also keeps
+    /// the name a fixed length so a long endpoint can never exceed the filename limit.
+    var identityDigest: String {
+        Self.sha256Hex("\(endpoint)\u{0}\(viewerNodeID)")
+    }
+
+    /// Filesystem-safe slug for the versioned store directory. It covers the full normalized endpoint,
+    /// not just the host: two GraphQL paths on the same host can report the same viewer node ID and must
+    /// not share one history file.
     var storageSlug: String {
+        "account-\(identityDigest)"
+    }
+
+    /// The slug v1 used — host plus node ID only. Kept so an existing history can be adopted when its
+    /// decoded account identity matches; never written to going forward.
+    var legacyStorageSlug: String {
         let host = URL(string: endpoint)?.host ?? "github.com"
         let safeHost = host.lowercased().map { character -> Character in
             character.isLetter || character.isNumber ? character : "_"
@@ -40,6 +69,14 @@ struct MonitorAccountKey: Hashable, Codable {
             character.isLetter || character.isNumber ? character : "_"
         }
         return "\(String(safeHost))-\(String(safeID))"
+    }
+
+    /// Lowercase hex of the SHA-256 digest. Fixed length, case-canonical, and collision-safe for any
+    /// pair of distinct inputs.
+    static func sha256Hex(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
     }
 }
 
@@ -351,6 +388,90 @@ struct MonitorCISnapshot: Codable, Equatable {
     /// The rollup's aggregate state, as GitHub reports it. Saved Views only uses it to
     /// fall back when requiredness is unknown; events and checkpoints ignore it.
     var rollupState: String?
+}
+
+// MARK: - CI requiredness for notification delivery
+
+/// What the rollup said about one failed check. Two values and no more, because "unknown" is the
+/// absence of a value: guessing either way is how a required failure gets silenced, or an optional one
+/// starts nagging. A rollup that omits `isRequired` is unknown even when it is `UNSTABLE` — that state
+/// describes the merge, not this check's requiredness.
+enum CIFailureRequiredness: Equatable, Sendable {
+    /// GitHub said the check is required. It stays deliverable.
+    case required
+    /// The rollup answered `isRequired: false` for this check.
+    case optional
+}
+
+enum CIFailureClassification {
+    /// Classifies one recorded CI failure against the capture the same pass already made for Saved
+    /// Views. This never issues a request: a missing or ambiguous capture is `nil` — unknown — and the
+    /// caller keeps the failure deliverable.
+    ///
+    /// The event names the check the monitor saw. A GraphQL check run or status context keeps its node
+    /// id (`check-…`, `status-…`), which is the rollup entry's own id.
+    ///
+    /// An Actions job carries `job-<REST job id>`, and that number is **not** a check-run id. The job
+    /// itself is read separately from the rollup and lives only in this pass's full `.ci` observation
+    /// (`observationChecks`); the Saved Views capture's `checks` hold just the standalone GraphQL checks
+    /// and statuses. So a job resolves in two hops — job id → that job's check-run id (parsed from its
+    /// `check_run_url`, the entry's `databaseID`) in the observation → the rollup entry with the same
+    /// check-run id for the same head in the capture — and any hop with zero or several candidates is
+    /// unknown, not a guess. `observationChecks` must be the same-round, same-head, complete `.ci`
+    /// observation for this pull request; a nil or mismatched head still leaves the answer unknown.
+    static func requiredness(
+        checkID: String?,
+        headOID: String?,
+        capture: MonitorCICapture?,
+        observationChecks: [MonitorCheckRun]?
+    ) -> CIFailureRequiredness? {
+        guard let capture,
+              let headOID, !headOID.isEmpty,
+              let captureHead = capture.headOID, !captureHead.isEmpty,
+              captureHead == headOID else { return nil }
+        let entries = capture.evaluationChecks.filter { entry in
+            guard let entryHead = entry.headOID else { return true }
+            return entryHead == headOID
+        }
+        let sameHeadChecks = (observationChecks ?? []).filter { check in
+            guard let checkHead = check.headOID else { return true }
+            return checkHead == headOID
+        }
+        guard let entry = matchedEntry(checkID: checkID, in: entries, observationChecks: sameHeadChecks) else { return nil }
+        switch entry.isRequired {
+        case .some(true):
+            return .required
+        case .some(false):
+            return .optional
+        case .none:
+            return nil
+        }
+    }
+
+    private static func matchedEntry(
+        checkID: String?,
+        in entries: [MonitorCheckRun],
+        observationChecks: [MonitorCheckRun]
+    ) -> MonitorCheckRun? {
+        guard let checkID, !checkID.isEmpty else { return nil }
+        if checkID.hasPrefix("job-") {
+            // First hop: `job-<REST job id>` names the job entry in the observation. Its `databaseID`
+            // is the check-run id parsed from that job's `check_run_url`.
+            let jobsByID = observationChecks.filter { $0.origin == .actionsJob && $0.id == checkID }
+            guard jobsByID.count == 1, let checkRunID = jobsByID[0].databaseID else { return nil }
+            // A re-run leaves several jobs pointing at one check run; then no job may borrow the entry
+            // because it could describe another attempt.
+            let claimants = observationChecks.filter { $0.origin == .actionsJob && $0.databaseID == checkRunID }
+            guard claimants.count == 1 else { return nil }
+            // Second hop: the rollup entry whose check-run id matches, for the same head. Only a check
+            // run: a status context that happened to carry the same number is a different kind of check
+            // and must not answer for the job.
+            let matches = entries.filter { $0.origin == .checkRun && $0.databaseID == checkRunID }
+            return matches.count == 1 ? matches[0] : nil
+        }
+        let matches = entries.filter { $0.id == checkID }
+        return matches.count == 1 ? matches[0] : nil
+    }
 }
 
 /// Result of acquiring one source: either a complete snapshot or an explicit reason
@@ -831,6 +952,23 @@ struct PRActivityAccountState: Codable, Equatable {
     var digest: DigestSchedulerState
     /// Coverage of the most recent discovery pass, keyed per origin search.
     var discoveryCoverage: MonitorDiscoveryCoverage?
+    /// Source events this account's own CI captures proved are non-required failures. Persisted so a
+    /// later batch, an automatic or manual retry, and a recovered pending batch all read the same
+    /// decision after the capture that proved it is gone. An event that was never proved simply stays
+    /// out of this set, which keeps it deliverable.
+    ///
+    /// Optional rather than an empty set so a history written before this field existed still decodes:
+    /// synthesized `Codable` decodes a missing key as nil for an `Optional`, and would throw — turning
+    /// every existing checkpoint into a "corrupt file" — for anything else.
+    var provenNonRequiredCIEventIDs: Set<String>?
+
+    /// The decisions, empty when the field predates this build.
+    var provenNonRequiredCI: Set<String> { provenNonRequiredCIEventIDs ?? [] }
+
+    /// Stores the decisions, writing "nothing proven" as nil so the file does not grow by an empty key.
+    mutating func storeProvenNonRequiredCI(_ ids: Set<String>) {
+        provenNonRequiredCIEventIDs = ids.isEmpty ? nil : ids
+    }
     /// Set once the first complete observation per PR has silently established a baseline.
     var hasEstablishedBaseline: Bool
     var updatedAt: Date
@@ -845,6 +983,7 @@ struct PRActivityAccountState: Codable, Equatable {
         self.actionItems = []
         self.digest = .empty
         self.discoveryCoverage = nil
+        self.provenNonRequiredCIEventIDs = nil
         self.hasEstablishedBaseline = false
         self.updatedAt = updatedAt
     }

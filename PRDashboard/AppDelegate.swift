@@ -1,5 +1,6 @@
 import Cocoa
 import Combine
+import CryptoKit
 import OSLog
 import SwiftUI
 
@@ -18,6 +19,33 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// and re-read for no reason.
     let profileStore = ProfileStore()
     private let savedViewUIStateStore = SavedViewUIStateStore()
+
+    /// The Organizations and Milestones a Settings field may merge into its own list. Session-scoped
+    /// and per account: nothing here is written to disk, and an answer for the account the person
+    /// left is dropped rather than shown under the account they are on now.
+    lazy var inputDirectory = InputDirectory(
+        readers: InputDirectory.Readers(
+            organizations: { [weak self] in
+                guard let client = self?.prManager?.apiClient else {
+                    throw InputDirectoryFailure("Sign in to GitHub to read organizations.")
+                }
+                return try await client.fetchOrganizationLogins()
+            },
+            teams: { [weak self] organization in
+                guard let client = self?.prManager?.apiClient else {
+                    throw InputDirectoryFailure("Sign in to GitHub to read teams.")
+                }
+                return try await client.fetchTeamSlugs(org: organization)
+            },
+            milestones: { [weak self] repository in
+                guard let client = self?.prManager?.apiClient else {
+                    throw InputDirectoryFailure("Sign in to GitHub to read milestones.")
+                }
+                return try await client.fetchOpenMilestones(repo: repository)
+            }
+        ),
+        scope: { [weak self] in self?.inputDirectoryScope() ?? "" }
+    )
 
     /// One roster fetch at a time: a refresh round can arrive while the previous fetch is still in
     /// flight, and two writes racing each other would only make one of them superseded.
@@ -208,6 +236,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             switch presentation {
             case .settings(let tab):
                 self.openSettingsWindow(viewModel: viewModel, tab: tab)
+            case .profileSettings(let intent):
+                self.openProfileSettingsWindow(viewModel: viewModel, intent: intent)
             case .jiraSetup(let context):
                 self.openJiraSetupWindow(context: context, viewModel: viewModel)
             case .workspace(let viewID):
@@ -328,7 +358,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return nil }
             return ProfileSwitchMenu.makeContent(model: self.profilePill) { [weak self] in
                 self?.statusBarController?.closeMenu()
-                self?.presentationCoordinator?.present(.settings(.profiles))
+                self?.presentationCoordinator?.present(.profileSettings(.manageProfiles))
             }
         }
         panelInteraction.onRequestClose = { [weak self] in
@@ -386,13 +416,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 )
                 let views: [SavedViewDefinition]
                 let readRules: BlockerRules
+                let readTeamContext: TeamContext?
                 switch scoped {
-                case .views(let value, let rules):
+                case .views(let value, let rules, let teamContext):
                     views = value
                     // The named profile's rules, not the active one's: a request may read a profile
                     // that is not active, and judging it by the active profile's defaults would
                     // report a different person's verdict.
                     readRules = rules
+                    readTeamContext = teamContext
                 case .refused(let refusal): return refusal
                 }
                 // One evaluation per request: the list and its digest must describe the same
@@ -422,6 +454,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                             snapshot: local,
                             viewer: local.auth.username.map { ViewerContext(login: $0) },
                             profileRules: readRules,
+                            teamContext: readTeamContext,
                             openSetComplete: self.hasCompleteSavedViewsOpenSet(snapshot: local),
                             lastCollectionAt: self.prManager?.lastPublishedOpenPRRoundAt
                         )
@@ -491,13 +524,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                         )
                     },
                     onProfileSwitched: { [weak self] _ in
-                        self?.activateSavedViewsProfile()
+                        guard let self else { return }
+                        self.activateSavedViewsProfile()
+                        self.settingsNavigation.profileStoreDidChange()
                     },
                     // A create, edit or import changes the profile list without switching: adopt
                     // the committed document through the same activation entry, which keeps the
                     // active id and only refreshes count, behaviours and the panel's pills.
                     onProfilesWritten: { [weak self] snapshot in
-                        self?.adoptCommittedProfiles(snapshot.document)
+                        guard let self else { return }
+                        self.adoptCommittedProfiles(snapshot.document)
+                        self.settingsNavigation.profileStoreDidChange()
+                        self.pushSavedViewsRound()
                     }
                 )
             },
@@ -721,9 +759,37 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         SavedViewsWorkspaceWindow.show(
             viewID: viewID,
             model: savedViewsContext.workspace,
+            actions: SavedViewsWorkspaceActions(
+                openProfileSettings: { [weak self] intent in
+                    self?.presentationCoordinator?.present(.profileSettings(intent))
+                },
+                performAllGuideAction: { [weak self] action in
+                    self?.presentationCoordinator?.present(.profileSettings(action.settingsIntent))
+                }
+            ),
             reusing: &savedViewsWorkspaceWindow,
             delegate: self
         )
+    }
+
+    private func openProfileSettingsWindow(
+        viewModel: PRListViewModel,
+        intent: ProfileSettingsIntent
+    ) {
+        let snapshot = profileStore.snapshot()
+        let route = ProfileSettingsRouting.resolve(intent, in: snapshot.document)
+        settingsNavigation.profileExists = { [weak self] profileID in
+            guard let self else { return false }
+            return self.profileStore.snapshot().document.profile(id: profileID) != nil
+        }
+        settingsNavigation.activeProfileID = { [weak self] in
+            self?.profileStore.snapshot().document.activeProfileID
+        }
+        settingsNavigation.requestProfileSettingsRoute(route)
+        // Routed navigation happens inside the window's own dirty-draft guard: an unavailable
+        // target shows its message on the page the person is already on, and Manage Profiles
+        // still reaches the management page through Save/Discard/Cancel when a draft is dirty.
+        openSettingsWindow(viewModel: viewModel, tab: settingsNavigation.tab)
     }
 
     private func openWorkspaceForActivity() {
@@ -741,7 +807,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         promoteDockIcon()
 
         if activityWindow == nil {
-            let hostingController = NSHostingController(rootView: PRActivityView(viewModel: viewModel, navigation: activityNavigation))
+            let hostingController = NSHostingController(rootView: PRActivityView(
+                viewModel: viewModel,
+                navigation: activityNavigation,
+                recorder: viewModel.notificationRecorder
+            ))
             let window = NSWindow(contentViewController: hostingController)
             window.title = String(localized: "Activity")
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
@@ -853,7 +923,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 navigation: settingsNavigation,
                 presentationCoordinator: presentationCoordinator,
                 onSavedViewsChanged: { [weak self] in self?.pushSavedViewsRound() },
-                savedViewsPreview: { [weak self] definition, pinnedDefaults in
+                activateProfile: { [weak self] profileID in
+                    self?.activateProfileFromSettings(profileID)
+                },
+                activateDeletedProfile: { [weak self] document in
+                    _ = self?.activateSavedViewsProfile(document: document, thenRefresh: true)
+                },
+                savedViewsPreview: { [weak self] definition, pinnedDefaults, pinnedTeamContext in
                     guard let self else { return nil }
                     // Reuse the same runtime the panel uses: a preview reads, it never fetches.
                     // One read, used twice: two reads could disagree and the preview must not.
@@ -876,6 +952,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                         // deleted never reaches here: the editor reports that as unavailable rather
                         // than previewing a Save that would be refused.
                         profileRules: pinnedDefaults ?? self.activeProfileDefaults(),
+                        teamContext: pinnedTeamContext,
                         openSetComplete: self.hasCompleteSavedViewsOpenSet(snapshot: local),
                         lastCollectionAt: self.prManager?.lastPublishedOpenPRRoundAt
                     )
@@ -917,6 +994,24 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     )
                     return MilestoneSuggestions.titles(in: local, repository: repo)
                 },
+                // The Organization and Repository fields are two halves of the one stored
+                // `owner/name`, and their lists are the same local state the milestone suggestions
+                // read: repositories the app has collected, plus the team entries the profiles file
+                // already carries. Asking for a suggestion never reaches GitHub, which is what keeps
+                // the form usable offline and signed-out.
+                milestoneOrganizations: { [weak self] in
+                    self?.inputCandidateSource().organizations ?? []
+                },
+                milestoneRepositories: { [weak self] organization in
+                    self?.inputCandidateSource().repositories(in: organization) ?? []
+                },
+                // The account's own Organizations and open Milestones, read only when a button asks
+                // for them. The lists above stay what the app has already seen, so every field keeps
+                // working offline and signed-out.
+                directory: inputDirectory,
+                // One projection of local state, asked when the window opens: the Team page's three
+                // fields offer what the app already holds, and a suggestion never spends a request.
+                inputCandidates: { [weak self] in self?.inputCandidateSource() ?? InputCandidateSource() },
                 // The Team page's "Sync now": the fetch is the only new part. Recording goes through
                 // TeamMemberSync so the org/slug check and the empty-answer refusal stay in the one
                 // place they already live, and the request's pinned revision and active profile make
@@ -1120,7 +1215,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let switched = savedViewsContext.activateProfile(
             document.activeProfileID,
             profileCount: document.profiles.count,
-            behaviors: behaviors
+            behaviors: behaviors,
+            profileKind: document.profile(id: document.activeProfileID)?.kind ?? .personal
         )
         if switched {
             // The badge counts the round on screen, and the activation just cleared that round: it
@@ -1152,19 +1248,26 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// `ProfileSwitch` so they can be tested without the rest of the app; this wrapper only keeps
     /// the failure visible and refreshes the pills.
     func switchProfile(_ profileID: String) {
+        _ = activateProfileFromSettings(profileID)
+    }
+
+    @discardableResult
+    func activateProfileFromSettings(_ profileID: String) -> ProfileSwitch.Receipt? {
         let store = profileStore
         do {
             // The activation entry refreshes the pill, so the button and the socket share one
             // source for "what is active now".
-            try ProfileSwitch.commit(profileID, in: store) { [weak self] in
+            let receipt = try ProfileSwitch.commit(profileID, in: store) { [weak self] in
                 self?.activateSavedViewsProfile()
             }
             profileSwitchError = nil
+            return receipt
         } catch {
             // The file did not change, so nothing was armed. Keep the reason rather than fail
             // silently; a conflict here is exactly the case the CLI reports too.
             profileSwitchError = String(describing: error)
             profilePill.refresh(from: store)
+            return nil
         }
     }
 
@@ -1187,6 +1290,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             snapshot: local,
             viewer: local.auth.username.map { ViewerContext(login: $0) },
             profileRules: activeProfileDefaults(in: document),
+            teamContext: activeProfileTeamContext(in: document),
             openSetComplete: viewsOpenSetComplete,
             lastCollectionAt: prManager?.lastPublishedOpenPRRoundAt
         )
@@ -1216,6 +1320,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             document: document,
             openSetComplete: teamOpsOpenSetComplete(local: local)
         )
+        // Milestones sections come from the same pass's local cache and the same profile's
+        // milestone bindings. Blocking is the existing engine's judgement for this profile's
+        // Milestones view, not a second rule set invented here.
+        let milestones = milestonesRound(local: local, document: document, evaluation: evaluation)
         // One index for the round: both surfaces query the same table.
         context.refresh(
             evaluation: evaluation,
@@ -1231,6 +1339,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             // round was not tracked (a views-file change, a fixture), which the context takes as
             // "belongs to the current activation" -- the pre-§3.3 behaviour.
             ticket: prManager?.lastPublishedRoundTicket,
+            milestones: milestones,
             teamOps: teamOps
         )
         statusBarController?.updateSavedViewsBadge(count: context.statusItemBadgeCount)
@@ -1247,9 +1356,35 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         document.profile(id: document.activeProfileID)?.defaultBlockerRules ?? BlockerRules()
     }
 
+    private func activeProfileTeamContext(in document: ProfilesDocument) -> TeamContext? {
+        document.profile(id: document.activeProfileID)?.teamContext
+    }
+
     /// Convenience for callers that hold no document yet (the Settings preview).
     private func activeProfileDefaults() -> BlockerRules {
         activeProfileDefaults(in: profileStore.snapshot().document)
+    }
+
+    /// The Milestones view's sections for this round, built once and handed to both surfaces.
+    ///
+    /// Blockers are read from the existing `BlockerEngine` output for the active profile's
+    /// Milestones view; the UI never re-judges a row. No request is made here: rows come from the
+    /// cache the round already holds and counters from the milestone cache.
+    private func milestonesRound(
+        local: LocalSnapshot,
+        document: ProfilesDocument,
+        evaluation: SavedViewsEvaluation
+    ) -> MilestoneViewData {
+        let activeProfile = document.profile(id: document.activeProfileID)
+        let profileRules = activeProfile?.defaultBlockerRules ?? BlockerRules()
+        return MilestoneRoundBuilder.make(
+            runtime: savedViewsRuntime,
+            profile: activeProfile,
+            snapshot: local,
+            evaluation: evaluation,
+            profileRules: profileRules,
+            viewer: local.auth.username.map { ViewerContext(login: $0) }
+        )
     }
 
     /// Team Ops for this round: the snapshots come from the pass the evaluation already described
@@ -1260,8 +1395,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         document: ProfilesDocument,
         openSetComplete: Bool
     ) -> SavedViewWorkspaceModel.TeamOpsRound? {
-        guard let active = document.profile(id: document.activeProfileID),
-              let teamContext = active.teamContext else {
+        guard let active = document.profile(id: document.activeProfileID) else {
+            return nil
+        }
+        // A Team profile is always reachable in Team Ops, even before a roster exists: the
+        // workspace shows the two-step guide instead of hiding the tab. A personal profile still
+        // gets no Team Ops tab.
+        let teamContext: TeamContext
+        if let existing = active.teamContext {
+            teamContext = existing
+        } else if active.kind == .team {
+            teamContext = TeamContext(memberSource: .manual)
+        } else {
             return nil
         }
         let mapping = savedViewsRuntime.snapshots(headers: SavedViewsRuntime.allRows(in: local))
@@ -1284,7 +1429,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 lastSyncedAt: teamContext.githubTeam?.lastSyncedAt
             ),
             now: Date(),
-            calendar: .current
+            calendar: .current,
+            profileKind: active.kind,
+            views: active.views
         )
     }
 
@@ -1317,7 +1464,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
             do {
                 let logins = try await client.fetchTeamMemberLogins(org: org, slug: slug)
-                try TeamMemberSync.record(
+                let recorded = try TeamMemberSync.record(
                     logins: logins,
                     org: org,
                     slug: slug,
@@ -1325,6 +1472,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     store: self.profileStore,
                     profileID: profileID
                 )
+                // A successful background sync just changed the committed roster; recompute Team
+                // Ops from the local file instead of waiting for the next round. The nested
+                // `syncTeamRoster` returns on the in-flight guard, so this adds no request.
+                if case .written = recorded { self.pushSavedViewsRound() }
             } catch {
                 // A failed fetch keeps the roster and its timestamp and records the failure, so the
                 // parse falls back to the hand-written roster instead of showing stale people as if
@@ -1336,7 +1487,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 } else {
                     reason = "team roster fetch failed: \(error.localizedDescription)"
                 }
-                try? TeamMemberSync.recordFailure(
+                let recorded = try? TeamMemberSync.recordFailure(
                     reason: reason,
                     org: org,
                     slug: slug,
@@ -1344,6 +1495,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     store: self.profileStore,
                     profileID: profileID
                 )
+                // A recorded failure is still a write: the Workspace should show why the roster
+                // could not be read now, not after the next round.
+                if recorded?.writtenRevision != nil { self.pushSavedViewsRound() }
             }
         }
     }
@@ -1416,26 +1570,95 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private static func appInfoValue(_ key: String) -> String {
         Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "unknown"
     }
+
+    /// Which account the directory cache belongs to.
+    ///
+    /// The token is the only per-account fact reachable from here, and hashing it keeps it out of a
+    /// key that could end up in a log or a crash report. A different token starts a different
+    /// cache, which is the isolation the fields need; the value is never shown.
+    private func inputDirectoryScope() -> String {
+        guard let client = prManager?.apiClient else { return "" }
+        let token = client.monitorToken
+        guard !token.isEmpty else { return "" }
+        return SHA256.hash(data: Data(token.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+    }
+
+    /// One projection of the state a Settings text field may offer, built when asked rather than
+    /// cached, so a suggestion list cannot outlive the refresh that changed it. Reads only: the
+    /// collected snapshot, the saved team entries, the reviewers its evidence names, and the
+    /// repositories the views already name.
+    private func inputCandidateSource() -> InputCandidateSource {
+        let local = AppDelegate.makeLocalSnapshot(oauthManager: oauthManager, prManager: prManager)
+        let document = profileStore.snapshot().document
+        let viewRepositories = document.profiles.flatMap { profile in
+            profile.views.compactMap { $0.source.milestone?.repo }
+        }
+        return InputCandidateSource.make(
+            snapshot: local,
+            profiles: document.profiles,
+            extraRepositories: viewRepositories,
+            reviewerLogins: reviewerLogins(in: local)
+        )
+    }
+
+    /// The logins this app has reliable evidence about as reviewers of the collected pull requests.
+    ///
+    /// Both halves already exist in the cache the Views runtime evaluates: who was asked
+    /// (`requestedReviewerLogins`) and who gave a verdict (`latestReviewerStates`). Reading them here
+    /// adds no collection and no request — it is the same projection the blocker engine reads.
+    private func reviewerLogins(in local: LocalSnapshot?) -> [String] {
+        guard let local else { return [] }
+        let mapping = savedViewsRuntime.snapshots(headers: SavedViewsRuntime.allRows(in: local))
+        var logins: [String] = []
+        for snapshot in mapping.snapshots.values {
+            logins.append(contentsOf: snapshot.requestedReviewerLogins)
+            logins.append(contentsOf: snapshot.latestReviewerStates.keys)
+        }
+        return logins
+    }
 }
 
 @MainActor
 extension AppDelegate: NSWindowDelegate {
     /// The red button and ⌘W go through here, not through the page's Cancel: an unwritten Views
-    /// draft has to be offered the same three answers, and a refused save has to keep the window
-    /// open rather than close on a draft that never reached the file.
+    /// draft or Profile form has to be offered the same three answers, and a refused save has to
+    /// keep the window open rather than close on a draft that never reached the file.
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard sender === settingsWindow, settingsNavigation.hasUnsavedViewsWork else { return true }
+        guard sender === settingsWindow else { return true }
+        settingsNavigation.cancelPendingProfileSettingsRoute()
+        settingsNavigation.cancelPendingRecommendedViewsApply()
+        let hasProfileWork = settingsNavigation.hasUnsavedProfileWork()
+        let hasWorkspaceWork = settingsNavigation.hasUnsavedWorkspaceWork()
+        guard hasProfileWork || hasWorkspaceWork else { return true }
+        if hasProfileWork && hasWorkspaceWork {
+            let alert = NSAlert()
+            alert.messageText = String(localized: "Settings has changes in multiple sections.")
+            alert.informativeText = String(localized: "Save or discard each section before closing.")
+            alert.addButton(withTitle: String(localized: "OK"))
+            alert.runModal()
+            return false
+        }
+
         let alert = NSAlert()
-        alert.messageText = String(localized: "This view has unsaved changes.")
+        alert.messageText = String(localized: "Settings has unsaved changes.")
         alert.informativeText = String(localized: "Save them before closing, or discard them.")
         alert.addButton(withTitle: String(localized: "Save"))
         alert.addButton(withTitle: String(localized: "Discard Changes"))
         alert.addButton(withTitle: String(localized: "Cancel"))
         switch alert.runModal() {
         case .alertFirstButtonReturn:
-            return settingsNavigation.saveViews()
+            if hasProfileWork {
+                return settingsNavigation.saveProfileWork()
+            }
+            return settingsNavigation.saveWorkspaceWork() == nil
         case .alertSecondButtonReturn:
-            settingsNavigation.discardViews()
+            if hasProfileWork {
+                settingsNavigation.discardProfileWork()
+            } else {
+                settingsNavigation.discardWorkspaceWork()
+            }
             return true
         default:
             return false
@@ -1454,7 +1677,10 @@ extension AppDelegate: NSWindowDelegate {
             activityWindow = nil
         } else if window === settingsWindow {
             // The model outlives a tab switch but not the window: drop it so a reopen re-reads.
+            settingsNavigation.cancelPendingProfileSettingsRoute()
+            settingsNavigation.cancelPendingRecommendedViewsApply()
             settingsNavigation.releaseViewsModel()
+            settingsNavigation.releaseWindowHandlers()
             settingsWindow = nil
         } else {
             return

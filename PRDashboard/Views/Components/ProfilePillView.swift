@@ -53,14 +53,21 @@ final class ProfilePillModel: ObservableObject {
 
     /// One colour per profile in `switchItems` order. The strip paints the active slice in its own
     /// accent and shows the others faintly while it is expanded.
+    ///
+    /// The colours come from the document the model holds — the one the app just committed — never
+    /// from a Settings draft, so an edit that has not been saved cannot repaint the bar. Automatic
+    /// accents are resolved here for the whole list, which is what keeps two automatic profiles
+    /// from drawing the same colour.
     var switchColors: [NSColor] {
-        profiles.map { ProfileAccent.color(for: $0.accent) ?? .controlAccentColor }
+        let plan = ProfileAccentAssignment.plan(for: profiles)
+        return profiles.map { plan.color(forProfileID: $0.id) }
     }
 
-    /// What the top bar paints. An accent the file does not define (or does not set at all) falls
+    /// What the top bar paints. An accent the file sets but this build does not understand falls
     /// back to the system accent colour rather than inventing one.
     var accentBarColor: NSColor {
-        ProfileAccent.color(for: activeProfile?.accent) ?? .controlAccentColor
+        guard let id = activeProfile?.id else { return .controlAccentColor }
+        return ProfileAccentAssignment.effectiveColor(forProfileID: id, among: profiles)
     }
 
     /// Re-read the committed profiles from the store. Called at startup and after a switch.
@@ -81,8 +88,9 @@ final class ProfilePillModel: ObservableObject {
 ///
 /// The profile file has always carried `accent` as an optional string but never defined its
 /// vocabulary. The bar accepts the names macOS uses for its standard colours plus `#RRGGBB` /
-/// `#RRGGBBAA` hex, so an existing file that stored either keeps working. Anything else — including
-/// a profile that never set an accent — resolves to `nil` and the caller draws the system accent.
+/// `#RRGGBBAA` hex, so an existing file that stored either keeps working. Anything else resolves
+/// to `nil` and the caller draws the system accent. A profile that stores no accent at all is
+/// automatic: `ProfileAccentAssignment` gives it a colour that avoids the rest of the list.
 enum ProfileAccent {
     private static let named: [String: NSColor] = [
         "blue": .systemBlue,
@@ -130,6 +138,11 @@ enum ProfileAccent {
 /// The one switch action, kept out of `AppDelegate` so it can be tested without standing up the
 /// whole app.
 enum ProfileSwitch {
+    struct Receipt {
+        let before: UInt64
+        let written: ProfilesSnapshot
+    }
+
     /// Commits the choice with the same compare-and-swap the CLI uses, then runs the activation
     /// entry.
     ///
@@ -140,9 +153,11 @@ enum ProfileSwitch {
     ///
     /// A conflict or an unknown profile throws *before* `activate` runs, so nothing is armed when
     /// the file did not change.
-    static func commit(_ profileID: String, in store: ProfileStore, activate: () -> Void) throws {
+    @discardableResult
+    static func commit(_ profileID: String, in store: ProfileStore, activate: () -> Void) throws -> Receipt {
         let snapshot = store.snapshot()
-        _ = try store.use(profileID: profileID, expectedRevision: snapshot.revision)
+        let written = try store.use(profileID: profileID, expectedRevision: snapshot.revision)
         activate()
+        return Receipt(before: snapshot.revision, written: written)
     }
 }

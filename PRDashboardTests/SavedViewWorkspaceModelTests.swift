@@ -406,4 +406,47 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
         XCTAssertNil(model.columns(for: "alpha")?.detail)
     }
 
+    func testTeamOpsSetupComesFromTheRoundAndDisappearsWithTheTeamRound() {
+        let (model, _, _) = makeModel()
+        XCTAssertNil(model.teamOpsSetup, "no round, no setup guide — a personal profile never sees it")
+
+        model.setTeamOpsRound(SavedViewWorkspaceModel.TeamOpsRound(
+            profileID: "team",
+            teamContext: TeamContext(memberSource: .manual, members: []),
+            allPRs: [],
+            openSetComplete: true,
+            rules: BlockerRules(),
+            syncOutcome: .notAttempted,
+            now: Date(timeIntervalSince1970: 1_700_000_000),
+            calendar: Calendar(identifier: .gregorian),
+            profileKind: .team,
+            views: BuiltinViews.normalized([])
+        ))
+        let beforeSetup = model.teamOpsSetup
+        XCTAssertEqual(beforeSetup?.needsOnboarding, true)
+        XCTAssertEqual(beforeSetup?.hasTeamViews, false)
+
+        model.setTeamOpsRound(SavedViewWorkspaceModel.TeamOpsRound(
+            profileID: "team",
+            teamContext: TeamContext(
+                memberSource: .manual,
+                members: [TeamMemberEntry(login: "alice")]
+            ),
+            allPRs: [],
+            openSetComplete: true,
+            rules: BlockerRules(),
+            syncOutcome: .notAttempted,
+            now: Date(timeIntervalSince1970: 1_700_000_000),
+            calendar: Calendar(identifier: .gregorian),
+            profileKind: .team,
+            views: RecommendedViews.applying(to: BuiltinViews.normalized([]), preset: .team)
+        ))
+        XCTAssertEqual(model.teamOpsSetup?.needsOnboarding, false)
+        XCTAssertEqual(model.teamOpsSetup?.hasPullRequests, false,
+                       "configured with no PRs is a different state from not configured")
+
+        model.setTeamOpsRound(nil)
+        XCTAssertNil(model.teamOpsSetup)
+    }
+
 }

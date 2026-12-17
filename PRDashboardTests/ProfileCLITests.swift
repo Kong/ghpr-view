@@ -216,11 +216,18 @@ final class ProfileCLITests: XCTestCase {
     func testParsesImportAndExport() throws {
         XCTAssertEqual(
             try ProfileCLI.parse(family: "profile", arguments: ["import", "team.json"]),
-            .importPackage(path: "team.json", json: false)
+            .importPackage(path: "team.json", expectedRevision: nil, json: false)
         )
         XCTAssertEqual(
             try ProfileCLI.parse(family: "profile", arguments: ["import", "-", "--json"]),
-            .importPackage(path: "-", json: true)
+            .importPackage(path: "-", expectedRevision: nil, json: true)
+        )
+        XCTAssertEqual(
+            try ProfileCLI.parse(
+                family: "profile",
+                arguments: ["import", "team.json", "--revision", "12"]
+            ),
+            .importPackage(path: "team.json", expectedRevision: 12, json: false)
         )
         XCTAssertEqual(
             try ProfileCLI.parse(
@@ -231,6 +238,159 @@ final class ProfileCLITests: XCTestCase {
         )
         assertUsage(["export"], family: "profile")
         assertUsage(["import"], family: "profile")
+        assertUsage(["import", "x.json", "--revision"], family: "profile")
+        assertUsage(["import", "x.json", "--revision", "nope"], family: "profile")
+    }
+
+    func testParsesApplyWithAMandatoryIdAndRevision() throws {
+        XCTAssertEqual(
+            try ProfileCLI.parse(
+                family: "profile",
+                arguments: ["apply", "team.ghpr-profile.json", "--id", "team-kong", "--revision", "9"]
+            ),
+            .apply(
+                path: "team.ghpr-profile.json",
+                profileID: "team-kong",
+                expectedRevision: 9,
+                dryRun: false,
+                json: false
+            )
+        )
+        XCTAssertEqual(
+            try ProfileCLI.parse(
+                family: "profile",
+                arguments: ["apply", "-", "--dry-run", "--json", "--revision", "9", "--id", "team-kong"]
+            ),
+            .apply(
+                path: "-",
+                profileID: "team-kong",
+                expectedRevision: 9,
+                dryRun: true,
+                json: true
+            )
+        )
+        // No id means no target; no revision means no answer to "did anything change since the
+        // preview?" — neither may be guessed from the active profile or the file.
+        assertUsage(["apply", "p.json", "--id", "team-kong"], family: "profile")
+        assertUsage(["apply", "p.json", "--revision", "9"], family: "profile")
+        assertUsage(["apply", "--id", "team-kong", "--revision", "9"], family: "profile")
+        assertUsage(["apply", "p.json", "--id", "", "--revision", "9"], family: "profile")
+        assertUsage(["apply", "p.json", "--id", "team-kong", "--revision", "-1"], family: "profile")
+        assertUsage(["apply", "p.json", "--id", "team-kong", "--revision", "9", "--force"], family: "profile")
+    }
+
+    /// The agent's first command is `ghpr profile --help`. It must be a normal help answer (exit
+    /// 0, usage on stdout, nothing on stderr) and must not open a socket, so it works with the
+    /// app closed or pointed at a socket that does not exist.
+    func testProfileAndTeamHelpExitZeroWithoutTouchingTheSocket() {
+        for arguments in [
+            ["profile", "--help"],
+            ["profile", "-h"],
+            ["profile", "apply", "--help"],
+            ["profile", "edit", "--help"],
+            ["profile", "edit", "team-kong", "--help"],
+            ["profile", "list", "--help"],
+            ["team", "--help"],
+        ] {
+            var stdout = ""
+            var stderr = ""
+            let code = GHPRCLI.run(
+                arguments: arguments,
+                environment: [
+                    LocalSocketPath.environmentVariable:
+                        "/tmp/ghpr-no-such-socket-\(UUID().uuidString).sock"
+                ],
+                stdout: { stdout += $0 },
+                stderr: { stderr += $0 }
+            )
+            XCTAssertEqual(code, GHPRCLIExitCode.success.rawValue, "\(arguments): \(stderr)")
+            XCTAssertEqual(stdout, ProfileCLI.usage, "\(arguments)")
+            XCTAssertEqual(stderr, "", "\(arguments)")
+        }
+        XCTAssertTrue(
+            ProfileCLI.usage.contains(
+                "ghpr profile apply <path|-> --id <profile-id> --revision N [--dry-run] [--json]"
+            ),
+            "the usage an agent reads is the capability probe"
+        )
+        XCTAssertTrue(
+            ProfileCLI.usage.contains("ghpr profile import <path|-> [--revision N] [--json]"),
+            "and it names the revision pin on import"
+        )
+    }
+
+    /// Help is only help when it sits where an option is parsed. `--help` / `-h` as the value of
+    /// another flag is a literal string a person typed as a profile name or icon, and the write
+    /// that carries it must parse exactly as it did before the help shortcut existed.
+    func testHelpAsAnOptionValueStaysALiteralAndDoesNotSwallowTheWrite() throws {
+        XCTAssertEqual(
+            try ProfileCLI.parse(
+                family: "profile",
+                arguments: ["edit", "team-kong", "--name", "--help", "--revision", "7"]
+            ),
+            .edit(
+                profileID: "team-kong", name: "--help", icon: nil, accent: nil,
+                notificationMode: nil, expectedRevision: 7, json: false
+            )
+        )
+        XCTAssertEqual(
+            try ProfileCLI.parse(
+                family: "profile",
+                arguments: ["edit", "team-kong", "--name", "-h"]
+            ),
+            .edit(
+                profileID: "team-kong", name: "-h", icon: nil, accent: nil,
+                notificationMode: nil, expectedRevision: nil, json: false
+            )
+        )
+        XCTAssertEqual(
+            try ProfileCLI.parse(
+                family: "profile",
+                arguments: ["create", "--id", "x", "--name", "--help", "--icon", "-h"]
+            ),
+            .create(
+                id: "x", name: "--help", kind: .personal, icon: "-h", accent: nil,
+                notificationMode: .normal, members: [], expectedRevision: nil, json: false
+            )
+        )
+
+        // In an option position the same tokens are the help request, and the parser says so
+        // with the dedicated signal rather than a usage failure.
+        for arguments in [
+            ["--help"],
+            ["-h"],
+            ["edit", "--help"],
+            ["edit", "team-kong", "--help"],
+            ["use", "--help"],
+            ["list", "--help"],
+            ["import", "x.json", "--help"],
+            ["apply", "x.json", "--help"],
+        ] {
+            XCTAssertThrowsError(
+                try ProfileCLI.parse(family: "profile", arguments: arguments),
+                "\(arguments)"
+            ) { error in
+                XCTAssertEqual(error as? ProfileCLIError, .help, "\(arguments)")
+            }
+        }
+        XCTAssertEqual(ProfileCLI.exitCode(for: ProfileCLIError.help), .success)
+
+        // And the executor must let that write reach the socket instead of printing help: with
+        // no app listening it exits "unavailable", not 0 with the usage.
+        var stdout = ""
+        var stderr = ""
+        let code = GHPRCLI.run(
+            arguments: ["profile", "edit", "team-kong", "--name", "--help", "--revision", "7"],
+            environment: [
+                LocalSocketPath.environmentVariable:
+                    "/tmp/ghpr-no-such-socket-\(UUID().uuidString).sock"
+            ],
+            stdout: { stdout += $0 },
+            stderr: { stderr += $0 }
+        )
+        XCTAssertEqual(code, GHPRCLIExitCode.unavailable.rawValue, stderr)
+        XCTAssertEqual(stdout, "")
+        XCTAssertFalse(stderr.contains("ghpr profile list"), "help must not swallow the write: \(stderr)")
     }
 
     func testEachWriteCommandMapsToItsWireRequest() {
@@ -268,10 +428,52 @@ final class ProfileCLITests: XCTestCase {
         )
         XCTAssertEqual(
             ProfileCLI.request(
-                for: .importPackage(path: "x.json", json: false),
+                for: .importPackage(path: "x.json", expectedRevision: nil, json: false),
                 packageText: #"{"schemaVersion":2}"#
             ),
             LocalAPIRequest(command: .profileImport, package: #"{"schemaVersion":2}"#)
+        )
+        XCTAssertEqual(
+            ProfileCLI.request(
+                for: .importPackage(path: "x.json", expectedRevision: 7, json: false),
+                packageText: #"{"schemaVersion":2}"#
+            ),
+            LocalAPIRequest(
+                command: .profileImport,
+                expectedRevision: 7,
+                package: #"{"schemaVersion":2}"#
+            )
+        )
+        XCTAssertEqual(
+            ProfileCLI.request(
+                for: .apply(
+                    path: "x.json", profileID: "team-kong", expectedRevision: 9,
+                    dryRun: false, json: false
+                ),
+                packageText: #"{"schemaVersion":2}"#
+            ),
+            LocalAPIRequest(
+                command: .profileApply,
+                profileID: "team-kong",
+                expectedRevision: 9,
+                package: #"{"schemaVersion":2}"#
+            )
+        )
+        XCTAssertEqual(
+            ProfileCLI.request(
+                for: .apply(
+                    path: "x.json", profileID: "team-kong", expectedRevision: 9,
+                    dryRun: true, json: false
+                ),
+                packageText: #"{"schemaVersion":2}"#
+            ),
+            LocalAPIRequest(
+                command: .profileApply,
+                profileID: "team-kong",
+                expectedRevision: 9,
+                package: #"{"schemaVersion":2}"#,
+                dryRun: true
+            )
         )
         XCTAssertEqual(
             ProfileCLI.request(for: .export(profileID: "team-b", output: nil, json: false)),
@@ -303,19 +505,82 @@ final class ProfileCLITests: XCTestCase {
         XCTAssertEqual(
             try ProfileCLI.render(
                 .success(profiles: payload(revision: 12), importedProfileID: "team-b-imported"),
-                for: .importPackage(path: "-", json: false)
+                for: .importPackage(path: "-", expectedRevision: nil, json: false)
             ),
             "Imported as team-b-imported (revision 12)."
         )
         let json = try ProfileCLI.render(
             .success(profiles: payload(revision: 12), importedProfileID: "team-b-imported"),
-            for: .importPackage(path: "-", json: true)
+            for: .importPackage(path: "-", expectedRevision: nil, json: true)
         )
         let decoded = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
         )
         XCTAssertEqual(decoded["importedProfileID"] as? String, "team-b-imported")
         XCTAssertEqual((decoded["revision"] as? NSNumber)?.uint64Value, 12)
+    }
+
+    func testApplyTextTellsADryRunFromAWriteAndChangedFromUnchanged() throws {
+        let dryChanged = try ProfileCLI.render(
+            .success(profiles: payload(revision: 7), changed: true),
+            for: .apply(
+                path: "-", profileID: "team-kong", expectedRevision: 7, dryRun: true, json: false
+            )
+        )
+        XCTAssertEqual(
+            dryChanged,
+            "Dry run: team-kong is valid, would change (revision 7, expected 7). Nothing written."
+        )
+        let dryUnchanged = try ProfileCLI.render(
+            .success(profiles: payload(revision: 7), changed: false),
+            for: .apply(
+                path: "-", profileID: "team-kong", expectedRevision: 7, dryRun: true, json: false
+            )
+        )
+        XCTAssertEqual(
+            dryUnchanged,
+            "Dry run: team-kong is valid, already matches (revision 7, expected 7). Nothing written."
+        )
+        let written = try ProfileCLI.render(
+            .success(profiles: payload(revision: 8), changed: true),
+            for: .apply(
+                path: "-", profileID: "team-kong", expectedRevision: 7, dryRun: false, json: false
+            )
+        )
+        XCTAssertEqual(written, "Applied team-kong (revision 8).")
+        let unchanged = try ProfileCLI.render(
+            .success(profiles: payload(revision: 7), changed: false),
+            for: .apply(
+                path: "-", profileID: "team-kong", expectedRevision: 7, dryRun: false, json: false
+            )
+        )
+        XCTAssertEqual(unchanged, "team-kong already matches the package (revision 7). Nothing written.")
+
+        let json = try ProfileCLI.render(
+            .success(profiles: payload(revision: 7), changed: false),
+            for: .apply(
+                path: "-", profileID: "team-kong", expectedRevision: 7, dryRun: true, json: true
+            )
+        )
+        let decoded = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+        )
+        XCTAssertEqual(decoded["changed"] as? Bool, false)
+        XCTAssertEqual(decoded["dryRun"] as? Bool, true)
+        XCTAssertEqual((decoded["revision"] as? NSNumber)?.uint64Value, 7)
+
+        XCTAssertThrowsError(
+            try ProfileCLI.render(
+                .success(profiles: payload(revision: 7)),
+                for: .apply(
+                    path: "-", profileID: "team-kong", expectedRevision: 7, dryRun: false, json: false
+                )
+            )
+        ) { error in
+            guard case SavedViewCLI.SavedViewCLIRenderError.missingPayload = error else {
+                return XCTFail("Expected a missing-payload error, got \(error)")
+            }
+        }
     }
 
     /// Export is the package, byte for byte: the caller writes what it was handed instead of
@@ -374,7 +639,10 @@ final class ProfileCLITests: XCTestCase {
         XCTAssertEqual(pinned.pinning(41), pinned, "an explicit pin is the caller's answer")
 
         XCTAssertFalse(ProfileCLICommand.list(json: false).needsRevisionRead)
-        XCTAssertFalse(ProfileCLICommand.importPackage(path: "-", json: false).needsRevisionRead)
+        XCTAssertFalse(
+            ProfileCLICommand.importPackage(path: "-", expectedRevision: nil, json: false)
+                .needsRevisionRead
+        )
     }
 
     // MARK: - Rendering

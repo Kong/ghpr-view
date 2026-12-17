@@ -342,7 +342,7 @@ final class ProfileStore {
             // First launch with neither file: the built-in views, and nothing written (§2.6).
             let profile = Profile(
                 id: ProfilesDocument.defaultProfileID,
-                name: "个人日常",
+                name: ProfilesDocument.defaultProfileName,
                 kind: .personal,
                 views: BuiltinViews.normalized([])
             )
@@ -361,7 +361,7 @@ final class ProfileStore {
 
         let profile = Profile(
             id: ProfilesDocument.defaultProfileID,
-            name: "个人日常",
+            name: ProfilesDocument.defaultProfileName,
             kind: .personal,
             // The v1 reader always normalized on the way in (`SavedViewsStore.buildLoad`), so a
             // legacy file that omits a built-in still showed every built-in. Copying the raw
@@ -429,6 +429,26 @@ final class ProfileStore {
         }
     }
 
+    func createProfile(
+        _ configuration: ProfileCreationConfiguration,
+        expectedRevision: UInt64
+    ) throws -> ProfilesSnapshot {
+        try mutate(expectedRevision: expectedRevision, materialiseWithoutChange: true) { current, _ in
+            let draft = ProfileDraft(
+                id: configuration.id,
+                name: configuration.name,
+                kind: configuration.kind,
+                members: configuration.teamContext?.members.map(\.login) ?? [],
+                views: configuration.views
+            )
+            let violations = draft.creationViolations(against: current.profiles)
+            guard violations.isEmpty else { throw ProfilesStoreError.invalidProfile(violations) }
+            var next = current
+            next.profiles.append(configuration.makeProfile())
+            return next
+        }
+    }
+
     /// Edit the fields a draft owns. Everything a draft does not carry — the identifier, the
     /// kind, the views, the roster, the badge policy — stays exactly as it is on disk, so editing
     /// a name cannot drop somebody's curated views.
@@ -459,6 +479,116 @@ final class ProfileStore {
         }
     }
 
+    func updateProfile(_ draft: ProfileEditDraft) throws -> ProfilesSnapshot {
+        try mutate(expectedRevision: draft.baseRevision, materialiseWithoutChange: true) { current, _ in
+            try ProfileEditTransaction.document(applying: draft, to: current)
+        }
+    }
+
+    /// Copy a saved profile into a new one, as one write.
+    ///
+    /// The copy carries everything the profile configures — views and pinned slots, badge policy,
+    /// blocker rules, notification mode, inactive behaviour and the team context — but never the
+    /// source's identifier or name: both stay valid and unique against the document being written.
+    /// The active profile is not changed; choosing the copy belongs to the caller.
+    @discardableResult
+    func duplicateProfile(
+        id: String,
+        expectedRevision: UInt64
+    ) throws -> (snapshot: ProfilesSnapshot, duplicatedID: String) {
+        var duplicatedID = id
+        let snapshot = try mutate(
+            expectedRevision: expectedRevision,
+            materialiseWithoutChange: true,
+            extrasTransform: { extras, before, after in
+                guard let copy = after.profiles.first(where: { before.profile(id: $0.id) == nil }) else {
+                    return extras
+                }
+                return Self.copyProfileExtras(from: id, to: copy.id, in: extras)
+            }
+        ) { current, _ in
+            guard let source = current.profile(id: id) else {
+                throw ProfilesStoreError.unknownProfile(id)
+            }
+            let takenIDs = Set(current.profiles.map(\.id))
+            let takenNames = Set(current.profiles.map(\.name))
+            var copy = source
+            copy.id = Self.uniqueDuplicateIdentifier(base: source.id, taken: takenIDs)
+            let copyName = Self.fit(
+                source.name,
+                suffix: " copy",
+                to: Profile.nameLengthRange.upperBound
+            )
+            copy.name = Self.uniqueName(base: copyName, taken: takenNames)
+            // The copy is a new row: it must not inherit the source's creation or edit timestamps.
+            copy.createdAt = nil
+            copy.updatedAt = nil
+            duplicatedID = copy.id
+            var next = current
+            next.profiles.append(copy)
+            return next
+        }
+        return (snapshot, duplicatedID)
+    }
+
+    /// Remove a profile in one write.
+    ///
+    /// The default profile is permanent, and the caller's revision must be current. Deleting the
+    /// active profile moves the active pointer to `personal-default` in the same write. A
+    /// hand-edited older document may be missing that default; the transaction then adds it
+    /// rather than leaving the pointer dangling or the document empty. Deleting an inactive
+    /// profile leaves a healthy active pointer alone.
+    @discardableResult
+    func deleteProfile(id: String, expectedRevision: UInt64) throws -> ProfilesSnapshot {
+        try mutate(expectedRevision: expectedRevision, materialiseWithoutChange: true) { current, _ in
+            guard let index = current.profiles.firstIndex(where: { $0.id == id }) else {
+                throw ProfilesStoreError.unknownProfile(id)
+            }
+            guard id != ProfilesDocument.defaultProfileID else {
+                throw ProfilesStoreError.builtinNotDeletable(id)
+            }
+            var next = current
+            next.profiles.remove(at: index)
+            // Removing the active row — or finding the pointer already dangling — leaves the
+            // document without a valid active profile; both land on the default in this same write.
+            let activeExists = next.profile(id: next.activeProfileID) != nil
+            if !activeExists {
+                if next.profile(id: ProfilesDocument.defaultProfileID) == nil {
+                    let takenNames = Set(next.profiles.map(\.name))
+                    next.profiles.insert(Self.defaultProfile(takenNames: takenNames), at: 0)
+                }
+                next.activeProfileID = ProfilesDocument.defaultProfileID
+            }
+            return next
+        }
+    }
+
+    /// The same default profile first-run migration derives: the built-in view set, no team
+    /// context. Its name gains a suffix only if an older document already uses it.
+    private static func defaultProfile(takenNames: Set<String>) -> Profile {
+        Profile(
+            id: ProfilesDocument.defaultProfileID,
+            name: uniqueName(base: ProfilesDocument.defaultProfileName, taken: takenNames),
+            kind: .personal,
+            views: BuiltinViews.normalized([])
+        )
+    }
+
+    private static func copyProfileExtras(
+        from sourceID: String,
+        to copiedID: String,
+        in extras: ProfileJSONExtras
+    ) -> ProfileJSONExtras {
+        let sourcePrefix = "profiles/id#\(sourceID)"
+        let copiedPrefix = "profiles/id#\(copiedID)"
+        var copied = extras
+        for (path, values) in extras.containers
+        where path == sourcePrefix || path.hasPrefix(sourcePrefix + "/") {
+            copied.containers[copiedPrefix + String(path.dropFirst(sourcePrefix.count))] = values
+        }
+        return copied
+    }
+
     /// - Parameter materialiseWithoutChange: whether an explicit save may create the file even
     ///   though the derived document already has the requested content. A save may; a `use` of the
     ///   profile that is already active may not — §5.4 says that switch writes nothing, and a CLI
@@ -466,8 +596,29 @@ final class ProfileStore {
     private func mutate(
         expectedRevision: UInt64?,
         materialiseWithoutChange: Bool,
+        extrasTransform: (ProfileJSONExtras, ProfilesDocument, ProfilesDocument) -> ProfileJSONExtras = { extras, _, _ in extras },
         _ body: (ProfilesDocument, ProfilesSnapshot) throws -> ProfilesDocument
     ) throws -> ProfilesSnapshot {
+        try mutateReportingChange(
+            expectedRevision: expectedRevision,
+            materialiseWithoutChange: materialiseWithoutChange,
+            dryRun: false,
+            extrasTransform: extrasTransform,
+            body
+        ).snapshot
+    }
+
+    /// The body of every write, plus the one caller that must not write: `applyProfile --dry-run`.
+    /// `dryRun` runs the lock, the revision check and the whole validation, then stops before the
+    /// file is touched and reports whether the candidate differs from what is on disk. Running the
+    /// same code is what makes a dry run answer about the write that would really happen.
+    private func mutateReportingChange(
+        expectedRevision: UInt64?,
+        materialiseWithoutChange: Bool,
+        dryRun: Bool,
+        extrasTransform: (ProfileJSONExtras, ProfilesDocument, ProfilesDocument) -> ProfileJSONExtras = { extras, _, _ in extras },
+        _ body: (ProfilesDocument, ProfilesSnapshot) throws -> ProfilesDocument
+    ) throws -> (snapshot: ProfilesSnapshot, changed: Bool) {
         lock.lock()
         defer { lock.unlock() }
         try acquireFileLock(shared: false)
@@ -488,6 +639,8 @@ final class ProfileStore {
 
         let base = current.document
         var next = try validated(try body(base, current))
+        let contentChanged = !contentEqual(next, base)
+        if dryRun { return (current, contentChanged) }
 
         // Store-owned timestamps. `createdAt` is preserved for anything already on disk and only
         // minted for a profile that did not exist; `updatedAt` moves only when the *content*
@@ -520,15 +673,16 @@ final class ProfileStore {
             // The values are already right. What that means depends on who asked:
             // an explicit save may still need to create the file (first migration), a `use` of the
             // already-active profile must not.
-            guard !fileExists, materialiseWithoutChange else { return current }
+            guard !fileExists, materialiseWithoutChange else { return (current, false) }
         }
 
         if !fileExists {
             try backupLegacyIfNeeded(readLegacyUnlocked())
         }
-        let written = try write(next, replacing: read, extras: current.extras)
+        let extras = extrasTransform(current.extras, base, next)
+        let written = try write(next, replacing: read, extras: extras)
         if !fileExists { NotificationCenter.default.post(name: Self.didMaterialiseNotification, object: nil) }
-        return written
+        return (written, true)
     }
 
     private func write(
@@ -712,7 +866,8 @@ final class ProfileStore {
     /// grave.
     @discardableResult
     func importProfile(
-        _ data: Data
+        _ data: Data,
+        expectedRevision: UInt64? = nil
     ) throws -> (snapshot: ProfilesSnapshot, importedID: String, replacedRevision: UInt64) {
         let package: Package
         do {
@@ -745,7 +900,7 @@ final class ProfileStore {
         var replacedRevision: UInt64 = 0
         let snapshot: ProfilesSnapshot
         do {
-            snapshot = try mutate(expectedRevision: nil, materialiseWithoutChange: true) { document, current in
+            snapshot = try mutate(expectedRevision: expectedRevision, materialiseWithoutChange: true) { document, current in
                 // The revision this import is about to replace, read under the same lock as the
                 // write. A Settings window uses it to tell its other page "this was this window's
                 // write", instead of letting that page call the move an outside edit.
@@ -769,6 +924,96 @@ final class ProfileStore {
         }
         let importedID = snapshot.document.profiles.last?.id ?? imported.id
         return (snapshot, importedID, replacedRevision)
+    }
+
+    // MARK: - Apply (§2.7 package shape, used as an edit)
+
+    /// Replace an existing profile's configuration from an exported package, under the same lock
+    /// and compare-and-swap as every other write.
+    ///
+    /// The package is the editable form of `exportPackage`: name, icon, accent, views, badge
+    /// policy, blocker rules, notification mode, inactive behaviour and team context all move
+    /// together. What identifies the profile does not: the target is the id the caller named, its
+    /// kind must still be the one it was created with, its timestamps stay store-owned, and
+    /// `activeProfileID` is never touched. A package built for another profile is refused rather
+    /// than applied to this one: its name and contents describe that profile, not this one.
+    ///
+    /// `dryRun` runs the same lock, revision check and validation and stops before writing.
+    /// Returns the snapshot that resulted (the untouched current one for a dry run) and whether
+    /// the candidate differs from the document that was read. A write that changes nothing does
+    /// not touch the file.
+    @discardableResult
+    func applyProfile(
+        _ data: Data,
+        id: String,
+        expectedRevision: UInt64,
+        dryRun: Bool = false
+    ) throws -> (snapshot: ProfilesSnapshot, changed: Bool) {
+        let package: Package
+        do {
+            package = try ProfilesCodec.decode(package: data)
+        } catch {
+            throw ProfilesStoreError.importRejected([.unreadablePackage])
+        }
+        guard package.schemaVersion <= Package.currentVersion else {
+            throw ProfilesStoreError.importRejected(
+                [.unsupportedPackageVersion(found: package.schemaVersion)]
+            )
+        }
+        guard package.profile.id == id else {
+            throw ProfilesStoreError.importRejected(
+                [.identityMismatch(target: id, package: package.profile.id)]
+            )
+        }
+        let payload = package.profile
+        return try mutateReportingChange(
+            expectedRevision: expectedRevision,
+            materialiseWithoutChange: false,
+            dryRun: dryRun
+        ) { current, _ in
+            guard let index = current.profiles.firstIndex(where: { $0.id == id }) else {
+                throw ProfilesStoreError.unknownProfile(id)
+            }
+            let existing = current.profiles[index]
+            // `kind` decides what the profile *is* (personal vs team); switching it would turn a
+            // personal setup into a team one in place. Changing kind is create + delete.
+            guard payload.kind == existing.kind else {
+                throw ProfilesStoreError.invalidProfile(
+                    [.kindIsIdentity(id: id, current: existing.kind, package: payload.kind)]
+                )
+            }
+            // Same rule an edit follows: a name the caller did not change is never re-judged
+            // (older files may share one), but a new name cannot collide with another profile.
+            if payload.name != existing.name,
+               current.profiles.contains(where: { $0.id != id && $0.name == payload.name }) {
+                throw ProfilesStoreError.invalidProfile([.duplicateName(payload.name)])
+            }
+            var next = current
+            var updated = existing
+            updated.name = payload.name
+            updated.icon = payload.icon
+            updated.accent = payload.accent
+            updated.views = payload.views
+            updated.badgePolicy = payload.badgePolicy
+            updated.defaultBlockerRules = payload.defaultBlockerRules
+            updated.notificationMode = payload.notificationMode
+            updated.inactiveBehavior = payload.inactiveBehavior
+            updated.teamContext = payload.teamContext
+            next.profiles[index] = updated
+            return next
+        }
+    }
+
+    private static func uniqueDuplicateIdentifier(base: String, taken: Set<String>) -> String {
+        var index = 1
+        var suffix = "-copy"
+        var candidate = fit(base, suffix: suffix, to: Profile.maxIdentifierLength)
+        while taken.contains(candidate) {
+            index += 1
+            suffix = "-copy-\(index)"
+            candidate = fit(base, suffix: suffix, to: Profile.maxIdentifierLength)
+        }
+        return candidate
     }
 
     private static func uniqueIdentifier(base: String, taken: Set<String>) -> String {
@@ -860,6 +1105,10 @@ enum ProfileViolation: Equatable, Sendable {
     case unreadablePackage
     case unsupportedPackageVersion(found: Int)
     case cannotImportOverDefaultProfile
+    /// `apply` named a target and handed it a package that was built for a different profile.
+    case identityMismatch(target: String, package: String)
+    /// `apply` cannot turn a personal profile into a team one (or back) in place.
+    case kindIsIdentity(id: String, current: ProfileKind, package: ProfileKind)
 }
 
 enum ProfilesStoreError: Error, Equatable {

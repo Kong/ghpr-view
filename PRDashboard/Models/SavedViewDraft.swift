@@ -7,6 +7,21 @@ struct DraftIssueDescription: Equatable, Sendable {
     var message: String
 }
 
+extension ViewRefreshPolicy {
+    /// The refresh-policy checks every editor shares: the Views editor, the Profiles Advanced
+    /// section and both Save paths read the same rules instead of restating the bounds.
+    var validationIssues: [DraftValidationIssue] {
+        var issues: [DraftValidationIssue] = []
+        if intervalSeconds < ViewRefreshPolicy.minimumIntervalSeconds {
+            issues.append(.intervalTooShort(intervalSeconds))
+        }
+        if !ViewRefreshPolicy.maxItemsRange.contains(maxItems) {
+            issues.append(.maxItemsOutOfRange(maxItems))
+        }
+        return issues
+    }
+}
+
 enum DraftValidationIssue: Equatable, Sendable {
     case missingName
     case nameTooLong(Int)
@@ -45,30 +60,30 @@ enum DraftValidationIssue: Equatable, Sendable {
     var message: String {
         switch self {
         case .missingName:
-            return "Enter a name for this view."
+            return String(localized: "Enter a name for this view.")
         case .nameTooLong(let length):
-            return "Names are limited to \(SavedViewDefinition.nameLengthRange.upperBound) characters; this one has \(length)."
+            return String(localized: "Names are limited to \(SavedViewDefinition.nameLengthRange.upperBound) characters; this one has \(length).")
         case .invalidIdentifier(let identifier):
-            return "The view ID \(identifier) is invalid: start with a lowercase letter or digit and use only lowercase letters, digits, - and _."
+            return String(localized: "The view ID \(identifier) is invalid: start with a lowercase letter or digit and use only lowercase letters, digits, - and _.")
         case .identifierTaken(let identifier):
-            return "The view ID \(identifier) is already in use."
+            return String(localized: "The view ID \(identifier) is already in use.")
         case .missingQuery:
-            return "A search view needs a GitHub search query."
+            return String(localized: "A search view needs a GitHub search query.")
         case .labelTemplateNeedsOneLabel:
-            return "A Labels template takes exactly one label; type it as label:NAME."
+            return String(localized: "A Labels template takes exactly one label; type it as label:NAME.")
         case .missingMilestoneRepo:
-            return "Choose a repository for this milestone view."
+            return String(localized: "Choose a repository for this milestone view.")
         case .missingMilestoneTitle:
-            return "Enter the milestone's title, or its number."
+            return String(localized: "Enter the milestone's title, or its number.")
         case .milestoneNumberUnresolved(let number):
-            return "Milestone #\(number) could not be turned into a title for this repository. Check the number, or type the milestone title."
+            return String(localized: "Milestone #\(number) could not be turned into a title for this repository. Check the number, or type the milestone title.")
         case .invalidRepo(let repo):
-            return "The repository \(repo) must be written as owner/name."
+            return String(localized: "The repository \(repo) must be written as owner/name.")
         case .intervalTooShort(let seconds):
-            return "The refresh interval must be at least \(ViewRefreshPolicy.minimumIntervalSeconds) seconds; this one is \(seconds)."
+            return String(localized: "The refresh interval must be at least \(ViewRefreshPolicy.minimumIntervalSeconds) seconds; this one is \(seconds).")
         case .maxItemsOutOfRange(let value):
             let range = ViewRefreshPolicy.maxItemsRange
-            return "The list size must be between \(range.lowerBound) and \(range.upperBound); this one is \(value)."
+            return String(localized: "The list size must be between \(range.lowerBound) and \(range.upperBound); this one is \(value).")
         }
     }
 
@@ -374,9 +389,10 @@ struct SavedViewDraftPreview: Equatable, Sendable {
     /// The line next to the rows: the shown count, the fetched count and the total, each
     /// stated only when it is known.
     var summary: String {
-        let shownText = "\(shown.count) of \(fetched) fetched"
-        guard let total else { return shownText + ", total unknown" }
-        return shownText + ", \(total) match" + (total == 1 ? "" : "es")
+        let shownText = String(localized: "\(shown.count) of \(fetched) fetched")
+        guard let total else { return shownText + String(localized: ", total unknown") }
+        let matches = String(localized: total == 1 ? ", \(total) match" : ", \(total) matches")
+        return shownText + matches
     }
 }
 
@@ -441,11 +457,11 @@ enum SavedViewsDraftValidator {
             break
         }
 
-        if draft.refreshPolicy.intervalSeconds < ViewRefreshPolicy.minimumIntervalSeconds {
-            issues.append(.intervalTooShort(draft.refreshPolicy.intervalSeconds))
-        }
-        if !ViewRefreshPolicy.maxItemsRange.contains(draft.refreshPolicy.maxItems) {
-            issues.append(.maxItemsOutOfRange(draft.refreshPolicy.maxItems))
+        // A file written by an older build may carry an out-of-bounds policy. Leave an untouched
+        // legacy value alone; a new view or a policy edited in this draft still has to pass.
+        let existingPolicy = draft.existingID.flatMap { document?.view(id: $0)?.refreshPolicy }
+        if existingPolicy != draft.refreshPolicy {
+            issues.append(contentsOf: draft.refreshPolicy.validationIssues)
         }
 
         guard issues.isEmpty else { return .invalid(issues) }

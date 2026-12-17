@@ -33,14 +33,22 @@ struct MainView: View {
                     ),
                     interaction: interaction,
                     onboardingManager: onboardingManager,
-                    savedViewsContext: savedViews?.panelContext(openViewsSettings: {
-                        presentationCoordinator?.present(.settings(.views))
-                    })
+                    savedViewsContext: savedViews?.panelContext(
+                        openViewsSettings: {
+                            presentationCoordinator?.present(.profileSettings(.editViews))
+                        },
+                        openWorkspaceView: { viewID in
+                            presentationCoordinator?.present(.workspace(viewID))
+                        },
+                        performAllGuideAction: { action in
+                            presentationCoordinator?.present(.profileSettings(action.settingsIntent))
+                        }
+                    )
                 )
                 .overlay(alignment: .top) {
                     if let profilePill {
                         ProfileAccentBar(model: profilePill, onManageProfiles: {
-                            presentationCoordinator?.present(.settings(.profiles))
+                            presentationCoordinator?.present(.profileSettings(.manageProfiles))
                         })
                     }
                 }

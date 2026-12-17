@@ -749,6 +749,45 @@ final class SavedViewsRuntimeTests: XCTestCase {
         )
     }
 
+    private func milestoneCopy(
+        number: Int, title: String, isDraft: Bool, updatedAt: Date
+    ) -> LocalPRSnapshot {
+        var copy = LocalPRSnapshot(
+            id: number, section: .authored, repository: "Kong/kong", number: number,
+            title: "A PR", author: "author", url: "https://github.com/Kong/kong/pull/\(number)",
+            state: "open", isDraft: isDraft, isPinned: false, hasBaseConflicts: false,
+            unresolvedCount: 0, ciStatus: nil, checkSuccessCount: 0, checkFailureCount: 0,
+            checkPendingCount: 0, ciIsRunning: false, approvalCount: 0, changesRequestedCount: nil,
+            myReviewStatus: nil, jiraTicket: nil, ciWorkflows: nil, updatedAt: updatedAt, mergedAt: nil
+        )
+        copy.milestoneTitle = title
+        copy.milestoneKnown = true
+        return copy
+    }
+
+    /// The aggregate must be judged from the winning observation, not the first copy `allRows` kept.
+    ///
+    /// The same pull request appears twice: an older draft copy written first, and a newer non-draft
+    /// copy after it. `allRows` keeps the first (stale draft) per spelling, so an evaluation that
+    /// mapped from `allRows` would judge the draft header and read the draft stage. Using the builder's
+    /// winning (newer, non-draft) header must never surface the draft stage.
+    func testTheMilestoneEvaluationJudgesTheNewestCopyNotTheStaleDraft() {
+        let staleDraft = milestoneCopy(number: 1, title: "v2.4", isDraft: true, updatedAt: now)
+        let newerClean = milestoneCopy(
+            number: 1, title: "v2.4", isDraft: false, updatedAt: now.addingTimeInterval(60)
+        )
+        let snapshot = localSnapshot(authored: [staleDraft, newerClean])
+        let definition = BuiltinViews.definitions.first { $0.id == BuiltinViews.milestonesID }!
+
+        let milestone = SavedViewsRuntime().evaluation(
+            views: [definition], snapshot: snapshot, viewer: ViewerContext(login: "viewer")
+        ).views.first { $0.id == BuiltinViews.milestonesID }
+
+        XCTAssertEqual(milestone?.prs.map(\.number), [1], "the duplicate collapses to one member")
+        XCTAssertNotEqual(milestone?.prs.first?.stageRaw, PRStage.draft.rawValue,
+                          "the aggregate is judged from the newer non-draft copy, not the stale draft")
+    }
+
     /// The title alone is not enough: a same-named milestone in another repository is another
     /// milestone, and a sibling milestone in the same repository is not this one.
     func testAMilestoneViewMatchesOnlyItsRepositoryAndTitle() {

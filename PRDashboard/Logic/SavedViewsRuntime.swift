@@ -147,6 +147,10 @@ final class SavedViewsRuntime {
         // The profile's own defaults, so a view that leaves a field unset resolves to the profile's
         // rule rather than the product's — the same rules Team Ops evaluates the same PR under.
         profileRules: BlockerRules = BlockerRules(),
+        // The profile whose team scope a preset-bound built-in evaluates against. Nil for a
+        // personal profile or an old catalog: a scoped view then reports unknown rather than
+        // falling back to every tracked open PR.
+        teamContext: TeamContext? = nil,
         now: Date = Date(),
         calendar: Calendar = .current,
         // Whether this round actually read the whole open set. Defaults to false so a caller that has not
@@ -158,8 +162,21 @@ final class SavedViewsRuntime {
         let mapping = snapshots(headers: Self.allRows(in: snapshot))
 
         var results: [SavedViewEvaluation] = []
+        // One reading of the milestone cache for this round, shared by the aggregate view's membership
+        // and by any single milestone view: two reads could describe different moments.
+        let milestoneReadings = milestoneCache.progressByMilestoneKey()
+        let trackedMilestones = views.compactMap { view -> MilestoneSections.TrackedMilestone? in
+            guard view.kind == .milestone, let binding = view.source.milestone else { return nil }
+            return MilestoneSections.TrackedMilestone(
+                repository: binding.repo, title: binding.title, number: binding.number
+            )
+        }
         for definition in views {
-            let rows = SavedViewsBridge.membershipRows(of: definition, in: snapshot)
+            let rows = SavedViewsBridge.membershipRows(
+                of: definition, in: snapshot,
+                milestoneProgress: milestoneReadings,
+                trackedMilestones: trackedMilestones
+            )
 
             // A rule-derived view has no section of its own: its members are whichever candidates its own
             // rules select. The pool is evaluated once, and the same output both decides membership and
@@ -167,8 +184,25 @@ final class SavedViewsRuntime {
             var poolEvaluations: [String: SavedViewEvaluationInput] = [:]
             var poolIdentifiers: [String] = []
             var derivedViewAnswered = false
-            if rows == nil, let viewer,
-               let pool = SavedViewsBridge.candidates(of: definition, in: snapshot) {
+            var scopeEvidenceComplete = true
+            var candidatePool = rows == nil ? SavedViewsBridge.candidates(of: definition, in: snapshot) : nil
+            if let scope = definition.teamScope, SavedViewTeamScopeMatcher.applies(to: definition),
+               let pool = candidatePool {
+                switch SavedViewTeamScopeMatcher.evaluate(
+                    scope: scope,
+                    teamContext: teamContext,
+                    candidates: pool,
+                    snapshots: mapping.snapshots,
+                    now: now
+                ) {
+                case .unknown:
+                    candidatePool = nil
+                case .scoped(let allowed, let complete):
+                    candidatePool = pool.filter { allowed.contains("\($0.repository)#\($0.number)") }
+                    scopeEvidenceComplete = complete
+                }
+            }
+            if rows == nil, let viewer, let pool = candidatePool {
                 let poolIDs = pool.map { "\($0.repository)#\($0.number)" }
                 poolIdentifiers = poolIDs
                 poolEvaluations = perViewEvaluations(
@@ -177,7 +211,7 @@ final class SavedViewsRuntime {
                     now: now, calendar: calendar, includeDraftStaleness: definition.id == BuiltinViews.draftsID
                 )
                 // A complete list is not a complete judgement if any candidate could not be mapped.
-                derivedViewAnswered = poolIDs.allSatisfy { poolEvaluations[$0] != nil }
+                derivedViewAnswered = scopeEvidenceComplete && poolIDs.allSatisfy { poolEvaluations[$0] != nil }
             }
             let identifiers: [String]
             if let rows {
@@ -196,13 +230,19 @@ final class SavedViewsRuntime {
             let evaluations: [String: SavedViewEvaluationInput]
             let gaps: Set<SourceKind>
             if let viewer, rows != nil {
+                // The milestone aggregate's rows are the winning observation of each pull request,
+                // which need not be the copy `allRows` kept. Judging it from the list's copy would
+                // give the card a stage from one observation and a row from another.
+                let viewMapping = definition.id == BuiltinViews.milestonesID
+                    ? snapshots(headers: rows ?? [])
+                    : mapping
                 evaluations = perViewEvaluations(
-                    for: identifiers, mapping: mapping,
+                    for: identifiers, mapping: viewMapping,
                     rules: definition.blockerRules.resolved(defaults: profileRules), viewer: viewer,
                     now: now, calendar: calendar
                 )
                 gaps = identifiers.reduce(into: Set<SourceKind>()) { partial, identifier in
-                    partial.formUnion(mapping.snapshots[identifier]?.incompleteSources ?? Set(SourceKind.allCases))
+                    partial.formUnion(viewMapping.snapshots[identifier]?.incompleteSources ?? Set(SourceKind.allCases))
                 }
             } else if derivedViewAnswered {
                 // The pool was evaluated with this view's rules; the members are the same output filtered,
@@ -232,6 +272,8 @@ final class SavedViewsRuntime {
                 // Counters this app has actually read; absent means "not collected", which the
                 // service reports as unavailable rather than as zero.
                 progress: milestoneCache.progress(for: [definition], now: now),
+                milestoneProgress: milestoneReadings,
+                trackedMilestones: trackedMilestones,
                 incompleteSources: gaps,
                 evaluations: evaluations,
                 derivedMembershipKnown: derivedViewAnswered && openSetComplete,
@@ -289,6 +331,20 @@ final class SavedViewsRuntime {
         return (sections.authored + sections.reviewRequests + sections.mentioned
             + sections.directMentions + sections.mergedLast24h)
             .filter { seen.insert("\($0.repository)#\($0.number)").inserted }
+    }
+
+    /// Every observation the cache holds, in section order and **without** dropping repeats.
+    ///
+    /// The same pull request can appear in two sections with different facts — an older `OPEN` copy
+    /// under `authored`, a newer merged one under `mergedLast24h`. `allRows` keeps the first occurrence
+    /// per exact spelling, which is the right answer for a list and the wrong one for a consumer that
+    /// must choose the newest observation. The milestone aggregate chooses, so it takes the raw
+    /// observations and lets `MilestoneSections` pick.
+    static func rawRows(in snapshot: LocalSnapshot?) -> [LocalPRSnapshot] {
+        guard let snapshot else { return [] }
+        let sections = snapshot.pullRequests
+        return sections.authored + sections.reviewRequests + sections.mentioned
+            + sections.directMentions + sections.mergedLast24h
     }
 
     /// The mapping itself, exposed so a caller can report what the join could not place.

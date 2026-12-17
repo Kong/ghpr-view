@@ -220,7 +220,12 @@ struct PRPanelView: View {
             if let savedViewsContext = nativeSavedViewsContext {
                 // The Saved Views area observes the controller itself, so a selection change
                 // re-renders here without this view holding a second copy of the selection.
-                PRPanelSavedViewsArea(context: savedViewsContext, fallback: AnyView(listBody(snapshot)))
+                PRPanelSavedViewsArea(
+                    context: savedViewsContext,
+                    fallback: AnyView(listBody(snapshot)),
+                    query: searchText,
+                    selections: snapshot.activeFacetSelections
+                )
             } else {
                 listBody(snapshot)
             }

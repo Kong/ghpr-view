@@ -250,6 +250,7 @@ enum TeamViewsPackage {
     /// never carry personal state even if the package tried.
     private static func shippable(_ view: SavedViewDefinition) -> SavedViewDefinition {
         var copy = view
+        copy.teamScope = nil
         copy.refreshPolicy = ViewRefreshPolicy(mode: copy.refreshPolicy.mode)
         return copy
     }

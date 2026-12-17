@@ -24,6 +24,10 @@ final class MacOSUIUXTests: XCTestCase {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 
+    private func menuItem(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.menuItems.matching(identifier: id).firstMatch
+    }
+
     private func controlValue(_ element: XCUIElement) -> String? {
         if let text = element.value as? String { return text }
         if let number = element.value as? NSNumber { return number.stringValue }
@@ -885,12 +889,33 @@ final class MacOSUIUXTests: XCTestCase {
         page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
     }
 
-    /// A directory of its own, so a save here never touches the human's views.json.
-    private func viewsDirectory(_ name: String) throws -> URL {
+    /// A directory of its own, so a Save here never touches the human's profiles.json.
+    private func profilesDirectory(_ name: String) throws -> URL {
         let dir = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("ghpr-views-\(name)-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("ghpr-profiles-\(name)-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
+    }
+
+    private func profileDocument(at url: URL) throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    }
+
+    private func view(_ id: String, in document: [String: Any]) throws -> [String: Any] {
+        let profiles = try XCTUnwrap(document["profiles"] as? [[String: Any]])
+        let profile = try XCTUnwrap(profiles.first { $0["id"] as? String == "personal-default" })
+        let views = try XCTUnwrap(profile["views"] as? [[String: Any]])
+        return try XCTUnwrap(views.first { $0["id"] as? String == id })
+    }
+
+    private func selectProfileSection(_ app: XCUIApplication, title: String) {
+        let picker = element(app, "settings-profile-sections")
+        XCTAssertTrue(picker.waitForExistence(timeout: 5), "The Profiles workspace exposes its sections")
+        let segment = picker.radioButtons.matching(NSPredicate(format: "label == %@", title)).firstMatch
+        XCTAssertTrue(segment.waitForExistence(timeout: 5), "Missing Profiles section: \(title)")
+        if selectedSegment(of: picker) != title {
+            segment.click()
+        }
     }
 
     /// The built-in row both tests drive. Pinning anything else would let an
@@ -933,8 +958,24 @@ final class MacOSUIUXTests: XCTestCase {
     private func openViewsPage(_ app: XCUIApplication) {
         app.windows["UIUX Fixtures"].buttons["uiux-open-settings"].click()
         XCTAssertTrue(app.windows["Settings"].waitForExistence(timeout: 5))
-        selectSettingsPage(app, rawValue: "views")
-        XCTAssertTrue(element(app, "settings-views-save").waitForExistence(timeout: 5))
+        selectSettingsPage(app, rawValue: "profiles")
+        selectProfileSection(app, title: "Views & Menu Bar")
+        XCTAssertTrue(element(app, Self.authoredRow).waitForExistence(timeout: 5))
+    }
+
+    /// Opens the Views Library's New View menu and picks one of its two entries.
+    private func openNewView(_ app: XCUIApplication, identifier: String) {
+        let menu = element(app, "settings-views-new-menu")
+        XCTAssertTrue(menu.waitForExistence(timeout: 5), "The Views Library offers New View…")
+        menu.click()
+        let item = app.menuItems.matching(identifier: identifier).firstMatch
+        if item.waitForExistence(timeout: 2) {
+            item.click()
+            return
+        }
+        let direct = element(app, identifier)
+        XCTAssertTrue(direct.waitForExistence(timeout: 2), "Missing New View entry: \(identifier)")
+        direct.click()
     }
 
     /// The pin control inside one row, plus the label it will carry once clicked.
@@ -946,15 +987,33 @@ final class MacOSUIUXTests: XCTestCase {
         return (unpin, "Pin")
     }
 
-    /// Save writes the Views page's draft to the directory the test handed the app.
-    /// It says nothing about isolation of the real file: under XCTest every store
-    /// lands in a pid-stamped directory, so that claim needs a non-XCTest run.
-    func testViewsSaveWritesTheDraftToItsOwnDirectory() throws {
-        let dir = try viewsDirectory("save")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("views.json")
+    /// The scrolling form that holds the open editor. `scrollViews.firstMatch` is the Settings
+    /// sidebar, whose frame is what a manual scroll then moves — the editor stays where it was.
+    private func editorForm(_ app: XCUIApplication) -> XCUIElement {
+        let containing = app.scrollViews
+            .containing(.any, identifier: "settings-view-editor-name").firstMatch
+        if containing.exists { return containing }
+        return app.scrollViews.element(boundBy: max(app.scrollViews.count - 1, 0))
+    }
 
-        let app = launch(count: 3, environment: ["GHPR_VIEWS_DIR": dir.path])
+    /// Scrolls the form until `element` can receive a click. A click synthesized at the frame of
+    /// an element scrolled out of view lands on whatever is on screen at those coordinates.
+    @discardableResult
+    private func scrollIntoView(_ element: XCUIElement, in form: XCUIElement,
+                                attempts: Int = 6) -> Bool {
+        for _ in 0..<attempts where !element.isHittable {
+            form.scroll(byDeltaX: 0, deltaY: -250)
+        }
+        return element.isHittable
+    }
+
+    /// Save writes the Views page's draft to the profiles directory the test handed the app.
+    func testViewsSaveWritesTheDraftToItsOwnDirectory() throws {
+        let dir = try profilesDirectory("save")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("profiles.json")
+
+        let app = launch(count: 3, environment: ["GHPR_PROFILES_DIR": dir.path])
         defer { app.terminate() }
         openViewsPage(app)
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path),
@@ -973,22 +1032,21 @@ final class MacOSUIUXTests: XCTestCase {
         // would test the default rather than the draft.
         let pinnedAfterFlip = toggle.afterClick == "Unpin"
 
-        element(app, "settings-views-save").click()
+        element(app, "settings-window-save").click()
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path),
-            "Save must write views.json into the directory the app was given")
+            "Save must write profiles.json into the directory the app was given")
 
-        let document = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
-        let views = document?["views"] as? [[String: Any]] ?? []
-        let saved = views.first { ($0["id"] as? String) == "builtin-authored" }
-        XCTAssertEqual((saved?["display"] as? [String: Any])?["pinToMenuBar"] as? Bool, pinnedAfterFlip,
+        let document = try profileDocument(at: file)
+        let saved = try view("builtin-authored", in: document)
+        XCTAssertEqual((saved["display"] as? [String: Any])?["pinToMenuBar"] as? Bool, pinnedAfterFlip,
             "Save must persist the pin state this row's draft ended in")
     }
 
     func testViewsTabAsksBeforeDiscardAndWindowSaveWritesTheViewsDraft() throws {
-        let dir = try viewsDirectory("leave-and-save")
+        let dir = try profilesDirectory("leave-and-save")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("views.json")
-        let app = launch(count: 3, environment: ["GHPR_VIEWS_DIR": dir.path])
+        let file = dir.appendingPathComponent("profiles.json")
+        let app = launch(count: 3, environment: ["GHPR_PROFILES_DIR": dir.path])
         defer { app.terminate() }
         openViewsPage(app)
 
@@ -1004,7 +1062,8 @@ final class MacOSUIUXTests: XCTestCase {
         XCTAssertTrue(discard.waitForExistence(timeout: 5), "A dirty Views draft must ask before leaving")
         discard.click()
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "Discard must not write Views")
-        selectSettingsPage(app, rawValue: "views")
+        selectSettingsPage(app, rawValue: "profiles")
+        selectProfileSection(app, title: "Views & Menu Bar")
         let second = pinToggle(in: row)
         XCTAssertEqual(second.afterClick, first.afterClick, "The discarded edit must not come back")
         second.control.click()
@@ -1013,19 +1072,17 @@ final class MacOSUIUXTests: XCTestCase {
         let windowSave = element(app, "settings-window-save")
         XCTAssertTrue(windowSave.waitForExistence(timeout: 5))
         windowSave.click()
-        let document = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
-        let views = try XCTUnwrap(document["views"] as? [[String: Any]])
-        let saved = views.first { $0["id"] as? String == "builtin-authored" }
-        XCTAssertEqual((saved?["display"] as? [String: Any])?["pinToMenuBar"] as? Bool, expectedPin)
+        let saved = try view("builtin-authored", in: profileDocument(at: file))
+        XCTAssertEqual((saved["display"] as? [String: Any])?["pinToMenuBar"] as? Bool, expectedPin)
     }
 
     /// Cancel keeps the stored file and puts the same row back the way it was.
     func testViewsCancelKeepsTheStoredFileAndTheOldOrder() throws {
-        let dir = try viewsDirectory("cancel")
+        let dir = try profilesDirectory("cancel")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("views.json")
+        let file = dir.appendingPathComponent("profiles.json")
 
-        let app = launch(count: 3, environment: ["GHPR_VIEWS_DIR": dir.path])
+        let app = launch(count: 3, environment: ["GHPR_PROFILES_DIR": dir.path])
         defer { app.terminate() }
         openViewsPage(app)
         let row = element(app, Self.authoredRow)
@@ -1035,27 +1092,34 @@ final class MacOSUIUXTests: XCTestCase {
         let first = pinToggle(in: row)
         first.control.click()
         XCTAssertTrue(row.buttons[first.afterClick].firstMatch.waitForExistence(timeout: 3))
-        element(app, "settings-views-save").click()
+        element(app, "settings-window-save").click()
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
         let saved = try Data(contentsOf: file)
 
         // Edit again, then cancel: the row must come back and the file stay put.
+        openViewsPage(app)
         let second = pinToggle(in: row)
         second.control.click()
         XCTAssertTrue(row.buttons[second.afterClick].firstMatch.waitForExistence(timeout: 3))
-        element(app, "settings-views-cancel").click()
-        XCTAssertTrue(row.buttons[first.afterClick].firstMatch.waitForExistence(timeout: 5),
-            "Cancel must restore this row's saved pin state")
+        app.windows["Settings"].buttons["Cancel"].click()
+        let discard = app.windows["Settings"].buttons["Discard Changes"].firstMatch
+        XCTAssertTrue(discard.waitForExistence(timeout: 5), "Window Cancel asks before dropping the edit")
+        discard.click()
+        XCTAssertTrue(app.windows["Settings"].waitForNonExistence(timeout: 5))
         XCTAssertEqual(try Data(contentsOf: file), saved,
             "Cancel must not write the store")
+        openViewsPage(app)
+        let reopenedRow = element(app, Self.authoredRow)
+        XCTAssertTrue(reopenedRow.buttons[first.afterClick].firstMatch.waitForExistence(timeout: 5),
+            "Discard must restore the last saved pin state")
     }
 
     /// A restart with the same directory keeps the saved pin order and its shortcut.
     func testViewsKeepThePinOrderAcrossARestart() throws {
-        let dir = try viewsDirectory("restart")
+        let dir = try profilesDirectory("restart")
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let first = launch(count: 3, environment: ["GHPR_VIEWS_DIR": dir.path])
+        let first = launch(count: 3, environment: ["GHPR_PROFILES_DIR": dir.path])
         openViewsPage(first)
         let row = element(first, Self.authoredRow)
         XCTAssertTrue(row.waitForExistence(timeout: 5))
@@ -1076,10 +1140,18 @@ final class MacOSUIUXTests: XCTestCase {
         // `All` holds the first slot for good, so no view is at ⌘1.
         XCTAssertNotEqual(shortcutBefore, "\u{2318}1", "All keeps ⌘1")
 
-        element(first, "settings-views-save").click()
+        element(first, "settings-window-save").click()
+        // Separate the write from the reload: if the unpin never reached the file, a restart that
+        // shows Unpin again is not evidence about what a restart reads.
+        let file = dir.appendingPathComponent("profiles.json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path),
+            "Save has to write the profiles file before the restart can be judged")
+        let savedView = try view("builtin-authored", in: profileDocument(at: file))
+        XCTAssertEqual((savedView["display"] as? [String: Any])?["pinToMenuBar"] as? Bool, false,
+            "The unpin has to be on disk before the restart")
         first.terminate()
 
-        let second = launch(count: 3, environment: ["GHPR_VIEWS_DIR": dir.path])
+        let second = launch(count: 3, environment: ["GHPR_PROFILES_DIR": dir.path])
         defer { second.terminate() }
         openViewsPage(second)
         let reopened = element(second, Self.authoredRow)
@@ -1097,73 +1169,94 @@ final class MacOSUIUXTests: XCTestCase {
     /// the other writer's bytes. Editing first matters twice: Save is disabled on an
     /// unedited page, and the refusal needs a draft that would otherwise be accepted.
     func testViewsRefuseADraftTheFileHasOvertaken() throws {
-        let dir = try viewsDirectory("stale")
+        let dir = try profilesDirectory("stale")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("views.json")
+        let file = dir.appendingPathComponent("profiles.json")
 
-        let app = launch(count: 3, environment: ["GHPR_VIEWS_DIR": dir.path])
+        let app = launch(count: 3, environment: ["GHPR_PROFILES_DIR": dir.path])
         defer { app.terminate() }
         openViewsPage(app)
         let row = element(app, Self.authoredRow)
         XCTAssertTrue(row.waitForExistence(timeout: 5))
 
-        // 1. Edit and save, so the file exists and the page holds a revision.
+        // 1. Create a profiles file through the window's Save.
         let first = pinToggle(in: row)
         first.control.click()
         XCTAssertTrue(row.buttons[first.afterClick].firstMatch.waitForExistence(timeout: 3))
-        element(app, "settings-views-save").click()
+        element(app, "settings-window-save").click()
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path),
             "An edited page writes the file")
         let before = try Data(contentsOf: file)
 
-        // 2. Another writer reorders the views while this page holds its draft. The
-        //    document stays valid, otherwise the store refuses it for another reason.
-        var document = try JSONSerialization.jsonObject(with: before) as? [String: Any] ?? [:]
-        let views = document["views"] as? [[String: Any]] ?? []
+        // 2. Reopen, edit, then let another writer reorder this profile's views while the
+        //    workspace holds its draft.
+        openViewsPage(app)
+        let reopenedRow = element(app, Self.authoredRow)
+        XCTAssertTrue(reopenedRow.waitForExistence(timeout: 5))
+        let second = pinToggle(in: reopenedRow)
+        second.control.click()
+        XCTAssertTrue(reopenedRow.buttons[second.afterClick].firstMatch.waitForExistence(timeout: 3))
+
+        var document = try XCTUnwrap(JSONSerialization.jsonObject(with: before) as? [String: Any])
+        var profiles = try XCTUnwrap(document["profiles"] as? [[String: Any]])
+        let profileIndex = try XCTUnwrap(profiles.firstIndex { $0["id"] as? String == "personal-default" })
+        var profile = try XCTUnwrap(profiles[profileIndex] as? [String: Any])
+        let views = try XCTUnwrap(profile["views"] as? [[String: Any]])
         XCTAssertGreaterThan(views.count, 1, "The swap below needs at least two views")
         let orderBefore = views.compactMap { $0["id"] as? String }
         var swapped = views
         swapped.swapAt(0, 1)
-        document["views"] = swapped
+        profile["views"] = swapped
+        profiles[profileIndex] = profile
+        document["profiles"] = profiles
         let overtaken = try JSONSerialization.data(withJSONObject: document)
         try overtaken.write(to: file)
-        let rewritten = try JSONSerialization.jsonObject(with: overtaken) as? [String: Any] ?? [:]
-        let orderAfter = (rewritten["views"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+        let rewritten = try XCTUnwrap(JSONSerialization.jsonObject(with: overtaken) as? [String: Any])
+        let rewrittenProfiles = try XCTUnwrap(rewritten["profiles"] as? [[String: Any]])
+        let rewrittenProfile = try XCTUnwrap(rewrittenProfiles.first { $0["id"] as? String == "personal-default" })
+        let orderAfter = (rewrittenProfile["views"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
         XCTAssertEqual(orderAfter.prefix(2).reversed(), Array(orderBefore.prefix(2)),
             "The premise is that the other writer really reordered the views")
 
-        // 3. Edit again so Save is enabled, then save the now-overtaken draft.
-        let second = pinToggle(in: row)
-        second.control.click()
-        XCTAssertTrue(row.buttons[second.afterClick].firstMatch.waitForExistence(timeout: 3))
-        let saveButton = element(app, "settings-views-save")
-        XCTAssertTrue(saveButton.isEnabled,
-            "An edited page must offer Save, or this test proves nothing about refusal")
+        // 3. The window Save must refuse the now-overtaken draft.
+        let saveButton = element(app, "settings-window-save")
         saveButton.click()
 
         // Bytes first: this line alone separates "refused but unlabelled" from
         // "the save overwrote the other writer", and only the first is about wording.
         let afterSave = try Data(contentsOf: file)
         // Labels come back empty for these rows, so the page names the message.
-        let refusal = element(app, "settings-views-error")
+        let refusal = element(app, "settings-profile-workspace-message")
         XCTAssertEqual(afterSave, overtaken,
             "A refused save must leave the other writer's bytes alone")
         XCTAssertTrue(refusal.waitForExistence(timeout: 5),
             "The page must say the draft is stale")
     }
 
-    /// A draft the store cannot accept is refused in the page and on disk. The seed is
-    /// a valid custom view, so the refusal comes from the empty name, not a bad file.
+    /// A valid custom view is created first. Clearing its name is refused, and the file
+    /// remains unchanged when the window's unified Save reaches the open row editor.
     func testViewsRefuseACustomViewWithNoName() throws {
-        let dir = try viewsDirectory("invalid")
+        let dir = try profilesDirectory("invalid")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("views.json")
-        let seed = #"{"version":1,"views":[{"id":"settings-test-search","name":"Settings test search","kind":"search","source":{"query":"is:open"}}]}"#
-        try Data(seed.utf8).write(to: file)
+        let file = dir.appendingPathComponent("profiles.json")
+
+        let app = launch(count: 3, environment: ["GHPR_PROFILES_DIR": dir.path])
+        defer { app.terminate() }
+        openViewsPage(app)
+
+        openNewView(app, identifier: "settings-views-new-search")
+        let editorName = element(app, "settings-view-editor-name")
+        XCTAssertTrue(editorName.waitForExistence(timeout: 5))
+        editorName.click()
+        editorName.typeText("Settings test search")
+        let query = element(app, "settings-view-editor-query")
+        query.click()
+        query.typeText("is:open")
+        element(app, "settings-view-editor-commit").click()
+        XCTAssertFalse(element(app, "settings-view-editor-name").waitForExistence(timeout: 2))
+        element(app, "settings-window-save").click()
         let seeded = try Data(contentsOf: file)
 
-        let app = launch(count: 3, environment: ["GHPR_VIEWS_DIR": dir.path])
-        defer { app.terminate() }
         openViewsPage(app)
         let row = element(app, "settings-view-row-settings-test-search")
         XCTAssertTrue(row.waitForExistence(timeout: 5), "The seeded custom view is listed")
@@ -1174,27 +1267,27 @@ final class MacOSUIUXTests: XCTestCase {
         nameField.typeKey("a", modifierFlags: .command)
         nameField.typeKey(.delete, modifierFlags: [])
 
-        element(app, "settings-views-save").click()
+        element(app, "settings-window-save").click()
         XCTAssertEqual(try Data(contentsOf: file), seeded,
             "A refused draft must leave the file alone")
-        XCTAssertTrue(element(app, "settings-views-error").waitForExistence(timeout: 5),
-            "The page must say why the draft was refused")
+        XCTAssertTrue(element(app, "settings-profile-workspace-message").waitForExistence(timeout: 5),
+            "The Profiles workspace must say why the draft was refused")
     }
 
     /// The editor previews through the app's own evaluation path, and shows three of the
     /// five rows it fetched while stating the real total.
     func testViewsEditorPreviewsThreeOfFiveFetchedRows() throws {
-        let dir = try viewsDirectory("preview")
+        let dir = try profilesDirectory("preview")
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let app = launch(count: 3, environment: [
-            "GHPR_VIEWS_DIR": dir.path,
+            "GHPR_PROFILES_DIR": dir.path,
             "GHPR_VIEWS_PREVIEW_FIXTURE": "3of5",
         ])
         defer { app.terminate() }
         openViewsPage(app)
 
-        element(app, "settings-views-new-search").click()
+        openNewView(app, identifier: "settings-views-new-search")
         let name = element(app, "settings-view-editor-name")
         XCTAssertTrue(name.waitForExistence(timeout: 5), "The editor opens for a new view")
         name.click()
@@ -1222,17 +1315,17 @@ final class MacOSUIUXTests: XCTestCase {
 
     /// An unknown membership reaches the screen as "unknown", never as a zero result.
     func testViewsEditorPreviewSaysUnknownInsteadOfZero() throws {
-        let dir = try viewsDirectory("preview-unknown")
+        let dir = try profilesDirectory("preview-unknown")
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let app = launch(count: 3, environment: [
-            "GHPR_VIEWS_DIR": dir.path,
+            "GHPR_PROFILES_DIR": dir.path,
             "GHPR_VIEWS_PREVIEW_FIXTURE": "membershipUnknown",
         ])
         defer { app.terminate() }
         openViewsPage(app)
 
-        element(app, "settings-views-new-search").click()
+        openNewView(app, identifier: "settings-views-new-search")
         let name = element(app, "settings-view-editor-name")
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.click()
@@ -1258,27 +1351,35 @@ final class MacOSUIUXTests: XCTestCase {
     /// drives it the way a person would and pins both answers: a bare number that nothing has
     /// resolved is refused beside the field, and the title saves as the binding's title.
     func testViewsMilestoneEditorTakesATitleAndRefusesAnUnresolvedNumber() throws {
-        let dir = try viewsDirectory("milestone")
+        let dir = try profilesDirectory("milestone")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("views.json")
+        let file = dir.appendingPathComponent("profiles.json")
 
-        let app = launch(count: 3, environment: ["GHPR_VIEWS_DIR": dir.path])
+        let app = launch(count: 3, environment: ["GHPR_PROFILES_DIR": dir.path])
         defer { app.terminate() }
         openViewsPage(app)
 
-        element(app, "settings-views-new-milestone").click()
+        openNewView(app, identifier: "settings-views-new-milestone")
         let name = element(app, "settings-view-editor-name")
         XCTAssertTrue(name.waitForExistence(timeout: 5), "The editor opens for a new milestone view")
         name.click()
         name.typeText("Release check")
         XCTAssertEqual(controlValue(name), "Release check", "The click has to reach the name field")
 
-        let form = app.scrollViews.firstMatch
+        let form = editorForm(app)
+        // Two fields, one stored `owner/name`: the organization is answered first because the
+        // repository field stays disabled until it is.
+        let org = element(app, "settings-view-editor-milestone-org")
+        XCTAssertTrue(scrollIntoView(org, in: form), "The organization field has to be reachable")
+        org.click()
+        org.typeText("Kong")
+        XCTAssertEqual(controlValue(org), "Kong")
+
         let repo = element(app, "settings-view-editor-milestone-repo")
-        for _ in 0..<2 where !repo.isHittable { form.scroll(byDeltaX: 0, deltaY: -350) }
         repo.click()
-        repo.typeText("Kong/kong")
-        XCTAssertEqual(controlValue(repo), "Kong/kong")
+        repo.typeText("kong")
+        XCTAssertEqual(controlValue(repo), "kong",
+                       "the repository field holds the name alone; the owner stays in the field above")
 
         let milestone = element(app, "settings-view-editor-milestone")
         XCTAssertTrue(milestone.exists, "The one milestone field is on the page")
@@ -1287,8 +1388,7 @@ final class MacOSUIUXTests: XCTestCase {
         XCTAssertEqual(controlValue(milestone), "42", "The field takes a number as typed")
 
         let commit = element(app, "settings-view-editor-commit")
-        for _ in 0..<2 where !commit.isHittable { form.scroll(byDeltaX: 0, deltaY: -350) }
-        XCTAssertTrue(commit.isHittable, "Commit has to be reachable before clicking it")
+        XCTAssertTrue(scrollIntoView(commit, in: form), "Commit has to be reachable before clicking it")
         commit.click()
 
         let issue = element(app, "settings-view-editor-issue-milestone_number_unresolved")
@@ -1302,15 +1402,32 @@ final class MacOSUIUXTests: XCTestCase {
         milestone.typeKey("a", modifierFlags: .command)
         milestone.typeText("aigw-2.4.1")
         XCTAssertEqual(controlValue(milestone), "aigw-2.4.1")
+        name.click()
+        XCTAssertEqual(controlValue(milestone), "aigw-2.4.1",
+            "Leaving the field keeps the typed title while its validation state settles")
+        // The refusal added a line above the buttons, so the same click has to be brought back
+        // into view instead of landing where Commit used to be.
+        XCTAssertTrue(scrollIntoView(commit, in: form),
+            "Commit has to be reachable again after the refusal grew the form")
+        XCTAssertTrue(commit.isEnabled, "A valid title leaves Commit enabled")
         commit.click()
-        XCTAssertFalse(element(app, "settings-view-editor-name").waitForExistence(timeout: 2),
-            "A title is enough to commit, so the editor closes")
+        let editor = element(app, "settings-view-editor-name")
+        let editorRemainsOpen = editor.waitForExistence(timeout: 2)
+        let remainingIssues = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "settings-view-editor-issue-"))
+            .allElementsBoundByIndex.map(\.label)
+        XCTAssertFalse(editorRemainsOpen,
+            "A title is enough to commit, so the editor closes; remaining issues: \(remainingIssues)")
+        XCTAssertTrue(element(app, "settings-view-row-release-check").waitForExistence(timeout: 2),
+            "A valid title creates the view in the unsaved catalog")
 
-        element(app, "settings-views-save").click()
-        let document = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
-        let views = document?["views"] as? [[String: Any]] ?? []
-        let saved = views.first { ($0["name"] as? String) == "Release check" }
-        let source = saved?["source"] as? [String: Any]
+        element(app, "settings-window-save").click()
+        let document = try profileDocument(at: file)
+        let profiles = try XCTUnwrap(document["profiles"] as? [[String: Any]])
+        let profile = try XCTUnwrap(profiles.first { $0["id"] as? String == "personal-default" })
+        let views = try XCTUnwrap(profile["views"] as? [[String: Any]])
+        let saved = try XCTUnwrap(views.first { $0["name"] as? String == "Release check" })
+        let source = saved["source"] as? [String: Any]
         let binding = source?["milestone"] as? [String: Any]
         XCTAssertEqual(binding?["repo"] as? String, "Kong/kong")
         XCTAssertEqual(binding?["title"] as? String, "aigw-2.4.1", "The title is what the view saves")
@@ -1320,21 +1437,18 @@ final class MacOSUIUXTests: XCTestCase {
     /// Asking for a preview is a read: it must not write the file, even with a draft that
     /// was never saved.
     func testViewsEditorPreviewLeavesTheFileAlone() throws {
-        let dir = try viewsDirectory("preview-readonly")
+        let dir = try profilesDirectory("preview-readonly")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("views.json")
-        let seed = #"{"version":1,"views":[{"id":"settings-test-search","name":"Settings test search","kind":"search","source":{"query":"is:open"}}]}"#
-        try Data(seed.utf8).write(to: file)
-        let before = try Data(contentsOf: file)
+        let file = dir.appendingPathComponent("profiles.json")
 
         let app = launch(count: 3, environment: [
-            "GHPR_VIEWS_DIR": dir.path,
+            "GHPR_PROFILES_DIR": dir.path,
             "GHPR_VIEWS_PREVIEW_FIXTURE": "3of5",
         ])
         defer { app.terminate() }
         openViewsPage(app)
 
-        element(app, "settings-views-new-search").click()
+        openNewView(app, identifier: "settings-views-new-search")
         let name = element(app, "settings-view-editor-name")
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.click()
@@ -1351,11 +1465,8 @@ final class MacOSUIUXTests: XCTestCase {
         // The button sits at the bottom of a scrolling form, so it has to be brought into
         // view before the click can land; clicking an off-screen point proves nothing.
         let preview = element(app, "settings-view-editor-preview")
-        let form = app.scrollViews.firstMatch
-        for _ in 0..<2 where !preview.isHittable {
-            form.scroll(byDeltaX: 0, deltaY: -350)
-        }
-        XCTAssertTrue(preview.isHittable, "The Preview button has to be reachable before clicking it")
+        XCTAssertTrue(scrollIntoView(preview, in: editorForm(app)),
+            "The Preview button has to be reachable before clicking it")
         preview.click()
         let summary = element(app, "settings-view-preview-summary")
         if !summary.waitForExistence(timeout: 5) {
@@ -1363,24 +1474,24 @@ final class MacOSUIUXTests: XCTestCase {
             XCTFail("The preview did not appear for a valid draft; labels: \(labels)")
         }
 
-        XCTAssertEqual(try Data(contentsOf: file), before,
-            "A preview must not write anything to disk")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path),
+            "A preview must not create or write profiles.json")
     }
 
     /// The conditions and the raw query are two views of one string: editing either has to
     /// move the other, or the page would show one query and search for another.
     func testViewsEditorKeepsConditionsAndQueryInStep() throws {
-        let dir = try viewsDirectory("conditions")
+        let dir = try profilesDirectory("conditions")
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let app = launch(count: 3, environment: [
-            "GHPR_VIEWS_DIR": dir.path,
+            "GHPR_PROFILES_DIR": dir.path,
             "GHPR_VIEWS_PREVIEW_FIXTURE": "3of5",
         ])
         defer { app.terminate() }
         openViewsPage(app)
 
-        element(app, "settings-views-new-search").click()
+        openNewView(app, identifier: "settings-views-new-search")
         let name = element(app, "settings-view-editor-name")
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.click()
@@ -1409,8 +1520,341 @@ final class MacOSUIUXTests: XCTestCase {
             "Typing a state back into the query has to select it in the form")
     }
 
-    func testSettingsFivePagesAndWindowReuseResetNavigation() {
-        // Point the Team page's roster read at an empty directory: with no `profiles.json` the
+    func testNewProfileTemplateCreatesAndPersistsTheProfile() throws {
+        let dir = try profilesDirectory("template-create")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("profiles.json")
+        let app = launch(count: 3, environment: ["GHPR_PROFILES_DIR": dir.path])
+        defer { app.terminate() }
+
+        app.windows["UIUX Fixtures"].buttons["uiux-open-settings"].click()
+        XCTAssertTrue(app.windows["Settings"].waitForExistence(timeout: 5))
+        selectSettingsPage(app, rawValue: "profiles")
+        element(app, "settings-profiles-new").click()
+        XCTAssertTrue(element(app, "new-profile-template-sheet").waitForExistence(timeout: 5))
+        let templateHero = element(app, "new-profile-agent-hero")
+        XCTAssertTrue(templateHero.waitForExistence(timeout: 5),
+            "The template sheet leads with the Coding Agent hero card")
+        let templateCopy = element(app, "new-profile-copy-agent-prompt")
+        XCTAssertTrue(templateCopy.exists,
+            "The template sheet has the same Agent Prompt entry point")
+        let templatePicker = element(app, "new-profile-template-picker")
+        XCTAssertTrue(templatePicker.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(templateCopy.frame.minY, templateHero.frame.minY)
+        XCTAssertLessThanOrEqual(templateCopy.frame.maxY, templateHero.frame.maxY)
+        XCTAssertLessThanOrEqual(templateHero.frame.maxY, templatePicker.frame.minY + 1,
+            "The hero card sits above the manual templates")
+
+        element(app, "new-profile-template-focus_mode").click()
+        let name = element(app, "new-profile-name")
+        name.click()
+        name.typeKey("a", modifierFlags: .command)
+        name.typeText("UI Smoke Focus")
+        let identifier = element(app, "new-profile-identifier")
+        identifier.click()
+        identifier.typeKey("a", modifierFlags: .command)
+        identifier.typeText("ui-smoke-focus")
+        element(app, "new-profile-create").click()
+
+        let nameField = element(app, "settings-profile-name")
+        XCTAssertTrue(nameField.waitForExistence(timeout: 8))
+        XCTAssertEqual(waitForFieldValue(nameField, toBe: "UI Smoke Focus"), "UI Smoke Focus",
+            "The context bar switches to the newly created profile")
+        XCTAssertFalse(element(app, "new-profile-template-sheet").exists)
+        let document = try profileDocument(at: file)
+        XCTAssertEqual(document["schemaVersion"] as? Int, 2)
+        let profiles = try XCTUnwrap(document["profiles"] as? [[String: Any]])
+        let created = try XCTUnwrap(profiles.first { $0["id"] as? String == "ui-smoke-focus" })
+        XCTAssertEqual(created["name"] as? String, "UI Smoke Focus")
+        XCTAssertEqual(created["notificationMode"] as? String, "focus_mute")
+        XCTAssertGreaterThan((created["views"] as? [[String: Any]] ?? []).count, 0)
+
+        nameField.click()
+        nameField.typeKey("a", modifierFlags: .command)
+        nameField.typeText("Edited Focus Draft")
+        let switcher = element(app, "settings-profile-switcher")
+        switcher.click()
+        element(app, "settings-profile-switch-item-personal-default").click()
+        XCTAssertTrue(element(app, "settings-profile-switch-cancel").waitForExistence(timeout: 5))
+        XCTAssertTrue(element(app, "settings-profile-switch-save").exists)
+        XCTAssertTrue(element(app, "settings-profile-switch-discard").exists)
+        element(app, "settings-profile-switch-cancel").click()
+        XCTAssertEqual(controlValue(nameField), "Edited Focus Draft",
+            "Cancel keeps the currently selected profile and its draft")
+
+        switcher.click()
+        element(app, "settings-profile-switch-item-personal-default").click()
+        element(app, "settings-profile-switch-discard").click()
+        XCTAssertNotEqual(waitForFieldValue(nameField, toDifferFrom: "Edited Focus Draft"), "Edited Focus Draft",
+            "Discard switches to the other profile without saving the draft")
+
+        nameField.click()
+        nameField.typeKey("a", modifierFlags: .command)
+        nameField.typeText("Saved Personal Draft")
+        switcher.click()
+        element(app, "settings-profile-switch-item-ui-smoke-focus").click()
+        element(app, "settings-profile-switch-save").click()
+        XCTAssertEqual(waitForFieldValue(nameField, toBe: "UI Smoke Focus"), "UI Smoke Focus",
+            "Save commits the current profile before switching")
+        let savedDocument = try profileDocument(at: file)
+        let savedPersonal = try XCTUnwrap(
+            (savedDocument["profiles"] as? [[String: Any]])?.first { $0["id"] as? String == "personal-default" }
+        )
+        XCTAssertEqual(savedPersonal["name"] as? String, "Saved Personal Draft",
+            "Save commits the current profile before switching")
+    }
+
+    func testProfilesTwoColumnLayoutFitsTheMinimumWindow() {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("ghpr-profiles-layout-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let app = launch(count: 3, environment: ["GHPR_PROFILES_DIR": dir.path])
+        defer { app.terminate() }
+        app.windows["UIUX Fixtures"].buttons["uiux-open-settings"].click()
+        let settings = app.windows["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        selectSettingsPage(app, rawValue: "profiles")
+
+        XCTAssertEqual(settings.frame.width, 780, accuracy: 2,
+            "Settings opens at its minimum width, where the layout has to fit")
+        let windowFrame = settings.frame
+        let allowed = windowFrame.insetBy(dx: -1, dy: -1)
+        let sidebar = element(app, "settings-sidebar")
+        XCTAssertEqual(sidebar.frame.width, 180, accuracy: 2,
+            "The native sidebar keeps its fixed width")
+        let profileWorkspace = element(app, "settings-profiles-workspace")
+        XCTAssertTrue(profileWorkspace.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(profileWorkspace.frame.width, 600,
+            "The profile editor receives the full right-hand column")
+        let globalHeader = sidebar.staticTexts["Global"]
+        XCTAssertTrue(globalHeader.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(globalHeader.frame.width, 30,
+            "The native Global section heading is shown in full, not clipped to its last letters")
+        XCTAssertGreaterThanOrEqual(globalHeader.frame.minX, sidebar.frame.minX + 4)
+        XCTAssertLessThanOrEqual(globalHeader.frame.maxX, sidebar.frame.maxX - 4,
+            "The Global section heading stays inside the sidebar's native insets")
+
+        let context = element(app, "settings-profile-switcher")
+        let sections = element(app, "settings-profile-sections")
+        let agentHero = element(app, "settings-agent-hero")
+        let agentBadges = element(app, "settings-agent-badges")
+        let agentCopy = element(app, "settings-copy-agent-prompt")
+        XCTAssertTrue(context.waitForExistence(timeout: 5))
+        XCTAssertTrue(sections.waitForExistence(timeout: 5))
+        XCTAssertTrue(agentHero.waitForExistence(timeout: 5),
+            "The Profiles pane shows the single-row Coding Agent hero bar")
+        XCTAssertTrue(agentBadges.waitForExistence(timeout: 5))
+        XCTAssertTrue(agentCopy.waitForExistence(timeout: 5))
+        XCTAssertTrue(context.label.contains("Personal"),
+            "The closed profile switcher identifies the profile kind")
+        XCTAssertTrue(context.label.contains("Active"),
+            "The closed profile switcher identifies the active profile")
+        XCTAssertGreaterThan(context.frame.width, 300,
+            "The closed profile switcher exposes a full-row hit target, not just its title")
+        XCTAssertGreaterThanOrEqual(context.frame.height, 24,
+            "The closed profile switcher keeps a single-row height")
+        XCTAssertLessThanOrEqual(context.frame.height, 40,
+            "The closed profile switcher must not stretch the top bar vertically")
+        let heroBand = sections.frame.minY - context.frame.maxY
+        XCTAssertGreaterThanOrEqual(heroBand, 36,
+            "A compact Coding Agent hero row occupies the space between the picker and the sections")
+        XCTAssertLessThanOrEqual(heroBand, 80,
+            "The Coding Agent hero row does not leave a blank band above the sections")
+        XCTAssertLessThanOrEqual(agentHero.frame.height, 26,
+            "The hero AX group's children stay on one row rather than stacking vertically")
+        XCTAssertLessThanOrEqual(abs(agentBadges.frame.midY - agentCopy.frame.midY), 6,
+            "The badges and copy button align on the same single hero row")
+        XCTAssertGreaterThanOrEqual(agentHero.frame.width, profileWorkspace.frame.width - 32,
+            "The Coding Agent hero bar spans the right pane")
+        XCTAssertLessThanOrEqual(context.frame.maxY, agentHero.frame.minY + 2,
+            "The Coding Agent hero bar sits below the profile picker")
+        XCTAssertLessThanOrEqual(agentHero.frame.maxY, sections.frame.minY + 2,
+            "The Coding Agent hero bar sits above the section picker")
+        XCTAssertGreaterThanOrEqual(agentCopy.frame.minY, context.frame.maxY)
+        XCTAssertLessThanOrEqual(agentCopy.frame.maxY, sections.frame.minY,
+            "The copy button stays inside the hero band between picker and sections")
+        let badgeSummary = agentBadges.label
+        for name in ["Claude Code", "Codex", "VS Code", "OpenCode", "Pi", "OMP"] {
+            XCTAssertTrue(badgeSummary.contains(name),
+                "The badge group names \(name) for VoiceOver")
+        }
+        XCTAssertTrue(badgeSummary.contains("and more"),
+            "The badge group says the six marks are examples, not the whole list")
+        XCTAssertLessThanOrEqual(
+            sections.frame.minY - profileWorkspace.frame.minY, 130,
+            "The segmented picker stays pinned under the profile bar and one-row hero")
+        XCTAssertGreaterThanOrEqual(
+            sections.frame.width,
+            profileWorkspace.frame.width - 48,
+            "The segmented picker fills the right pane up to its horizontal insets"
+        )
+        let sectionSegments = ["Basic & Team", "Views & Menu Bar", "Advanced"].map { title in
+            sections.radioButtons.matching(NSPredicate(format: "label == %@", title)).firstMatch
+        }
+        let firstSegmentMinX = sectionSegments.map(\.frame.minX).min() ?? .greatestFiniteMagnitude
+        let lastSegmentMaxX = sectionSegments.map(\.frame.maxX).max() ?? -.greatestFiniteMagnitude
+        let firstSegmentMinY = sectionSegments.map(\.frame.minY).min() ?? .greatestFiniteMagnitude
+        XCTAssertEqual(firstSegmentMinX, sections.frame.minX, accuracy: 8,
+            "The first rendered segment starts at the picker’s left inset")
+        XCTAssertEqual(lastSegmentMaxX, sections.frame.maxX, accuracy: 8,
+            "The last rendered segment reaches the picker’s right inset")
+        XCTAssertEqual(firstSegmentMinY, sections.frame.minY, accuracy: 8,
+            "The rendered segments sit inside the picker’s top edge")
+        XCTAssertLessThanOrEqual(
+            firstSegmentMinY - profileWorkspace.frame.minY, 125,
+            "The first segment stays near the top of the content pane")
+        for id in [
+            "settings-profile-switcher", "settings-profiles-new", "settings-profiles-actions",
+            "settings-profile-sections", "settings-profile-name", "settings-profile-icon",
+            "settings-profile-icon-preview", "settings-profile-accent",
+            "settings-profile-accent-swatch-blue", "settings-window-cancel", "settings-window-save",
+            "settings-copy-agent-prompt"
+        ] {
+            let control = element(app, id)
+            XCTAssertTrue(control.waitForExistence(timeout: 5), "Missing Profiles control: \(id)")
+            XCTAssertTrue(allowed.contains(control.frame),
+                "\(id) is clipped by the minimum-width window: \(control.frame) vs \(windowFrame)")
+        }
+        let iconContainer = element(app, "settings-profile-icon-preview")
+        XCTAssertTrue(iconContainer.waitForExistence(timeout: 3),
+            "The 24pt icon preview container is exposed as an accessibility group")
+        XCTAssertEqual(iconContainer.frame.width, 24, accuracy: 2)
+        XCTAssertEqual(iconContainer.frame.height, 24, accuracy: 2)
+        let iconSymbol = app.images.matching(identifier: "settings-profile-icon-preview-symbol").firstMatch
+        XCTAssertTrue(iconSymbol.waitForExistence(timeout: 3),
+            "The SF Symbol remains a separate image inside the 24pt preview container")
+        XCTAssertGreaterThan(iconSymbol.frame.width, 0)
+        XCTAssertGreaterThan(iconSymbol.frame.height, 0)
+        XCTAssertTrue(iconContainer.frame.contains(iconSymbol.frame),
+            "The symbol's accessibility bounds stay inside the actual preview container")
+        for title in ["Name", "Icon", "Accent Color"] {
+            let label = app.staticTexts[title].firstMatch
+            XCTAssertTrue(label.waitForExistence(timeout: 3), "Missing visible field label: \(title)")
+            XCTAssertTrue(allowed.contains(label.frame), "The \(title) field label is clipped")
+        }
+        XCTAssertEqual(element(app, "settings-profile-name").label, "Name")
+        XCTAssertEqual(element(app, "settings-profile-icon").label, "SF Symbol")
+        XCTAssertEqual(element(app, "settings-profile-accent").label, "Accent Color")
+        for title in ["Basic & Team", "Views & Menu Bar", "Advanced"] {
+            let segment = sections.radioButtons.matching(NSPredicate(format: "label == %@", title)).firstMatch
+            XCTAssertTrue(segment.waitForExistence(timeout: 3), "Missing section segment: \(title)")
+            XCTAssertTrue(allowed.contains(segment.frame),
+                "The \(title) segment is clipped: \(segment.frame) vs \(windowFrame)")
+        }
+        let name = element(app, "settings-profile-name")
+        let save = element(app, "settings-window-save")
+        let cancel = element(app, "settings-window-cancel")
+        let longName = "A very long profile name that must leave room for New and the actions menu"
+        name.click()
+        name.typeKey("a", modifierFlags: .command)
+        name.typeText(longName)
+        XCTAssertEqual(waitForFieldValue(name, toBe: longName), longName)
+        XCTAssertTrue(element(app, "settings-window-unsaved").exists,
+            "The fixed bottom bar marks the unsaved profile draft")
+        XCTAssertTrue(context.label.contains(longName),
+            "The context menu reflects the name being edited")
+        XCTAssertLessThanOrEqual(context.frame.maxX, element(app, "settings-profiles-new").frame.minX)
+        XCTAssertLessThanOrEqual(element(app, "settings-profiles-new").frame.maxX,
+            element(app, "settings-profiles-actions").frame.minX)
+        XCTAssertLessThan(context.frame.minY, sections.frame.minY,
+            "The Profile context bar stays above the section picker")
+        XCTAssertLessThan(sections.frame.minY, name.frame.minY,
+            "The section picker stays above the form")
+        let topGap = sections.frame.minY - windowFrame.minY
+        XCTAssertGreaterThan(topGap, 0)
+        XCTAssertLessThanOrEqual(topGap, 170,
+            "The section picker must sit just under the context bar and hero, not float mid-window with a blank band above it")
+        XCTAssertGreaterThan(cancel.frame.minY, name.frame.minY,
+            "Cancel stays in the bottom bar")
+        XCTAssertGreaterThan(save.frame.minY, name.frame.minY, "Cancel / Save stay in the bottom bar")
+        XCTAssertLessThanOrEqual(cancel.frame.maxX, windowFrame.maxX - 8)
+        XCTAssertLessThanOrEqual(save.frame.maxX, windowFrame.maxX - 8)
+        sections.radioButtons["Advanced"].click()
+        let preset = element(app, "settings-profile-blocker-preset")
+        XCTAssertTrue(preset.waitForExistence(timeout: 5))
+        XCTAssertTrue(allowed.contains(preset.frame))
+        XCTAssertTrue(element(app, "settings-profile-custom-thresholds").exists)
+        XCTAssertTrue(element(app, "settings-profile-badge-policy").exists)
+        XCTAssertTrue(element(app, "settings-profile-inactive-behavior").exists)
+    }
+
+    func testProfileDuplicateAndActiveDeleteKeepTheStoreAndSelectionInSync() throws {
+        let dir = try profilesDirectory("profile-duplicate-delete")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("profiles.json")
+        let app = launch(count: 3, environment: ["GHPR_PROFILES_DIR": dir.path])
+        defer { app.terminate() }
+        app.windows["UIUX Fixtures"].buttons["uiux-open-settings"].click()
+        XCTAssertTrue(app.windows["Settings"].waitForExistence(timeout: 5))
+        selectSettingsPage(app, rawValue: "profiles")
+
+        element(app, "settings-profiles-actions").click()
+        menuItem(app, "settings-profiles-duplicate").click()
+        let switcher = element(app, "settings-profile-switcher")
+        let duplicateID = try XCTUnwrap(waitForFieldValue(switcher, toDifferFrom: "personal-default"))
+        XCTAssertNotEqual(duplicateID, "personal-default")
+        var document = try profileDocument(at: file)
+        XCTAssertEqual(document["activeProfileID"] as? String, "personal-default")
+        XCTAssertEqual((document["profiles"] as? [[String: Any]])?.count, 2)
+
+        element(app, "settings-profiles-actions").click()
+        menuItem(app, "settings-profiles-activate").click()
+        document = try profileDocument(at: file)
+        XCTAssertEqual(document["activeProfileID"] as? String, duplicateID)
+
+        element(app, "settings-profile-sections").radioButtons["Advanced"].click()
+        element(app, "settings-profile-delete").click()
+        XCTAssertTrue(element(app, "settings-profile-delete-cancel").waitForExistence(timeout: 5))
+        element(app, "settings-profile-delete-cancel").click()
+        XCTAssertEqual(controlValue(switcher), duplicateID)
+        XCTAssertEqual((try profileDocument(at: file)["profiles"] as? [[String: Any]])?.count, 2)
+
+        element(app, "settings-profile-delete").click()
+        element(app, "settings-profile-delete-confirm").click()
+        XCTAssertEqual(waitForFieldValue(switcher, toBe: "personal-default"), "personal-default")
+        document = try profileDocument(at: file)
+        XCTAssertEqual(document["activeProfileID"] as? String, "personal-default")
+        XCTAssertEqual((document["profiles"] as? [[String: Any]])?.count, 1)
+        let defaultProfile = try XCTUnwrap(
+            (document["profiles"] as? [[String: Any]])?.first { $0["id"] as? String == "personal-default" }
+        )
+        let persistedDefaultName = try XCTUnwrap(defaultProfile["name"] as? String)
+        XCTAssertTrue(switcher.label.contains("Active"),
+            "The closed Profile row visibly marks the repaired default as active")
+        switcher.click()
+        let activeItem = menuItem(app, "settings-profile-switch-item-personal-default")
+        XCTAssertTrue(activeItem.waitForExistence(timeout: 5))
+        let nativeAXTitle = activeItem.title
+        let menuItemDiagnostics = "identifier '\(activeItem.identifier)', label '\(activeItem.label)', title '\(nativeAXTitle)', value '\(String(describing: activeItem.value))'"
+        XCTAssertTrue(nativeAXTitle.contains(persistedDefaultName),
+            "Native menu AX item \(menuItemDiagnostics) must expose persisted Profile name '\(persistedDefaultName)'")
+        XCTAssertTrue(nativeAXTitle.contains("Active"),
+            "Native menu AX item \(menuItemDiagnostics) exposes the active Profile")
+    }
+
+    private func waitForFieldValue(_ field: XCUIElement, toBe expected: String) -> String? {
+        let deadline = Date().addingTimeInterval(5)
+        var value = controlValue(field)
+        while value != expected, Date() < deadline {
+            usleep(100_000)
+            value = controlValue(field)
+        }
+        return value
+    }
+
+    private func waitForFieldValue(_ field: XCUIElement, toDifferFrom previous: String) -> String? {
+        let deadline = Date().addingTimeInterval(5)
+        var value = controlValue(field)
+        while value == previous, Date() < deadline {
+            usleep(100_000)
+            value = controlValue(field)
+        }
+        return value
+    }
+
+    func testSettingsSixPagesAndWindowReuseResetNavigation() {
+        // Point the Profiles page at an empty directory: with no `profiles.json` the
         // store derives the built-in personal profile, so the page's landmark is the same on
         // any machine (CI included) instead of following a human's real profiles.
         let profilesDir = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -1426,15 +1870,9 @@ final class MacOSUIUXTests: XCTestCase {
         // accessibility element covering the root reads 12pt short on macOS 26 and
         // intercepts hit testing, so it cannot serve as the measurement here.
         let pages: [(String, String)] = [
-            ("general", "settings-launch-at-login"),
-            // Profiles comes straight after General in `SettingsTab.allCases`. It has its own
-            // landmark so the arrow walk below does not skip it and land on Pull Requests' page.
             ("profiles", "settings-profiles-new"),
+            ("general", "settings-launch-at-login"),
             ("pullRequests", "settings-show-drafts"),
-            // The Team tab sits between Views and Alerts in `SettingsTab.allCases`, so it must be
-            // in the walk: the arrow-key section below presses ↓ once per entry and would land on
-            // Team when it expects Alerts without this row.
-            ("views", "settings-views-reload"), ("team", "settings-team-members-profile"),
             ("alerts", "settings-enable-notifications"), ("integrations", "settings-jira"),
             ("advanced", "settings-show-onboarding-again")
         ]
@@ -1451,7 +1889,7 @@ final class MacOSUIUXTests: XCTestCase {
         // The arrow walk below is only load-bearing because the loop above proved each
         // landmark belongs to one page. Delete that guard and these statements fall back
         // to always-true, since any page could satisfy the next landmark.
-        selectSettingsPage(app, rawValue: "general")
+        selectSettingsPage(app, rawValue: "profiles")
         for (_, landmark) in pages.dropFirst() {
             app.typeKey(.downArrow, modifierFlags: [])
             XCTAssertTrue(element(app, landmark).waitForExistence(timeout: 5),
@@ -1606,22 +2044,81 @@ final class MacOSUIUXTests: XCTestCase {
         expectLog(app, "digest=none")
     }
 
-    func testActivityDismissCommitsInMemoryAndNewEventRestoresReminder() {
+    /// Reading a card is not dismissing it. The card stays — it is the recorded notification, not a
+    /// queue entry — the unread dot goes away and the action disables itself. A new event on the same
+    /// pull request and reason then reopens that same card as unread with both events under it, which
+    /// is the fixture's grouping rule: one card per pull request and reason, fifteen minutes wide.
+    func testActivityCardMarkReadKeepsTheCardAndANewEventReopensIt() {
         let app = launch(count: 3)
         defer { app.terminate() }
         let controls = app.windows["UIUX Fixtures"]
         controls.buttons["uiux-open-activity"].click()
-        let dismiss = app.windows["Activity"].buttons["Dismiss reminder"].firstMatch
-        XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
-        dismiss.click()
-        expectLog(app, "dismiss reminder in memory")
-        let removed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: dismiss)
-        XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 5), .completed)
+        let card = element(app, "activity-card-ledger-fixture-event-0")
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        // The card's action is "Mark as read"; the id keeps the test about the behaviour rather than
+        // about the wording.
+        let markRead = card.buttons["activity-card-mark-read"]
+        XCTAssertTrue(markRead.waitForExistence(timeout: 5))
+        XCTAssertTrue(markRead.isEnabled, "the first card is unread")
+
+        markRead.click()
+        // One event behind this card, and the fixture reports the ledger key count, not the card count.
+        expectLog(app, "mark 1 event(s) read in memory")
+        XCTAssertTrue(card.exists, "marking a card read does not remove the record of it")
+        let disabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == false"),
+                                                object: markRead)
+        XCTAssertEqual(XCTWaiter.wait(for: [disabled], timeout: 5), .completed,
+                       "a read card has nothing left to mark")
+
         selectWindow(app, named: "UIUX Fixtures")
         controls.buttons["uiux-new-activity-event"].click()
         selectWindow(app, named: "Activity")
-        XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
-        expectLog(app, "new activity event")
+        expectLog(app, "new activity event fixture-followup-1 in memory")
+        // Same pull request, same reason, inside the fifteen minute window: the same card, now two
+        // events and unread again. Its anchor does not move, which is what keeps a click on it stable.
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.windows["Activity"].staticTexts["2 events"].waitForExistence(timeout: 5),
+                      "the new event joins the card it belongs to instead of drawing a second one")
+        let reenabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"),
+                                                 object: markRead)
+        XCTAssertEqual(XCTWaiter.wait(for: [reenabled], timeout: 5), .completed,
+                       "the added event arrives unread, so there is something to read again")
+    }
+
+    /// One reminder that collected two events twenty minutes apart draws two cards, and the oldest
+    /// digest covered only the older one. The click has to land on the card it delivered — not on
+    /// the newer card, which shares the same reminder and sits at the top where the list already
+    /// was.
+    func testDigestClickLandsOnTheCardItCoveredNotOnTheSharedReminder() {
+        let app = launch(count: 3, extraArguments: ["--uiux-two-window-digest"])
+        defer { app.terminate() }
+        let controls = app.windows["UIUX Fixtures"]
+        controls.buttons["uiux-open-activity"].click()
+        let activity = app.windows["Activity"]
+        XCTAssertTrue(activity.waitForExistence(timeout: 5))
+        let scroll = activity.scrollViews.firstMatch
+        XCTAssertTrue(scroll.waitForExistence(timeout: 5))
+        let newer = element(app, "activity-card-ledger-fixture-event-0")
+        let older = element(app, "activity-card-ledger-fixture-event-0-earlier")
+        XCTAssertTrue(newer.waitForExistence(timeout: 5))
+        let top = newer.frame.minY
+        let olderIsVisible = NSPredicate { _, _ in
+            guard older.exists else { return false }
+            let frame = older.frame
+            return !frame.isEmpty && scroll.frame.contains(CGPoint(x: frame.midX, y: frame.midY))
+        }
+        XCTAssertFalse(olderIsVisible.evaluate(with: older), "The older card starts below the fold")
+
+        selectWindow(app, named: "UIUX Fixtures")
+        controls.buttons["uiux-open-digest"].click()
+        expectLog(app, "digest=fixture-digest-0")
+        // A successful jump scrolls past the digest summary at the top of the lazy stack.
+        let landed = XCTNSPredicateExpectation(predicate: olderIsVisible, object: older)
+        XCTAssertEqual(XCTWaiter.wait(for: [landed], timeout: 5), .completed,
+                       "The digest must scroll its covered card into the visible list")
+        XCTAssertEqual(app.windows.matching(identifier: "Activity").count, 1)
+        let movedUp = !newer.exists || newer.frame.minY < top - 20
+        XCTAssertTrue(movedUp, "the list must scroll to the covered card instead of staying at the top")
     }
 
     func testFocusedDetailsEscapeRestoresOriginForKeyboardReturn() {
