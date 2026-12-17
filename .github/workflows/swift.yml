@@ -178,8 +178,10 @@ jobs:
       with:
         files: PRDashboard-${{ steps.version.outputs.version }}.zip
         generate_release_notes: true
+        prerelease: ${{ contains(github.ref_name, '-') }}
 
     - name: Publish release package
+      if: ${{ !contains(github.ref_name, '-') }}
       uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
       with:
         repository: xiaocang/ghpr-view
@@ -192,6 +194,7 @@ jobs:
         fail_on_unmatched_files: true
 
     - name: Update Homebrew Tap
+      if: ${{ !contains(github.ref_name, '-') }}
       env:
         HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         VERSION: ${{ steps.version.outputs.version }}
