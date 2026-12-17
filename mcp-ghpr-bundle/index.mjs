@@ -35720,7 +35720,7 @@ var UriTemplate = class _UriTemplate {
   }
   getNames(expr) {
     const operator = this.getOperator(expr);
-    return expr.slice(operator.length).split(",").map((name) => name.replace("*", "").trim()).filter((name) => name.length > 0);
+    return expr.slice(operator.length).split(",").map((name) => (name.endsWith("*") ? name.slice(0, -1) : name).trim()).filter((name) => name.length > 0);
   }
   encodeValue(value, operator) {
     _UriTemplate.validateLength(value, MAX_VARIABLE_LENGTH, "Variable value");
@@ -35857,7 +35857,7 @@ var UriTemplate = class _UriTemplate {
     for (let i = 0; i < names.length; i++) {
       const { name, exploded } = names[i];
       const value = match[i + 1];
-      const cleanName = name.replace("*", "");
+      const cleanName = name;
       if (exploded && value.includes(",")) {
         result[cleanName] = value.split(",");
       } else {
