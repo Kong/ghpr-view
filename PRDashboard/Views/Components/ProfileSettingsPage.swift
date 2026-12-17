@@ -3088,24 +3088,57 @@ struct CodingAgentBadgeStack: View {
     }
 }
 
+private final class ProfileIconPreviewContainer: NSView {
+    let symbolImageView = NSImageView()
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: 24, height: 24)
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        configureAccessibility()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        configureAccessibility()
+    }
+
+    private func configureAccessibility() {
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(String(localized: "Icon preview"))
+        setAccessibilityIdentifier("settings-profile-icon-preview")
+
+        symbolImageView.imageScaling = .scaleProportionallyDown
+        symbolImageView.setContentHuggingPriority(.required, for: .horizontal)
+        symbolImageView.setContentHuggingPriority(.required, for: .vertical)
+        symbolImageView.setAccessibilityElement(true)
+        symbolImageView.setAccessibilityRole(.image)
+        symbolImageView.setAccessibilityLabel(String(localized: "Icon preview"))
+        symbolImageView.setAccessibilityIdentifier("settings-profile-icon-preview-symbol")
+        symbolImageView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(symbolImageView)
+        NSLayoutConstraint.activate([
+            symbolImageView.widthAnchor.constraint(equalToConstant: 20),
+            symbolImageView.heightAnchor.constraint(equalToConstant: 20),
+            symbolImageView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            symbolImageView.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+    }
+}
+
 private struct ProfileIconPreview: NSViewRepresentable {
     let symbolName: String
 
-    func makeNSView(context: Context) -> NSImageView {
-        let imageView = NSImageView()
-        imageView.imageScaling = .scaleProportionallyDown
-        imageView.setContentHuggingPriority(.required, for: .horizontal)
-        imageView.setContentHuggingPriority(.required, for: .vertical)
-        imageView.setAccessibilityElement(true)
-        imageView.setAccessibilityRole(.image)
-        imageView.setAccessibilityLabel(String(localized: "Icon preview"))
-        imageView.setAccessibilityIdentifier("settings-profile-icon-preview")
-        return imageView
+    func makeNSView(context: Context) -> ProfileIconPreviewContainer {
+        ProfileIconPreviewContainer()
     }
 
-    func updateNSView(_ imageView: NSImageView, context: Context) {
+    func updateNSView(_ container: ProfileIconPreviewContainer, context: Context) {
         let configuration = NSImage.SymbolConfiguration(pointSize: 20, weight: .regular)
-        imageView.image = NSImage(
+        container.symbolImageView.image = NSImage(
             systemSymbolName: symbolName,
             accessibilityDescription: String(localized: "Icon preview")
         )?.withSymbolConfiguration(configuration)
