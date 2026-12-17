@@ -1489,6 +1489,8 @@ final class MacOSUIUXTests: XCTestCase {
         selectSettingsPage(app, rawValue: "profiles")
         element(app, "settings-profiles-new").click()
         XCTAssertTrue(element(app, "new-profile-template-sheet").waitForExistence(timeout: 5))
+        XCTAssertTrue(element(app, "new-profile-copy-agent-prompt").exists,
+            "The template sheet has the same Agent Prompt entry point")
 
         element(app, "new-profile-template-focus_mode").click()
         let name = element(app, "new-profile-name")
@@ -1621,7 +1623,8 @@ final class MacOSUIUXTests: XCTestCase {
             "settings-profile-switcher", "settings-profiles-new", "settings-profiles-actions",
             "settings-profile-sections", "settings-profile-name", "settings-profile-icon",
             "settings-profile-icon-preview", "settings-profile-accent",
-            "settings-profile-accent-swatch-blue", "settings-window-cancel", "settings-window-save"
+            "settings-profile-accent-swatch-blue", "settings-window-cancel", "settings-window-save",
+            "settings-copy-agent-prompt"
         ] {
             let control = element(app, id)
             XCTAssertTrue(control.waitForExistence(timeout: 5), "Missing Profiles control: \(id)")

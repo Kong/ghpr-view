@@ -7,6 +7,8 @@ import SwiftUI
 /// success closes it. That is the whole reason `submit` throws rather than returning a Bool.
 struct NewProfileTemplateSheet: View {
     @ObservedObject var model: ProfileTemplateFormModel
+    var promptCopied: Bool = false
+    var onCopyAgentPrompt: () -> Void = {}
     /// Commits the profile. A thrown error is shown in place, and the sheet stays open.
     var submit: (ProfileTemplateOutcome) async throws -> Void
     var onCancel: () -> Void
@@ -301,6 +303,11 @@ struct NewProfileTemplateSheet: View {
                 .accessibilityIdentifier("new-profile-start-blank")
             Button("Import…", action: onImport)
                 .accessibilityIdentifier("new-profile-import")
+            CopyAgentPromptButton(
+                copied: promptCopied,
+                identifier: "new-profile-copy-agent-prompt",
+                action: onCopyAgentPrompt
+            )
             if let notice = model.directoryNotice {
                 Text(notice)
                     .font(.caption)

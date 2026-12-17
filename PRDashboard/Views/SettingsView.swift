@@ -1,5 +1,6 @@
 import SwiftUI
 import ServiceManagement
+import AppKit
 
 enum SettingsWindowMetrics {
     /// Wide enough for the six-item sidebar plus the full-width profile editor without clipping
@@ -932,6 +933,8 @@ struct SettingsContent: View {
     @State private var showProfileRouteNotice = false
     @State private var showClearCacheConfirmation = false
     @State private var showAllEventCategories = false
+    @State private var agentPromptCopied = false
+    @State private var agentPromptFeedbackTask: Task<Void, Never>?
 
     private let refreshIntervalOptions: [(LocalizedStringKey, Double)] = [
         ("1 minute", 60),
@@ -1000,6 +1003,22 @@ struct SettingsContent: View {
                 Divider()
 
                 HStack(spacing: 12) {
+                    if navigation.tab == .profiles {
+                        HStack(spacing: 8) {
+                            Text("Skip manual setup?")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            CopyAgentPromptButton(
+                                copied: agentPromptCopied,
+                                identifier: "settings-copy-agent-prompt",
+                                action: copyAgentPrompt
+                            )
+                            .font(.caption)
+                        }
+                    }
+                    Spacer(minLength: 8)
                     if settingsHasUnsavedChanges {
                         Label("Unsaved changes", systemImage: "exclamationmark.circle.fill")
                             .font(.callout)
@@ -1008,7 +1027,6 @@ struct SettingsContent: View {
                             .fixedSize(horizontal: true, vertical: false)
                             .accessibilityIdentifier("settings-window-unsaved")
                     }
-                    Spacer(minLength: 8)
                     Button("Cancel", role: .cancel) {
                         if viewsLeave.requestLeave(to: .close) {
                             showLeaveConfirmation = true
@@ -1503,6 +1521,23 @@ struct SettingsContent: View {
             || teamMembers.hasChanges
     }
 
+    private func copyAgentPrompt() {
+        let prompt = ProfileAgentPrompt.make(
+            profiles: profilesWorkspace.profiles,
+            activeProfileID: profilesWorkspace.activeProfileID
+        )
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        guard pasteboard.setString(prompt, forType: .string) else { return }
+        agentPromptCopied = true
+        agentPromptFeedbackTask?.cancel()
+        agentPromptFeedbackTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled else { return }
+            agentPromptCopied = false
+        }
+    }
+
     @ViewBuilder
     private var settingsForm: some View {
         if navigation.tab == .profiles {
@@ -1514,7 +1549,9 @@ struct SettingsContent: View {
                     section: $profileSection,
                     inputCandidates: inputCandidates?() ?? InputCandidateSource(),
                     directory: directory,
-                    onProfileSelected: selectWorkspaceProfile
+                    onProfileSelected: selectWorkspaceProfile,
+                    promptCopied: agentPromptCopied,
+                    onCopyAgentPrompt: copyAgentPrompt
                 )
             } else {
                 ProgressView()

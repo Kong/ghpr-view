@@ -1116,6 +1116,26 @@
         }
       }
     },
+    "Copy Agent Prompt": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制 Agent 提示词"
+          }
+        }
+      }
+    },
+    "Copy a prompt that lets Claude Code, Cursor, or Codex configure your profiles via the ghpr CLI.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制一段提示词，让 Claude Code、Cursor 或 Codex 通过 ghpr CLI 配置你的档案。"
+          }
+        }
+      }
+    },
     "Create a classic Personal Access Token at GitHub Settings > Developer settings > Personal access tokens (classic)": {
       "localizations": {
         "zh-Hans": {
@@ -2526,6 +2546,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "跳过"
+          }
+        }
+      }
+    },
+    "Skip manual setup?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不想手动设置？"
           }
         }
       }
@@ -4330,6 +4360,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "已复制"
+          }
+        }
+      }
+    },
+    "Copied — paste into your agent": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制 — 粘贴到你的编程代理"
           }
         }
       }

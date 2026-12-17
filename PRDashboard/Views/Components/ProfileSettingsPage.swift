@@ -1305,6 +1305,8 @@ struct ProfilesSettingsWorkspace: View {
     var inputCandidates: InputCandidateSource
     var directory: InputDirectory?
     var onProfileSelected: (String) -> Void
+    var promptCopied: Bool = false
+    var onCopyAgentPrompt: () -> Void = {}
 
     @State private var pendingProfileID: String?
     @State private var showSwitchConfirmation = false
@@ -1430,6 +1432,8 @@ struct ProfilesSettingsWorkspace: View {
                 if let templateModel {
                     NewProfileTemplateSheet(
                         model: templateModel,
+                        promptCopied: promptCopied,
+                        onCopyAgentPrompt: onCopyAgentPrompt,
                         submit: { outcome in
                             let createdID = try model.create(outcome)
                             activeSheet = nil
@@ -2530,6 +2534,78 @@ struct ProfilesSettingsWorkspace: View {
         guard model.save() else { return false }
         viewsModel.reload()
         return true
+    }
+}
+
+enum ProfileAgentPrompt {
+    static func make(profiles: [Profile], activeProfileID: String) -> String {
+        let validProfiles = profiles.compactMap { profile -> (id: String, kind: String)? in
+            guard let id = safeProfileID(profile.id) else { return nil }
+            return (id, profile.kind.rawValue)
+        }
+        let active = safeProfileID(activeProfileID).flatMap { activeID in
+            validProfiles.first { $0.id == activeID }
+        }
+        let context: [String: Any] = [
+            "cliCommand": "ghpr",
+            "activeProfile": active.map { ["id": $0.id, "type": $0.kind] as Any } ?? NSNull(),
+            "existingProfileIDs": validProfiles.map(\.id)
+        ]
+        let contextJSON: String
+        if let data = try? JSONSerialization.data(withJSONObject: context, options: [.prettyPrinted, .sortedKeys]),
+           let value = String(data: data, encoding: .utf8) {
+            contextJSON = value
+        } else {
+            contextJSON = #"{"cliCommand":"ghpr","activeProfile":null,"existingProfileIDs":[]}"#
+        }
+
+        return """
+        You are helping configure the local ghpr-view macOS app using the user's local `ghpr` CLI. Do not use MCP tools.
+
+        Local context (JSON):
+        ```json
+        \(contextJSON)
+        ```
+        CLI invocation is `ghpr`; resolve it with `command -v ghpr` if needed. Do not print or include absolute local paths.
+
+        Follow this workflow:
+        1. Run `ghpr profile list --json` and `ghpr profile --help` first to inspect current profiles, the exact revision, and supported commands. If an older build exits non-zero for `--help`, you may still read its usage output to detect supported commands. For an existing profile, run `ghpr profile export <id>` to inspect its current JSON. Use the `ghpr profile --help` usage as the capability probe: when it lists `ghpr profile apply <path|-> --id <profile-id> --revision N [--dry-run] [--json]`, edit the exported package (or pass it via stdin `-`) and validate with `ghpr profile apply <path|-> --id <profile-id> --revision N --dry-run`; when it is absent, use only the supported `create`/`edit`/`import`/`use` commands (pass the current `--revision N` wherever help lists it, including `ghpr profile import <path|-> --revision N`) and explain any limits. If the user is in a git repository, you may inspect `git remote -v` to infer org/repo names.
+        2. If the goal is unclear, ask at most two concise questions.
+        3. Prepare and validate the complete change. `--dry-run` uses the same validation without writing. Before writing, show a compact preview table with Profile name, type, accent, notification mode; the four Menu Bar slots (Slot 1 is always All); added or changed Search/Milestone views and BlockerRules; and Team roster, GitHub Team, and SLA when relevant.
+        4. Wait for the user's explicit confirmation before any write. Then use the exact current `--revision` required by the supported command. Treat `revision` as an exact decimal integer: copy it verbatim between JSON and command-line arguments, and never parse, store, or reformat it as a floating-point number. A revision conflict fails and must not be retried automatically: re-read the profiles, update the preview, and ask again.
+        5. Keep GitHub strictly read-only. Never read, request, print, or modify credentials or tokens. Keep new custom view notifications off (`notifications.mode = "off"`). Do not include credentials, shell environment, home-directory paths, or unrelated local file paths in output.
+
+        User's goal:
+        > (Describe what you want, for example: create a release-watching Profile for the current repository, or adjust the four Menu Bar views.)
+        """
+    }
+
+    private static func safeProfileID(_ value: String) -> String? {
+        guard value.range(of: "^[a-z0-9][a-z0-9-_]{1,63}$", options: .regularExpression) != nil else {
+            return nil
+        }
+        return value
+    }
+}
+
+struct CopyAgentPromptButton: View {
+    let copied: Bool
+    let identifier: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(
+                copied ? "Copied — paste into your agent" : "Copy Agent Prompt",
+                systemImage: copied ? "checkmark" : "doc.on.doc"
+            )
+            .foregroundStyle(copied ? Color.green : Color.secondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+        }
+        .buttonStyle(.borderless)
+        .help("Copy a prompt that lets Claude Code, Cursor, or Codex configure your profiles via the ghpr CLI.")
+        .accessibilityIdentifier(identifier)
     }
 }
 

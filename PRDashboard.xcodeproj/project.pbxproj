@@ -39,6 +39,7 @@
 		PB740002 /* ProfileTemplateFormModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = PP740002 /* ProfileTemplateFormModel.swift */; };
 		PB740003 /* NewProfileTemplateSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = PP740003 /* NewProfileTemplateSheet.swift */; };
 		PB740004 /* ProfileTemplatesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PP740004 /* ProfileTemplatesTests.swift */; };
+		PB840001 /* ProfileAgentPromptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PP840001 /* ProfileAgentPromptTests.swift */; };
 		A10000E1 /* PRPanelSavedViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000E1 /* PRPanelSavedViews.swift */; };
 		AA110003 /* PanelInteractionCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA220003; };
 		AA110008 /* PanelStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA220008; };
@@ -323,6 +324,7 @@
 		PP740002 /* ProfileTemplateFormModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileTemplateFormModel.swift; sourceTree = "<group>"; };
 		PP740003 /* NewProfileTemplateSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewProfileTemplateSheet.swift; sourceTree = "<group>"; };
 		PP740004 /* ProfileTemplatesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/ProfileTemplatesTests.swift; sourceTree = SOURCE_ROOT; };
+		PP840001 /* ProfileAgentPromptTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/ProfileAgentPromptTests.swift; sourceTree = SOURCE_ROOT; };
 		A20000E1 /* PRPanelSavedViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRPanelSavedViews.swift; sourceTree = "<group>"; };
 		AA220003 /* PanelInteractionCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelInteractionCoordinator.swift; sourceTree = "<group>"; };
 		AA220008 /* PanelStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelStyle.swift; sourceTree = "<group>"; };
@@ -871,6 +873,7 @@
 				K1160002 /* AllOverviewProjectionTests.swift */,
 				K1170002 /* ProfileAccentAssignmentTests.swift */,
 				PP740004 /* ProfileTemplatesTests.swift */,
+				PP840001 /* ProfileAgentPromptTests.swift */,
 				AB2000F3 /* ProfileSwitchMenuTests.swift */,
 				B2000F07 /* ProfileSocketEndToEndTests.swift */,
 				B2000106 /* SavedViewMCPTests.swift */,
@@ -1370,6 +1373,7 @@
 				K1161002 /* AllOverviewProjectionTests.swift in Sources */,
 				K1171002 /* ProfileAccentAssignmentTests.swift in Sources */,
 				PB740004 /* ProfileTemplatesTests.swift in Sources */,
+				PB840001 /* ProfileAgentPromptTests.swift in Sources */,
 				AB1000F3 /* ProfileSwitchMenuTests.swift in Sources */,
 				B1000F07 /* ProfileSocketEndToEndTests.swift in Sources */,
 				B1000106 /* SavedViewMCPTests.swift in Sources */,
