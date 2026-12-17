@@ -707,6 +707,58 @@ final class ProfileSettingsPageTests: XCTestCase {
         XCTAssertNotEqual(created.revision, store.snapshot().revision)
     }
 
+    private func promptContext(from prompt: String) throws -> [String: Any] {
+        let start = try XCTUnwrap(prompt.range(of: "```json"))
+        let remainder = prompt[start.upperBound...]
+        let end = try XCTUnwrap(remainder.range(of: "```"))
+        let block = String(remainder[..<end.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(block.utf8)) as? [String: Any])
+    }
+
+    func testAgentPromptContextComesFromTheStoreNotTheWorkspaceCache() throws {
+        let store = store()
+        let model = ProfilesSettingsWorkspaceModel(store: store)
+        let staleProfiles = model.profiles.map(\.id)
+        let staleActive = model.activeProfileID
+        _ = try store.createProfile(
+            ProfileDraft(id: "team-live", name: "Team Live", kind: .team, members: ["alice"]),
+            expectedRevision: store.snapshot().revision
+        )
+        _ = try store.use(profileID: "team-live", expectedRevision: store.snapshot().revision)
+
+        XCTAssertEqual(model.profiles.map(\.id), staleProfiles, "the workspace keeps its cached list")
+        XCTAssertEqual(model.activeProfileID, staleActive)
+        let context = model.committedAgentPromptContext
+        XCTAssertEqual(context.profiles.map(\.id), ["personal-default", "team-live"])
+        XCTAssertEqual(context.activeProfileID, "team-live")
+        let prompt = ProfileAgentPrompt.make(
+            profiles: context.profiles,
+            activeProfileID: context.activeProfileID
+        )
+        let json = try promptContext(from: prompt)
+        XCTAssertEqual(json["existingProfileIDs"] as? [String], ["personal-default", "team-live"])
+        let active = try XCTUnwrap(json["activeProfile"] as? [String: String])
+        XCTAssertEqual(active, ["id": "team-live", "type": "team"])
+    }
+
+    func testAgentPromptContextIsEmptyWhenCommittedProfilesCannotBeRead() throws {
+        let store = store()
+        let model = ProfilesSettingsWorkspaceModel(store: store)
+        XCTAssertFalse(model.profiles.isEmpty)
+        try Data("{ not json".utf8).write(to: store.fileURL)
+
+        let context = model.committedAgentPromptContext
+        XCTAssertTrue(context.profiles.isEmpty)
+        XCTAssertEqual(context.activeProfileID, "")
+        let prompt = ProfileAgentPrompt.make(
+            profiles: context.profiles,
+            activeProfileID: context.activeProfileID
+        )
+        let json = try promptContext(from: prompt)
+        XCTAssertTrue(json["activeProfile"] is NSNull)
+        XCTAssertEqual(json["existingProfileIDs"] as? [String], [])
+    }
+
     func testWorkspaceDuplicateSelectsTheCopyWithoutActivatingIt() throws {
         let store = store()
         let model = ProfilesSettingsWorkspaceModel(store: store)

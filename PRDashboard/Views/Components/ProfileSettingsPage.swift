@@ -477,6 +477,15 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
         )
     }
 
+    /// The prompt context is read from the store at copy time: a dirty Settings window keeps an
+    /// older `profiles` list, so it must never stand in for what is committed. A failed read
+    /// yields an empty context instead of a stale one.
+    var committedAgentPromptContext: (profiles: [Profile], activeProfileID: String) {
+        let snapshot = store.snapshot()
+        guard snapshot.problem == nil, !snapshot.isReadOnly else { return ([], "") }
+        return (snapshot.document.profiles, snapshot.document.activeProfileID)
+    }
+
     var hasUnsavedWork: Bool {
         guard let draft, let savedProfile else { return false }
         if case .dirty = ProfileEditTransaction.dirty(draft, against: savedProfile) { return true }
