@@ -2535,7 +2535,7 @@ final class SettingsViewsModel: ObservableObject {
             switch result {
             case .success(let names):
                 self.directoryNotice = names.isEmpty
-                    ? "This account belongs to no organization."
+                    ? String(localized: "This account belongs to no organization.")
                     : String(localized: "Read \(names.count) organization(s).")
             case .failure(let failure):
                 // The field goes on offering what the app already knows, and goes on accepting
@@ -2550,7 +2550,7 @@ final class SettingsViewsModel: ObservableObject {
     func refreshDirectoryMilestones() {
         guard let directory, directory.isAvailable, let editor, editor.kind == .milestone else { return }
         guard isMilestoneRepositoryConfirmed else {
-            directoryNotice = "Confirm the repository before reading its milestones."
+            directoryNotice = String(localized: "Confirm the repository before reading its milestones.")
             return
         }
         let repo = editor.milestoneRepo.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2765,7 +2765,7 @@ final class SettingsViewsModel: ObservableObject {
 
     /// The one sentence a refused save uses, whichever page noticed: the draft describes a file
     /// that has since moved, and the way out is the same either way.
-    static let staleDraftMessage = "The saved views changed elsewhere; reload before saving your edits."
+    static let staleDraftMessage = String(localized: "The saved views changed elsewhere; reload before saving your edits.")
 
     /// What the window's single Save can do with this page.
     enum WindowDraft: Equatable {
@@ -2811,7 +2811,7 @@ final class SettingsViewsModel: ObservableObject {
                 continue
             }
             if let issue = view.refreshPolicy.validationIssues.first {
-                return "Cannot save \(view.name): \(issue.message)"
+                return String(localized: "Cannot save \(view.name): \(issue.message)")
             }
         }
         return nil
@@ -3129,14 +3129,14 @@ final class SettingsViewsModel: ObservableObject {
     /// number. The note says that instead of promising a total later.
     private static func previewNote(for preview: SavedViewDraftPreview, definition: SavedViewDefinition) -> String? {
         if !preview.isComplete {
-            return "This round did not read every open pull request, so the preview cannot give a total."
+            return String(localized: "This round did not read every open pull request, so the preview cannot give a total.")
         }
         if definition.kind == .milestone {
             if definition.source.milestone?.number == nil {
-                return "This view has no milestone number, so delivery progress is not counted. The list is filtered by milestone title."
+                return String(localized: "This view has no milestone number, so delivery progress is not counted. The list is filtered by milestone title.")
             }
             if preview.total == 0 {
-                return "No tracked pull request in this repository carries this milestone title this round."
+                return String(localized: "No tracked pull request in this repository carries this milestone title this round.")
             }
         }
         return nil
@@ -3174,7 +3174,7 @@ final class SettingsViewsModel: ObservableObject {
         guard let resolver = milestoneResolver else {
             milestoneLookup = .failed(
                 number,
-                message: "This build cannot look up milestone numbers. Type the milestone title instead."
+                message: String(localized: "This build cannot look up milestone numbers. Type the milestone title instead.")
             )
             return
         }
@@ -3182,7 +3182,7 @@ final class SettingsViewsModel: ObservableObject {
         guard repo.split(separator: "/").count == 2 else {
             milestoneLookup = .failed(
                 number,
-                message: "Enter the repository as owner/name before looking up milestone #\(number)."
+                message: String(localized: "Enter the repository as owner/name before looking up milestone #\(number).")
             )
             return
         }
@@ -3382,18 +3382,18 @@ final class SettingsViewsModel: ObservableObject {
         if let storeError = error as? SavedViewsStoreError {
             switch storeError {
             case .readOnly:
-                return "The saved views file was written by a newer version and is read-only."
+                return String(localized: "The saved views file was written by a newer version and is read-only.")
             case .lockUnavailable(let reason):
-                return "Could not lock the saved views file (\(reason)). Try again."
+                return String(localized: "Could not lock the saved views file (\(reason)). Try again.")
             case .fileUnreadable:
-                return "The saved views file exists but cannot be read, so it was left untouched."
+                return String(localized: "The saved views file exists but cannot be read, so it was left untouched.")
             case .invalidDraft(let violations):
                 return Self.sentence(for: violations)
             default:
-                return "Saving the views failed: \(storeError)"
+                return String(localized: "Saving the views failed: \(storeError)")
             }
         }
-        return "Saving the views failed: \(error)"
+        return String(localized: "Saving the views failed: \(error)")
     }
 
     /// Each violation already carries a stable case, so the sentence is built from those
@@ -3405,16 +3405,17 @@ final class SettingsViewsModel: ObservableObject {
         let reasons = violations.map { violation -> String in
             switch violation {
             case .missingName:
-                return "a view has no name"
+                return String(localized: "a view has no name")
             case .nameTooLong(let length):
-                return "a name is too long (\(length) characters)"
+                return String(localized: "a name is too long (\(length) characters)")
             case .invalidIdentifier(let identifier):
-                return "\"\(identifier)\" is not a valid identifier"
+                return String(localized: "\"\(identifier)\" is not a valid identifier")
             case .duplicateIdentifier(let identifier):
-                return "\"\(identifier)\" is used by two views"
+                return String(localized: "\"\(identifier)\" is used by two views")
             }
         }
-        return "Nothing was saved: " + Set(reasons).sorted().joined(separator: "; ") + "."
+        let list = Set(reasons).sorted().joined(separator: "; ")
+        return String(localized: "Nothing was saved: \(list).")
     }
 }
 
@@ -3685,11 +3686,13 @@ struct SettingsViewsSection: View {
 
                 libraryGroup(
                     title: "Built-in",
+                    emptyText: "No built-in views",
                     identifier: "settings-views-pool-builtin",
                     views: model.draft.filter(\.isBuiltin)
                 )
                 libraryGroup(
                     title: "Custom",
+                    emptyText: "No custom views",
                     identifier: "settings-views-pool-custom",
                     views: model.draft.filter { !$0.isBuiltin }
                 )
@@ -3721,7 +3724,8 @@ struct SettingsViewsSection: View {
     }
 
     private func libraryGroup(
-        title: String,
+        title: LocalizedStringKey,
+        emptyText: LocalizedStringKey,
         identifier: String,
         views: [SavedViewDefinition]
     ) -> some View {
@@ -3731,7 +3735,7 @@ struct SettingsViewsSection: View {
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier(identifier)
             if views.isEmpty {
-                Text("No \(title.lowercased()) views")
+                Text(emptyText)
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
@@ -3774,8 +3778,8 @@ struct SettingsViewsSection: View {
 
     private var sectionDescription: String {
         model.isReadOnly
-            ? "Views are read-only in this version."
-            : "Drag rows to reorder. Drag a view to the preview to pin it."
+            ? String(localized: "Views are read-only in this version.")
+            : String(localized: "Drag rows to reorder. Drag a view to the preview to pin it.")
     }
 
     private func ruleSummary(for view: SavedViewDefinition) -> String {
@@ -3783,18 +3787,18 @@ struct SettingsViewsSection: View {
         let rule: String
         switch view.kind {
         case .builtin:
-            kind = "Built-in"
+            kind = String(localized: "Built-in")
             rule = builtinSummary(for: view)
         case .search:
-            kind = view.scope == .teamImported ? "Team search" : "Search"
+            kind = view.scope == .teamImported ? String(localized: "Team search") : String(localized: "Search")
             let query = view.source.query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            rule = query.isEmpty ? "All open pull requests" : query
+            rule = query.isEmpty ? String(localized: "All open pull requests") : query
         case .milestone:
-            kind = "Milestone"
+            kind = String(localized: "Milestone")
             if let milestone = view.source.milestone {
                 rule = [milestone.repo, milestone.title].filter { !$0.isEmpty }.joined(separator: " · ")
             } else {
-                rule = "Milestone not configured"
+                rule = String(localized: "Milestone not configured")
             }
         }
         return [kind, rule].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -3802,16 +3806,16 @@ struct SettingsViewsSection: View {
 
     private func builtinSummary(for view: SavedViewDefinition) -> String {
         switch view.id {
-        case BuiltinViews.authoredID: return "Pull requests you opened"
-        case BuiltinViews.reviewRequestedID: return "Waiting for your review"
-        case BuiltinViews.mentionsID: return "Pull requests mentioning you"
-        case BuiltinViews.blockedID: return "Pull requests with blockers"
-        case BuiltinViews.readyID: return "Ready to merge"
-        case BuiltinViews.ciFailingID: return "Pull requests with failing CI"
-        case BuiltinViews.unassignedID: return "Team pull requests without an owner"
-        case BuiltinViews.draftsID: return "Draft pull requests"
-        case BuiltinViews.milestonesID: return "Open pull requests by milestone"
-        default: return view.scope == .teamImported ? "Imported team view" : "Built-in view"
+        case BuiltinViews.authoredID: return String(localized: "Pull requests you opened")
+        case BuiltinViews.reviewRequestedID: return String(localized: "Waiting for your review")
+        case BuiltinViews.mentionsID: return String(localized: "Pull requests mentioning you")
+        case BuiltinViews.blockedID: return String(localized: "Pull requests with blockers")
+        case BuiltinViews.readyID: return String(localized: "Ready to merge")
+        case BuiltinViews.ciFailingID: return String(localized: "Pull requests with failing CI")
+        case BuiltinViews.unassignedID: return String(localized: "Team pull requests without an owner")
+        case BuiltinViews.draftsID: return String(localized: "Draft pull requests")
+        case BuiltinViews.milestonesID: return String(localized: "Open pull requests by milestone")
+        default: return view.scope == .teamImported ? String(localized: "Imported team view") : String(localized: "Built-in view")
         }
     }
 
@@ -3903,6 +3907,14 @@ struct SettingsViewsSection: View {
         )
     }
 
+    private func pinTitle(_ view: SavedViewDefinition) -> LocalizedStringKey {
+        view.display.pinned ? "Unpin" : "Pin"
+    }
+
+    private func pinHelp(_ view: SavedViewDefinition) -> LocalizedStringKey {
+        view.display.pinned ? "Remove from the menu bar order" : "Pin to the menu bar order"
+    }
+
     @ViewBuilder
     private func row(_ view: SavedViewDefinition) -> some View {
         let shortcut = model.shortcuts[view.id]
@@ -3967,8 +3979,8 @@ struct SettingsViewsSection: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Spacer(minLength: 4)
-            Button(view.display.pinned ? "Unpin" : "Pin") { model.togglePin(view.id) }
-                .help(view.display.pinned ? "Remove from the menu bar order" : "Pin to the menu bar order")
+            Button(pinTitle(view)) { model.togglePin(view.id) }
+                .help(pinHelp(view))
                 .disabled(model.isReadOnly)
             Button { model.move(view.id, by: -1) } label: { Image(systemName: "chevron.up") }
                 .help("Move up")
@@ -4082,8 +4094,14 @@ private struct SettingsViewEditor: View {
     var body: some View {
         if let draft = model.editor {
             VStack(alignment: .leading, spacing: 16) {
-                Text(draft.existingID == nil ? "New view" : "Edit \(draft.existingID ?? "")")
-                    .font(.headline)
+                Group {
+                    if let existingID = draft.existingID {
+                        Text("Edit \(existingID)")
+                    } else {
+                        Text("New view")
+                    }
+                }
+                .font(.headline)
 
                 Text("Fields marked * are required.")
                     .font(.caption)
@@ -4290,7 +4308,7 @@ private struct SettingsViewEditor: View {
                                 : "settings-view-preview-incomplete")
                     }
                     ForEach(Array(preview.shown.enumerated()), id: \.offset) { index, pr in
-                        Text("\(pr.repository)#\(pr.number) \(pr.title)")
+                        Text(verbatim: "\(pr.repository)#\(pr.number) \(pr.title)")
                             .accessibilityIdentifier("settings-view-preview-row-\(index)")
                     }
                     // Fallback, not dead weight: a note exists for every incomplete answer today, so
@@ -4320,9 +4338,9 @@ private struct SettingsViewEditor: View {
     /// One labelled input. The border is the point: an unstyled field inside a Form reads as text
     /// on the page, so the person cannot see where typing goes or that a field is waiting for them.
     private func fieldRow<Content: View>(
-        _ label: String,
+        _ label: LocalizedStringKey,
         required: Bool = false,
-        hint: String? = nil,
+        hint: LocalizedStringKey? = nil,
         @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: 5) {
