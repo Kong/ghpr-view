@@ -382,7 +382,7 @@ final class ProfileSettingsModel: ObservableObject {
     }
 
     private static func describe(_ violations: [ProfileViolation]) -> String {
-        "Cannot save: " + ProfilesService.describe(violations) + "."
+        String(localized: "Cannot save: \(ProfilesService.localizedDescription(violations)).")
     }
 
     private static func describe(problem: ProfilesProblem) -> String {
@@ -544,7 +544,7 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
         let snapshot = store.snapshot()
         guard let profile = snapshot.document.profile(id: id) else {
             refreshListKeepingDraft()
-            message = "That profile is no longer available. The current draft is unchanged."
+            message = String(localized: "That profile is no longer available. The current draft is unchanged.")
             return false
         }
         cancelRosterRefresh()
@@ -592,7 +592,7 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
         guard let draft, let savedProfile else { return true }
         guard hasUnsavedWork else { return true }
         guard !isReadOnly else {
-            message = "The profiles file is read-only in this version."
+            message = String(localized: "The profiles file is read-only in this version.")
             return false
         }
         let basic = ProfileDraft(
@@ -602,7 +602,7 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
         )
         let violations = basic.editViolations(against: profiles, current: savedProfile)
         guard violations.isEmpty else {
-            message = "Cannot save: " + ProfilesService.describe(violations) + "."
+            message = String(localized: "Cannot save: \(ProfilesService.localizedDescription(violations)).")
             return false
         }
         if let refusal = SettingsViewsModel.refreshPolicyRefusal(
@@ -621,12 +621,12 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
             currentRevision = outcome.after
             createRevision = outcome.after
             guard let writtenProfile = outcome.written.document.profile(id: draft.profileID) else {
-                message = "The profile was removed before the save completed."
+                message = String(localized: "The profile was removed before the save completed.")
                 return false
             }
             self.savedProfile = writtenProfile
             self.draft = ProfileEditTransaction.draft(for: writtenProfile, revision: outcome.after)
-            message = "Saved “\(writtenProfile.name)”."
+            message = String(localized: "Saved “\(writtenProfile.name)”.")
             onProfileCommitted?()
             return true
         } catch {
@@ -673,7 +673,7 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
             savedProfile = profile
             draft = ProfileEditTransaction.draft(for: profile, revision: snapshot.revision)
         }
-        message = "Created “\(outcome.name)”."
+        message = String(localized: "Created “\(outcome.name)”.")
         onCreated?(outcome.id)
         return outcome.id
     }
@@ -683,7 +683,7 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
         guard let selectedProfileID, !hasUnsavedWork else { return false }
         if let profileActivator {
             guard let receipt = profileActivator(selectedProfileID) else {
-                message = "The profile could not be activated. Your current selection and drafts are unchanged."
+                message = String(localized: "The profile could not be activated. Your current selection and drafts are unchanged.")
                 refreshListKeepingDraft()
                 return false
             }
@@ -723,11 +723,11 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
             if let profile = result.snapshot.document.profile(id: result.duplicatedID) {
                 savedProfile = profile
                 draft = ProfileEditTransaction.draft(for: profile, revision: result.snapshot.revision)
-                message = "Duplicated “\(profile.name)”."
+                message = String(localized: "Duplicated “\(profile.name)”.")
             } else {
                 savedProfile = nil
                 draft = nil
-                message = "The duplicated profile could not be opened."
+                message = String(localized: "The duplicated profile could not be opened.")
             }
             return true
         } catch {
@@ -772,8 +772,8 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
                 draft = nil
             }
             message = activeChanged
-                ? "Deleted “\(id)”. The active profile is now \(snapshot.document.activeProfileID)."
-                : "Deleted “\(id)”."
+                ? String(localized: "Deleted “\(id)”. The active profile is now \(snapshot.document.activeProfileID).")
+                : String(localized: "Deleted “\(id)”.")
             return true
         } catch {
             message = Self.describe(error)
@@ -795,7 +795,7 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
             savedProfile = profile
             draft = ProfileEditTransaction.draft(for: profile, revision: snapshot.revision)
         }
-        message = "“\(selectedProfile?.name ?? selectedProfileID ?? "")” is active."
+        message = String(localized: "“\(selectedProfile?.name ?? selectedProfileID ?? "")” is active.")
     }
 
     // MARK: - Team roster sync
@@ -813,7 +813,7 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
         guard let draft, let profile = selectedProfile, let context = draft.team?.context else { return }
         guard context.memberSource != .manual else { return }
         guard let rosterRefresher else {
-            message = "This build cannot read GitHub teams."
+            message = String(localized: "This build cannot read GitHub teams.")
             return
         }
         let issues = SettingsTeamMembersModel.issues(in: TeamRosterDraft(context: context))
@@ -838,7 +838,7 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
         refresher: TeamRosterRefresher
     ) async {
         guard let savedTeam = savedProfile?.teamContext else {
-            message = "The profile this page edits no longer exists."
+            message = String(localized: "The profile this page edits no longer exists.")
             return
         }
         let org = (context.githubTeam?.org ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -848,20 +848,20 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
         guard context.memberSource == savedTeam.memberSource,
               org == savedOrg,
               slug == savedSlug else {
-            message = "Save these team settings first: Sync now reads the roster for the team as it is saved."
+            message = String(localized: "Save these team settings first: Sync now reads the roster for the team as it is saved.")
             return
         }
         let snapshot = store.snapshot()
         guard snapshot.document.profile(id: profile.id) != nil else {
-            message = "The profile this page edits no longer exists."
+            message = String(localized: "The profile this page edits no longer exists.")
             return
         }
         guard snapshot.document.activeProfileID == profile.id else {
-            message = "Activate this profile before syncing its team roster."
+            message = String(localized: "Activate this profile before syncing its team roster.")
             return
         }
         guard snapshot.revision == draft.baseRevision else {
-            message = "The team configuration was updated elsewhere while this page was open. Your edits are still here; Discard drops them and loads the latest configuration."
+            message = String(localized: "The team configuration was updated elsewhere while this page was open. Your edits are still here; Discard drops them and loads the latest configuration.")
             return
         }
         let request = TeamRosterRequest(
@@ -906,8 +906,10 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
         switch result {
         case .success(let answer):
             message = answer.memberCount == 0
-                ? "The team returned no members; the previous roster and its failure were kept."
-                : "Synced \(answer.memberCount) member\(answer.memberCount == 1 ? "" : "s")."
+                ? String(localized: "The team returned no members; the previous roster and its failure were kept.")
+                : (answer.memberCount == 1
+                    ? String(localized: "Synced \(answer.memberCount) member.")
+                    : String(localized: "Synced \(answer.memberCount) members."))
             adoptRosterSync(
                 answerRevision: answer.revision,
                 previousRevision: request.revision,
@@ -972,24 +974,24 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
     private static func describe(problem: ProfilesProblem) -> String {
         switch problem {
         case .unreadable:
-            return "The profiles file could not be read; fix it before editing profiles."
+            return String(localized: "The profiles file could not be read; fix it before editing profiles.")
         case .unsupportedVersion(let found):
-            return "The profiles file is schema \(found), newer than this build supports; it is read-only."
+            return String(localized: "The profiles file is schema \(found), newer than this build supports; it is read-only.")
         }
     }
 
     private static func describe(_ error: Error) -> String {
         switch error {
         case ProfilesStoreError.revisionConflict(_, let actual):
-            return "The profiles file changed elsewhere (revision \(actual)). Your edits are still here; discard and reopen to use the newer version."
+            return String(localized: "The profiles file changed elsewhere (revision \(actual)). Your edits are still here; discard and reopen to use the newer version.")
         case ProfilesStoreError.unknownProfile(let id):
-            return "Profile “\(id)” is no longer available. Your edits are still here."
+            return String(localized: "Profile “\(id)” is no longer available. Your edits are still here.")
         case ProfilesStoreError.invalidProfile(let violations):
-            return "Cannot save: " + ProfilesService.describe(violations) + "."
+            return String(localized: "Cannot save: \(ProfilesService.localizedDescription(violations)).")
         case ProfilesStoreError.readOnly:
-            return "The profiles file is newer than this build and is read-only."
+            return String(localized: "The profiles file is newer than this build and is read-only.")
         case ProfilesStoreError.fileUnreadable:
-            return "The profiles file could not be read."
+            return String(localized: "The profiles file could not be read.")
         default:
             return error.localizedDescription
         }
@@ -1088,10 +1090,13 @@ struct ProfilesSettingsPage: View {
     }
 
     private func subtitle(_ profile: Profile) -> String {
-        var parts: [String] = [profile.kind == .team ? "Team" : "Personal", profile.id]
-        if profile.notificationMode == .focusMute { parts.append("notifications off") }
+        var parts: [String] = [
+            profile.kind == .team ? String(localized: "Team") : String(localized: "Personal"),
+            profile.id
+        ]
+        if profile.notificationMode == .focusMute { parts.append(String(localized: "notifications off")) }
         if let members = profile.teamContext?.members.count, members > 0 {
-            parts.append("\(members) members")
+            parts.append(String(localized: "\(members) members"))
         }
         return parts.joined(separator: " · ")
     }
@@ -1134,7 +1139,7 @@ struct ProfilesSettingsPage: View {
 
             if !model.violations.isEmpty {
                 ForEach(Array(model.violations.enumerated()), id: \.offset) { _, violation in
-                    Text(ProfilesService.describe([violation]))
+                    Text(ProfilesService.localizedDescription([violation]))
                         .font(.caption)
                         .foregroundColor(.red)
                 }
@@ -1231,7 +1236,7 @@ private struct BlankCustomProfileSheet: View {
                 .accessibilityIdentifier("settings-profile-blank-recommended")
             if model.form != nil && !model.violations.isEmpty {
                 ForEach(Array(model.violations.enumerated()), id: \.offset) { _, violation in
-                    Text(ProfilesService.describe([violation]))
+                    Text(ProfilesService.localizedDescription([violation]))
                         .font(.caption)
                         .foregroundStyle(.red)
                 }
@@ -1611,8 +1616,8 @@ struct ProfilesSettingsWorkspace: View {
     }
 
     private func profileSwitcherTitle(_ profile: Profile, name: String? = nil) -> String {
-        let kind = profile.kind == .team ? "Team" : "Personal"
-        let active = profile.id == model.activeProfileID ? " · Active" : ""
+        let kind = profile.kind == .team ? String(localized: "Team") : String(localized: "Personal")
+        let active = profile.id == model.activeProfileID ? " · " + String(localized: "Active") : ""
         return "\(name ?? profile.name) — \(kind)\(active)"
     }
 
@@ -1889,18 +1894,20 @@ struct ProfilesSettingsWorkspace: View {
     private func memberSourceBadge(_ login: String, context: TeamContext) -> String {
         let inManual = context.members.contains { $0.login.caseInsensitiveCompare(login) == .orderedSame }
         let inRemote = context.githubTeam?.logins.contains { $0.caseInsensitiveCompare(login) == .orderedSame } == true
-        if context.memberSource == .manual { return "Manual" }
+        if context.memberSource == .manual { return String(localized: "Manual") }
         if case .failed = TeamSyncOutcome.derive(
             lastFailure: context.githubTeam?.lastFailure,
             lastSyncedAt: context.githubTeam?.lastSyncedAt
         ) {
-            return "Manual"
+            return String(localized: "Manual")
         }
         if context.memberSource == .githubTeam {
-            return inRemote && context.githubTeam?.logins.isEmpty == false ? "GitHub" : "Manual"
+            return inRemote && context.githubTeam?.logins.isEmpty == false
+                ? String(localized: "GitHub")
+                : String(localized: "Manual")
         }
-        if inManual && inRemote { return "Both" }
-        return inRemote ? "GitHub" : "Manual"
+        if inManual && inRemote { return String(localized: "Both") }
+        return inRemote ? String(localized: "GitHub") : String(localized: "Manual")
     }
 
     private func memberRow(_ login: String, context: TeamContext) -> some View {
@@ -2433,12 +2440,14 @@ struct ProfilesSettingsWorkspace: View {
     }
 
     private func teamSyncSummary(_ cache: GitHubTeamCache?) -> String {
-        guard let cache else { return "Never synced." }
+        guard let cache else { return String(localized: "Never synced.") }
         if let failure = cache.lastFailure {
-            return "Last attempt failed: \(failure.reason)"
+            return String(localized: "Last attempt failed: \(failure.reason)")
         }
-        guard let at = cache.lastSyncedAt else { return "Never synced." }
-        return "Last synced \(at.formatted(date: .abbreviated, time: .shortened)): \(cache.logins.count) members."
+        guard let at = cache.lastSyncedAt else { return String(localized: "Never synced.") }
+        return String(
+            localized: "Last synced \(at.formatted(date: .abbreviated, time: .shortened)): \(cache.logins.count) members."
+        )
     }
 
     private func requestSelect(_ id: String) {
@@ -2574,7 +2583,13 @@ private struct ProfileSectionSegmentedControl: NSViewRepresentable {
     @Binding var selection: ProfileSettingsSection
 
     private static let sections: [ProfileSettingsSection] = [.basicAndTeam, .viewsAndMenuBar, .advanced]
-    private static let labels = ["Basic & Team", "Views & Menu Bar", "Advanced"]
+    private static var labels: [String] {
+        [
+            String(localized: "Basic & Team"),
+            String(localized: "Views & Menu Bar"),
+            String(localized: "Advanced")
+        ]
+    }
 
     final class Coordinator: NSObject {
         var selection: Binding<ProfileSettingsSection>
@@ -2602,7 +2617,7 @@ private struct ProfileSectionSegmentedControl: NSViewRepresentable {
         control.segmentStyle = .automatic
         control.segmentDistribution = .fillEqually
         control.selectedSegment = Self.sections.firstIndex(of: selection) ?? 0
-        control.setAccessibilityLabel("Profile settings section")
+        control.setAccessibilityLabel(String(localized: "Profile settings section"))
         control.setAccessibilityIdentifier("settings-profile-sections")
         control.setContentHuggingPriority(.defaultLow, for: .horizontal)
         control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

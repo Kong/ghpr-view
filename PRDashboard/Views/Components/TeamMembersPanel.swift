@@ -486,23 +486,23 @@ final class SettingsTeamMembersModel: ObservableObject {
         let org = draft.org.trimmingCharacters(in: .whitespacesAndNewlines)
         let slug = draft.slug.trimmingCharacters(in: .whitespacesAndNewlines)
         if draft.memberSource != .manual {
-            if org.isEmpty { issues.append("Enter the GitHub organization for the team.") }
-            if slug.isEmpty { issues.append("Enter the team slug (the last part of github.com/orgs/<org>/teams/<slug>).") }
+            if org.isEmpty { issues.append(String(localized: "Enter the GitHub organization for the team.")) }
+            if slug.isEmpty { issues.append(String(localized: "Enter the team slug (the last part of github.com/orgs/<org>/teams/<slug>).")) }
             if org.contains("/") || slug.contains("/") {
-                issues.append("Organization and team slug are separate: write them without a slash.")
+                issues.append(String(localized: "Organization and team slug are separate: write them without a slash."))
             }
         }
         if draft.memberSource == .manual && draft.members.isEmpty {
-            issues.append("A hand-written roster needs at least one member.")
+            issues.append(String(localized: "A hand-written roster needs at least one member."))
         }
         if draft.members.count > TeamLimits.maxMembers {
-            issues.append("A team can have at most \(TeamLimits.maxMembers) members.")
+            issues.append(String(localized: "A team can have at most \(TeamLimits.maxMembers) members."))
         }
         if Set(draft.members.map { $0.lowercased() }).count != draft.members.count {
-            issues.append("Two members have the same login.")
+            issues.append(String(localized: "Two members have the same login."))
         }
         if draft.members.contains(where: { $0.range(of: "^[a-zA-Z0-9-]+$", options: .regularExpression) == nil }) {
-            issues.append("Logins use letters, digits and hyphens only.")
+            issues.append(String(localized: "Logins use letters, digits and hyphens only."))
         }
         return issues
     }

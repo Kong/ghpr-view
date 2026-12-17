@@ -553,4 +553,43 @@ enum ProfilesService {
             }
         }.joined(separator: "; ")
     }
+
+    /// The same violations for the settings window: follows the system language, while `describe`
+    /// stays plain English for the command line and API replies.
+    static func localizedDescription(_ violations: [ProfileViolation]) -> String {
+        violations.map { violation in
+            switch violation {
+            case .noProfiles:
+                return String(localized: "the file must contain at least one profile")
+            case .invalidIdentifier(let id):
+                return String(localized: "'\(id)' is not a valid profile id")
+            case .invalidName(let id):
+                return String(localized: "'\(id)' has a name outside 1-48 characters")
+            case .duplicateIdentifier(let id):
+                return String(localized: "'\(id)' appears more than once")
+            case .duplicateName(let name):
+                return String(localized: "another profile is already called '\(name)'")
+            case .tooManyPinnedViews(let id, let count):
+                return String(localized: "'\(id)' pins \(count) views; at most 3 can be pinned")
+            case .personalProfileHasTeamContext(let id):
+                return String(localized: "'\(id)' is a personal profile with a team roster")
+            case .teamProfileMissingContext(let id):
+                return String(localized: "'\(id)' is a team profile without a roster")
+            case .manualRosterIsEmpty(let id):
+                return String(localized: "'\(id)' has an empty hand-written roster")
+            case .tooManyMembers(let id, let count):
+                return String(localized: "'\(id)' names \(count) members, which is above the limit")
+            case .duplicateMember(let id):
+                return String(localized: "'\(id)' lists the same member twice")
+            case .unknownActiveProfile(let id):
+                return String(localized: "the active profile '\(id)' is not in the file")
+            case .unreadablePackage:
+                return String(localized: "the profile package could not be read")
+            case .unsupportedPackageVersion(let found):
+                return String(localized: "the profile package is schema \(found), newer than this build supports")
+            case .cannotImportOverDefaultProfile:
+                return String(localized: "the default personal profile cannot be imported")
+            }
+        }.joined(separator: "; ")
+    }
 }

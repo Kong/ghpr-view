@@ -42,13 +42,13 @@ enum ProfileTemplateKind: String, Codable, Sendable, CaseIterable {
     var summary: String {
         switch self {
         case .personalDaily:
-            return "All, My PRs, Reviews and Milestones — the everyday overview."
+            return String(localized: "All, My PRs, Reviews and Milestones — the everyday overview.")
         case .focusMode:
-            return "Quieter notifications and a smaller badge; the same views."
+            return String(localized: "Quieter notifications and a smaller badge; the same views.")
         case .teamDelivery:
-            return "Milestones, Unassigned and Blocked, scoped to a GitHub team."
+            return String(localized: "Milestones, Unassigned and Blocked, scoped to a GitHub team.")
         case .releaseWatch:
-            return "Track one open milestone in one repository."
+            return String(localized: "Track one open milestone in one repository.")
         }
     }
 
@@ -115,15 +115,15 @@ enum ProfileTemplateIssue: Equatable, Sendable {
     var message: String {
         switch self {
         case .incompleteTeam:
-            return "Enter both the organization and the team, or leave both empty."
+            return String(localized: "Enter both the organization and the team, or leave both empty.")
         case .invalidRepository(let value):
-            return "\"\(value)\" is not owner/name."
+            return String(localized: "\"\(value)\" is not owner/name.")
         case .missingMilestoneTitle:
-            return "Choose or type the milestone to watch."
+            return String(localized: "Choose or type the milestone to watch.")
         case .invalidIdentifier(let value):
-            return "\"\(value)\" is not a valid profile identifier."
+            return String(localized: "\"\(value)\" is not a valid profile identifier.")
         case .invalidName(let value):
-            return "\"\(value)\" is not a valid profile name."
+            return String(localized: "\"\(value)\" is not a valid profile name.")
         }
     }
 }

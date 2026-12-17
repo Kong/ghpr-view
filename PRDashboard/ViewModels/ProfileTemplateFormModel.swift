@@ -183,10 +183,10 @@ final class ProfileTemplateFormModel: ObservableObject {
             switch result {
             case .success(let names):
                 self.directoryNotice = names.isEmpty
-                    ? "This account belongs to no organization."
-                    : "Read \(names.count) organization(s)."
+                    ? String(localized: "This account belongs to no organization.")
+                    : String(localized: "Read \(names.count) organization(s).")
             case .failure(let failure):
-                self.directoryNotice = "Could not read organizations: \(failure.message)"
+                self.directoryNotice = String(localized: "Could not read organizations: \(failure.message)")
             }
         }
     }
@@ -195,7 +195,7 @@ final class ProfileTemplateFormModel: ObservableObject {
         guard let directory, directory.isAvailable else { return }
         let org = organization.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !org.isEmpty else {
-            directoryNotice = "Choose an organization first."
+            directoryNotice = String(localized: "Choose an organization first.")
             return
         }
         directoryBusy = true
@@ -207,10 +207,10 @@ final class ProfileTemplateFormModel: ObservableObject {
             switch result {
             case .success(let slugs):
                 self.directoryNotice = slugs.isEmpty
-                    ? "\(org) has no team this account can see."
-                    : "Read \(slugs.count) team(s) in \(org)."
+                    ? String(localized: "\(org) has no team this account can see.")
+                    : String(localized: "Read \(slugs.count) team(s) in \(org).")
             case .failure(let failure):
-                self.directoryNotice = "Could not read \(org)'s teams: \(failure.message)"
+                self.directoryNotice = String(localized: "Could not read \(org)'s teams: \(failure.message)")
             }
         }
     }
@@ -219,7 +219,7 @@ final class ProfileTemplateFormModel: ObservableObject {
         guard let directory, directory.isAvailable else { return }
         let repo = milestoneRepository
         guard !repo.isEmpty else {
-            directoryNotice = "Choose an organization and a repository first."
+            directoryNotice = String(localized: "Choose an organization and a repository first.")
             return
         }
         directoryBusy = true
@@ -231,10 +231,10 @@ final class ProfileTemplateFormModel: ObservableObject {
             switch result {
             case .success(let milestones):
                 self.directoryNotice = milestones.isEmpty
-                    ? "\(repo) has no open milestone."
-                    : "Read \(milestones.count) open milestone(s) in \(repo)."
+                    ? String(localized: "\(repo) has no open milestone.")
+                    : String(localized: "Read \(milestones.count) open milestone(s) in \(repo).")
             case .failure(let failure):
-                self.directoryNotice = "Could not read \(repo)'s milestones: \(failure.message)"
+                self.directoryNotice = String(localized: "Could not read \(repo)'s milestones: \(failure.message)")
             }
         }
     }

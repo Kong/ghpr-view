@@ -342,7 +342,7 @@ final class ProfileStore {
             // First launch with neither file: the built-in views, and nothing written (§2.6).
             let profile = Profile(
                 id: ProfilesDocument.defaultProfileID,
-                name: "个人日常",
+                name: ProfilesDocument.defaultProfileName,
                 kind: .personal,
                 views: BuiltinViews.normalized([])
             )
@@ -361,7 +361,7 @@ final class ProfileStore {
 
         let profile = Profile(
             id: ProfilesDocument.defaultProfileID,
-            name: "个人日常",
+            name: ProfilesDocument.defaultProfileName,
             kind: .personal,
             // The v1 reader always normalized on the way in (`SavedViewsStore.buildLoad`), so a
             // legacy file that omits a built-in still showed every built-in. Copying the raw
@@ -568,7 +568,7 @@ final class ProfileStore {
     private static func defaultProfile(takenNames: Set<String>) -> Profile {
         Profile(
             id: ProfilesDocument.defaultProfileID,
-            name: uniqueName(base: "个人日常", taken: takenNames),
+            name: uniqueName(base: ProfilesDocument.defaultProfileName, taken: takenNames),
             kind: .personal,
             views: BuiltinViews.normalized([])
         )

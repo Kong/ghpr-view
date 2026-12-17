@@ -74,6 +74,9 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertEqual(snapshot.revision, 0, "no file yet: nothing to hash")
         XCTAssertEqual(snapshot.document.profiles.map(\.id), [ProfilesDocument.defaultProfileID])
         XCTAssertEqual(snapshot.document.activeProfileID, ProfilesDocument.defaultProfileID)
+        XCTAssertEqual(snapshot.document.profiles.first?.name, "Personal Daily",
+                       "the seed profile name is fixed English data")
+        XCTAssertEqual(ProfilesDocument.defaultProfileName, "Personal Daily")
         XCTAssertFalse(FileManager.default.fileExists(atPath: profilesURL.path), "browsing must not create files")
     }
 
@@ -84,9 +87,27 @@ final class ProfileStoreTests: XCTestCase {
 
         let profile = try XCTUnwrap(store().snapshot().document.profiles.first)
 
+        XCTAssertEqual(profile.name, ProfilesDocument.defaultProfileName,
+                       "a migrated profile gets the same English seed name as a first launch")
         XCTAssertEqual(profile.createdAt, stamp)
         XCTAssertEqual(profile.updatedAt, stamp)
         XCTAssertNotEqual(profile.updatedAt, now, "a migration records when the config was set, not when it ran")
+    }
+
+    func testStoredProfileNamesAreReadBackVerbatim() throws {
+        let saved = ProfilesDocument(
+            activeProfileID: ProfilesDocument.defaultProfileID,
+            profiles: [
+                Profile(id: ProfilesDocument.defaultProfileID, name: "个人日常", kind: .personal),
+                Profile(id: "team", name: "Team 后端", kind: .personal)
+            ]
+        )
+        try writeProfilesFile(saved)
+
+        let snapshot = store().snapshot()
+
+        XCTAssertEqual(snapshot.document.profiles.map(\.name), ["个人日常", "Team 后端"],
+                       "names already in profiles.json are the person's data, not interface copy")
     }
 
     func testMigratingTwiceProducesIdenticalBytes() throws {
@@ -1691,6 +1712,8 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertEqual(defaultProfile.kind, .personal)
         XCTAssertTrue(defaultProfile.isValidIdentifier)
         XCTAssertTrue(defaultProfile.isValidName)
+        XCTAssertEqual(defaultProfile.name, ProfilesDocument.defaultProfileName,
+                       "the repaired default carries the English seed name")
         XCTAssertEqual(defaultProfile.views, BuiltinViews.normalized([]), "the repaired default has the same built-in views as first-run migration")
         XCTAssertEqual(store.snapshot(), deleted)
         _ = try store.deleteProfile(id: "other", expectedRevision: deleted.revision)

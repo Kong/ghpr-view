@@ -7,6 +7,18 @@ import XCTest
 /// Nothing is committed, so every failure below is a wrong profile rather than a slow one.
 final class ProfileTemplatesTests: XCTestCase {
 
+    func testTemplateDefaultNamesAreFixedEnglishData() {
+        for kind in ProfileTemplateKind.allCases {
+            XCTAssertTrue(kind.defaultName.unicodeScalars.allSatisfy(\.isASCII),
+                          "\(kind) default name must stay English")
+            if let outcome = ProfileTemplateFactory.make(kind: kind, input: ProfileTemplateInput()) {
+                XCTAssertTrue(outcome.name.unicodeScalars.allSatisfy(\.isASCII),
+                              "the stored name must not follow the interface language")
+            }
+        }
+        XCTAssertEqual(ProfileTemplateKind.personalDaily.defaultName, ProfilesDocument.defaultProfileName)
+    }
+
     // MARK: - Personal Daily
 
     func testPersonalDailyNeedsOnlyItsDefaults() {

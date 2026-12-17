@@ -237,6 +237,9 @@ struct Profile: Equatable, Codable, Sendable {
 struct ProfilesDocument: Equatable, Codable, Sendable {
     static let currentVersion = 2
     static let defaultProfileID = "personal-default"
+    /// The stored name of the built-in personal profile. Profile names are data, not UI copy:
+    /// they stay English regardless of the system language, and the person can rename it.
+    static let defaultProfileName = "Personal Daily"
     static let fileName = "profiles.json"
 
     var schemaVersion: Int

@@ -45,20 +45,20 @@ struct CandidateField: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             if !title.isEmpty {
-                Text(title)
+                Text(LocalizedStringKey(title))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            TextField("", text: $text, prompt: Text(prompt))
+            TextField("", text: $text, prompt: Text(LocalizedStringKey(prompt)))
                 .textFieldStyle(.roundedBorder)
                 .focused($isFocused)
                 .disabled(!isEnabled)
                 .accessibilityIdentifier(identifier)
-                .accessibilityLabel(title.isEmpty ? prompt : title)
+                .accessibilityLabel(title.isEmpty ? LocalizedStringKey(prompt) : LocalizedStringKey(title))
                 .onSubmit { submit?() }
                 .onChange(of: isFocused) { focused in focusChanged?(focused) }
             if !isEnabled, let disabledExplanation {
-                Text(disabledExplanation)
+                Text(LocalizedStringKey(disabledExplanation))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("\(identifier)-blocked")
