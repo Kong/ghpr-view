@@ -1716,7 +1716,9 @@ final class MacOSUIUXTests: XCTestCase {
             XCTAssertTrue(allowed.contains(control.frame),
                 "\(id) is clipped by the minimum-width window: \(control.frame) vs \(windowFrame)")
         }
-        let iconPreview = element(app, "settings-profile-icon-preview")
+        let iconPreview = app.images.matching(identifier: "settings-profile-icon-preview").firstMatch
+        XCTAssertTrue(iconPreview.waitForExistence(timeout: 3),
+            "The 24pt icon preview is exposed as an image accessibility element")
         XCTAssertEqual(iconPreview.frame.width, 24, accuracy: 2)
         XCTAssertEqual(iconPreview.frame.height, 24, accuracy: 2)
         for title in ["Name", "Icon", "Accent Color"] {
@@ -1807,8 +1809,15 @@ final class MacOSUIUXTests: XCTestCase {
         document = try profileDocument(at: file)
         XCTAssertEqual(document["activeProfileID"] as? String, "personal-default")
         XCTAssertEqual((document["profiles"] as? [[String: Any]])?.count, 1)
+        XCTAssertTrue(switcher.label.contains("Active"),
+            "The closed Profile row visibly marks the repaired default as active")
         switcher.click()
-        XCTAssertTrue(menuItem(app, "settings-profile-switch-item-personal-default").label.contains("Active"))
+        let activeItem = menuItem(app, "settings-profile-switch-item-personal-default")
+        XCTAssertTrue(activeItem.waitForExistence(timeout: 5))
+        XCTAssertTrue(activeItem.label.contains("Personal Daily"),
+            "The native menu still exposes the default Profile name")
+        XCTAssertTrue(activeItem.label.contains("Active"),
+            "The checked native menu item exposes the active Profile in its accessibility title")
     }
 
     private func waitForFieldValue(_ field: XCUIElement, toBe expected: String) -> String? {

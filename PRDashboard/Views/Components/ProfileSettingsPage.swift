@@ -1572,7 +1572,7 @@ struct ProfilesSettingsWorkspace: View {
                     activeProfileID: model.activeProfileID,
                     selectedID: selected.id,
                     label: profileSwitcherTitle(selected, name: model.draft?.basics.name),
-                    title: { profileSwitcherTitle($0) },
+                    title: { profileSwitcherTitle($0, showsActive: false) },
                     onSelect: { requestSelect($0) }
                 )
                 .frame(maxWidth: .infinity)
@@ -1639,9 +1639,15 @@ struct ProfilesSettingsWorkspace: View {
         activeSheet = .template
     }
 
-    private func profileSwitcherTitle(_ profile: Profile, name: String? = nil) -> String {
+    private func profileSwitcherTitle(
+        _ profile: Profile,
+        name: String? = nil,
+        showsActive: Bool = true
+    ) -> String {
         let kind = profile.kind == .team ? String(localized: "Team") : String(localized: "Personal")
-        let active = profile.id == model.activeProfileID ? " · " + String(localized: "Active") : ""
+        let active = showsActive && profile.id == model.activeProfileID
+            ? " · " + String(localized: "Active")
+            : ""
         return "\(name ?? profile.name) — \(kind)\(active)"
     }
 
@@ -1729,15 +1735,10 @@ struct ProfilesSettingsWorkspace: View {
                     }
                     ProfileLabeledRow("Icon") {
                         HStack(spacing: 8) {
-                            ZStack {
-                                Image(systemName: iconPreviewName(profile, draftIcon: model.draft?.basics.icon))
-                                    .font(.system(size: 20))
-                                    .accessibilityHidden(true)
-                            }
+                            ProfileIconPreview(
+                                symbolName: iconPreviewName(profile, draftIcon: model.draft?.basics.icon)
+                            )
                                 .frame(width: 24, height: 24)
-                                .accessibilityElement(children: .ignore)
-                                .accessibilityLabel("Icon preview")
-                                .accessibilityIdentifier("settings-profile-icon-preview")
                             TextField("", text: optionalBinding(\.icon), prompt: Text("SF Symbol, e.g. person.3.fill"))
                                 .labelsHidden()
                                 .textFieldStyle(.roundedBorder)
@@ -3087,6 +3088,30 @@ struct CodingAgentBadgeStack: View {
     }
 }
 
+private struct ProfileIconPreview: NSViewRepresentable {
+    let symbolName: String
+
+    func makeNSView(context: Context) -> NSImageView {
+        let imageView = NSImageView()
+        imageView.imageScaling = .scaleProportionallyDown
+        imageView.setContentHuggingPriority(.required, for: .horizontal)
+        imageView.setContentHuggingPriority(.required, for: .vertical)
+        imageView.setAccessibilityElement(true)
+        imageView.setAccessibilityRole(.image)
+        imageView.setAccessibilityLabel(String(localized: "Icon preview"))
+        imageView.setAccessibilityIdentifier("settings-profile-icon-preview")
+        return imageView
+    }
+
+    func updateNSView(_ imageView: NSImageView, context: Context) {
+        let configuration = NSImage.SymbolConfiguration(pointSize: 20, weight: .regular)
+        imageView.image = NSImage(
+            systemSymbolName: symbolName,
+            accessibilityDescription: String(localized: "Icon preview")
+        )?.withSymbolConfiguration(configuration)
+    }
+}
+
 /// The labelled badge legend used inside the New Profile hero card.
 struct CodingAgentBadgesLegend: View {
     var body: some View {
@@ -3135,10 +3160,13 @@ private struct ProfileSwitcherTrigger: NSViewRepresentable {
             // profile in view, so two automatic profiles never show the same dot.
             let plan = ProfileAccentAssignment.plan(for: profiles)
             for profile in profiles {
-                let item = NSMenuItem(title: title(profile), action: #selector(selectItem(_:)), keyEquivalent: "")
+                let isActive = profile.id == activeProfileID
+                let activeSuffix = isActive ? " · " + String(localized: "Active") : ""
+                let itemTitle = title(profile) + activeSuffix
+                let item = NSMenuItem(title: itemTitle, action: #selector(selectItem(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = profile.id
-                item.state = profile.id == activeProfileID ? .on : .off
+                item.state = isActive ? .on : .off
                 item.image = Self.dotImage(plan.color(forProfileID: profile.id))
                 item.setAccessibilityIdentifier("settings-profile-switch-item-\(profile.id)")
                 menu.addItem(item)
