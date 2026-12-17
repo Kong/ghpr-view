@@ -430,7 +430,7 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
     private let store: ProfileStore
     private var savedProfile: Profile?
     private var currentRevision: UInt64 = 0
-    private var createRevision: UInt64 = 0
+    private var createRevision: UInt64?
     private var selectionEpoch = 0
     private var activeRefreshToken: UUID?
 
@@ -491,15 +491,12 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
         return []
     }
 
-    var createExpectedRevision: UInt64 { createRevision }
-
     func reload(selecting requestedID: String? = nil) {
         cancelRosterRefresh()
         let snapshot = store.snapshot()
         profiles = snapshot.document.profiles
         activeProfileID = snapshot.document.activeProfileID
         currentRevision = snapshot.revision
-        createRevision = snapshot.revision
         isReadOnly = snapshot.isReadOnly
         diagnostics = snapshot.diagnostics.map(\.message)
         problem = snapshot.problem.map(Self.describe(problem:))
@@ -529,7 +526,6 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
         diagnostics = snapshot.diagnostics.map(\.message)
         problem = snapshot.problem.map(Self.describe(problem:))
         isReadOnly = snapshot.isReadOnly
-        createRevision = snapshot.revision
     }
 
     func show() {
@@ -552,7 +548,6 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
         profiles = snapshot.document.profiles
         activeProfileID = snapshot.document.activeProfileID
         currentRevision = snapshot.revision
-        createRevision = snapshot.revision
         isReadOnly = snapshot.isReadOnly
         selectionEpoch += 1
         selectedProfileID = id
@@ -620,7 +615,6 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
             profiles = outcome.written.document.profiles
             activeProfileID = outcome.written.document.activeProfileID
             currentRevision = outcome.after
-            createRevision = outcome.after
             guard let writtenProfile = outcome.written.document.profile(id: draft.profileID) else {
                 message = String(localized: "The profile was removed before the save completed.")
                 return false
@@ -664,13 +658,15 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
             inactiveBehavior: outcome.inactiveBehavior,
             teamContext: outcome.teamContext
         )
-        let snapshot = try store.createProfile(configuration, expectedRevision: createRevision)
-        onOwnWrite?(createRevision, snapshot.revision)
+        // A Settings reload after a CLI write must not move an open template's save base.
+        let expectedRevision = createRevision ?? currentRevision
+        let snapshot = try store.createProfile(configuration, expectedRevision: expectedRevision)
+        createRevision = nil
+        onOwnWrite?(expectedRevision, snapshot.revision)
         adoptCommittedProfiles?(snapshot.document)
         profiles = snapshot.document.profiles
         activeProfileID = snapshot.document.activeProfileID
         currentRevision = snapshot.revision
-        createRevision = snapshot.revision
         selectionEpoch += 1
         selectedProfileID = outcome.id
         if let profile = snapshot.document.profile(id: outcome.id) {
@@ -720,7 +716,6 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
             profiles = result.snapshot.document.profiles
             activeProfileID = result.snapshot.document.activeProfileID
             currentRevision = result.snapshot.revision
-            createRevision = result.snapshot.revision
             isReadOnly = result.snapshot.isReadOnly
             selectionEpoch += 1
             selectedProfileID = result.duplicatedID
@@ -762,7 +757,6 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
             profiles = snapshot.document.profiles
             activeProfileID = snapshot.document.activeProfileID
             currentRevision = snapshot.revision
-            createRevision = snapshot.revision
             isReadOnly = snapshot.isReadOnly
             selectionEpoch += 1
             let nextID = snapshot.document.profile(id: snapshot.document.activeProfileID)?.id
@@ -794,7 +788,6 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
         profiles = snapshot.document.profiles
         activeProfileID = snapshot.document.activeProfileID
         currentRevision = snapshot.revision
-        createRevision = snapshot.revision
         if let profile = snapshot.document.profile(id: selectedProfileID ?? "") {
             savedProfile = profile
             draft = ProfileEditTransaction.draft(for: profile, revision: snapshot.revision)
@@ -950,7 +943,6 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
               let writtenProfile = delivered.document.profile(id: profileID) else { return }
         savedProfile = writtenProfile
         currentRevision = answerRevision
-        createRevision = answerRevision
         onOwnWrite?(previousRevision, answerRevision)
         adoptCommittedProfiles?(delivered.document)
         if let current = draft, current.profileID == profileID {

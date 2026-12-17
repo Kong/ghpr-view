@@ -524,13 +524,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                         )
                     },
                     onProfileSwitched: { [weak self] _ in
-                        self?.activateSavedViewsProfile()
+                        guard let self else { return }
+                        self.activateSavedViewsProfile()
+                        self.settingsNavigation.profileStoreDidChange()
                     },
                     // A create, edit or import changes the profile list without switching: adopt
                     // the committed document through the same activation entry, which keeps the
                     // active id and only refreshes count, behaviours and the panel's pills.
                     onProfilesWritten: { [weak self] snapshot in
-                        self?.adoptCommittedProfiles(snapshot.document)
+                        guard let self else { return }
+                        self.adoptCommittedProfiles(snapshot.document)
+                        self.settingsNavigation.profileStoreDidChange()
+                        self.pushSavedViewsRound()
                     }
                 )
             },

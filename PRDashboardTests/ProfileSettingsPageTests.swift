@@ -456,6 +456,72 @@ final class ProfileSettingsPageTests: XCTestCase {
         XCTAssertEqual(try model.create(outcome), outcome.id)
     }
 
+    func testCLIProfileEditReloadsCleanSettingsAndPreservesADirtyDraft() throws {
+        let store = store()
+        let workspace = ProfilesSettingsWorkspaceModel(store: store)
+        let navigation = SettingsNavigation()
+        navigation.hasUnsavedWorkspaceWork = { workspace.hasUnsavedWork }
+        navigation.reloadAfterExternalProfileWrite = { workspace.reload() }
+        let profileID = try XCTUnwrap(workspace.selectedProfileID)
+
+        func renameThroughCLI(to name: String) {
+            let response = ProfilesService.respond(
+                to: LocalAPIRequest(
+                    command: .profileUpdate,
+                    profileID: profileID,
+                    expectedRevision: store.snapshot().revision,
+                    profileName: name
+                ),
+                command: .profileUpdate,
+                store: store,
+                prs: { .init(pullRequests: [], openSetComplete: false) },
+                onProfilesWritten: { _ in navigation.profileStoreDidChange() }
+            )
+            XCTAssertTrue(response.ok)
+        }
+
+        renameThroughCLI(to: "CLI name")
+        XCTAssertEqual(workspace.selectedProfileID, profileID)
+        XCTAssertEqual(workspace.draft?.basics.name, "CLI name")
+        XCTAssertFalse(workspace.hasUnsavedWork)
+
+        workspace.updateDraft { $0.basics.name = "Unsaved name" }
+        renameThroughCLI(to: "New CLI name")
+        let written = store.snapshot()
+        XCTAssertEqual(workspace.draft?.basics.name, "Unsaved name")
+        XCTAssertTrue(workspace.hasUnsavedWork)
+        XCTAssertFalse(workspace.save(), "the old draft must not adopt the CLI write's revision")
+        XCTAssertEqual(store.snapshot(), written)
+
+        workspace.discard()
+        XCTAssertEqual(workspace.draft?.basics.name, "New CLI name")
+    }
+
+    func testReloadDoesNotAdvanceAnOpenTemplateRevision() throws {
+        let store = store()
+        let workspace = ProfilesSettingsWorkspaceModel(store: store)
+        let original = workspace.prepareToCreate()
+        let outcome = try XCTUnwrap(
+            ProfileTemplateFactory.make(kind: .focusMode, input: .init(name: "My Focus"))
+        )
+        let written = try store.createProfile(
+            ProfileDraft(id: "cli-profile", name: "CLI Profile", kind: .personal),
+            expectedRevision: original.revision
+        )
+
+        workspace.reload()
+        XCTAssertTrue(workspace.profiles.contains { $0.id == "cli-profile" })
+        XCTAssertThrowsError(try workspace.create(outcome)) { error in
+            guard case ProfilesStoreError.revisionConflict = error else {
+                return XCTFail("expected the original create revision to conflict, got \(error)")
+            }
+        }
+        XCTAssertEqual(store.snapshot(), written)
+
+        workspace.prepareToCreate()
+        XCTAssertEqual(try workspace.create(outcome), outcome.id)
+    }
+
     // MARK: - Per-view refresh policy edited from Advanced
 
     func testWorkspaceRefreshPolicyStaysInViewsDraftUntilOneSave() throws {

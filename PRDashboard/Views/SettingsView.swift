@@ -138,9 +138,15 @@ final class SettingsNavigation: ObservableObject {
     var hasUnsavedWorkspaceWork: () -> Bool = { false }
     var saveWorkspaceWork: () -> SettingsTab? = { nil }
     var discardWorkspaceWork: () -> Void = {}
+    var reloadAfterExternalProfileWrite: () -> Void = {}
 
     var hasUnsavedWindowWork: Bool {
         hasUnsavedProfileWork() || hasUnsavedWorkspaceWork()
+    }
+
+    func profileStoreDidChange() {
+        guard !hasUnsavedWindowWork else { return }
+        reloadAfterExternalProfileWrite()
     }
 
     func requestApplyRecommendedViews(
@@ -264,6 +270,7 @@ final class SettingsNavigation: ObservableObject {
         hasUnsavedWorkspaceWork = { false }
         saveWorkspaceWork = { nil }
         discardWorkspaceWork = {}
+        reloadAfterExternalProfileWrite = {}
         activeProfileID = { nil }
         profileExists = { _ in true }
     }
@@ -1103,6 +1110,16 @@ struct SettingsContent: View {
             profilesWorkspace.adoptCommittedProfiles = adoptCommittedProfiles
             if navigation.tab == .profiles { profileSettings.show() }
             installViewsModel(model)
+            navigation.reloadAfterExternalProfileWrite = {
+                profileSettings.show()
+                profilesWorkspace.reload()
+                teamMembers.reload()
+                if viewsModel?.editingProfileID == profilesWorkspace.selectedProfileID {
+                    viewsModel?.reload()
+                } else {
+                    installViewsModel(makeViewsModel(replacingStored: true))
+                }
+            }
             RecommendedViewsApplyHandler.handle(navigation, model: viewsModel)
             handlePendingProfileSettingsRoute()
         }
