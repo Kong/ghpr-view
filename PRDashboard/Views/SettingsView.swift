@@ -1508,9 +1508,11 @@ struct SettingsContent: View {
 
     private func copyAgentPrompt() {
         let context = profilesWorkspace.committedAgentPromptContext
+        let cli = ProfileAgentCLILocator.resolve()
         let prompt = ProfileAgentPrompt.make(
             profiles: context.profiles,
-            activeProfileID: context.activeProfileID
+            activeProfileID: context.activeProfileID,
+            cli: cli
         )
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()

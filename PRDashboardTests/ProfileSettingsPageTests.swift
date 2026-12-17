@@ -733,7 +733,8 @@ final class ProfileSettingsPageTests: XCTestCase {
         XCTAssertEqual(context.activeProfileID, "team-live")
         let prompt = ProfileAgentPrompt.make(
             profiles: context.profiles,
-            activeProfileID: context.activeProfileID
+            activeProfileID: context.activeProfileID,
+            cli: .executable("/opt/homebrew/bin/ghpr")
         )
         let json = try promptContext(from: prompt)
         XCTAssertEqual(json["existingProfileIDs"] as? [String], ["personal-default", "team-live"])
@@ -752,7 +753,8 @@ final class ProfileSettingsPageTests: XCTestCase {
         XCTAssertEqual(context.activeProfileID, "")
         let prompt = ProfileAgentPrompt.make(
             profiles: context.profiles,
-            activeProfileID: context.activeProfileID
+            activeProfileID: context.activeProfileID,
+            cli: .executable("/opt/homebrew/bin/ghpr")
         )
         let json = try promptContext(from: prompt)
         XCTAssertTrue(json["activeProfile"] is NSNull)

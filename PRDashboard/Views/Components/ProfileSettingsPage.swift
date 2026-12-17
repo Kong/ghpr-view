@@ -2586,8 +2586,142 @@ struct ProfilesSettingsWorkspace: View {
     }
 }
 
+enum ProfileAgentCLILocator {
+    static let previewLauncherEnvironmentKey = "GHPR_AGENT_PROMPT_CLI"
+    static let productionBundleIdentifier = "com.xiaocang.PRDashboard"
+
+    enum Resolution: Equatable {
+        case executable(String)
+        case previewLauncherMissing
+        case notInstalled
+    }
+
+    /// The login account's home, not `NSHomeDirectory()`: a fixture/preview may launch with
+    /// `CFFIXED_USER_HOME` pointing at a sandbox, while the Agent's shell expands `$HOME` to the
+    /// login account's home. Only the login home may be replaced with `"$HOME"` in the Prompt.
+    static func accountHomeDirectory() -> String {
+        guard let account = getpwuid(getuid()), let directory = account.pointee.pw_dir else { return "" }
+        return String(cString: directory)
+    }
+
+    static func resolve(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        bundleURL: URL = Bundle.main.bundleURL,
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier,
+        loginHomeDirectory: String = ProfileAgentCLILocator.accountHomeDirectory(),
+        fileManager: FileManager = .default,
+        stableInstallPaths: [String]? = nil
+    ) -> Resolution {
+        let identifier = bundleIdentifier ?? ""
+        let hasPreviewLauncherValue = environment.keys.contains(previewLauncherEnvironmentKey)
+        let previewIdentity = hasPreviewLauncherValue
+            || (!identifier.isEmpty && identifier != productionBundleIdentifier)
+        if previewIdentity {
+            guard let launcher = environment[previewLauncherEnvironmentKey],
+                  isExecutableFile(launcher, fileManager: fileManager) else {
+                return .previewLauncherMissing
+            }
+            return .executable(standardized(launcher))
+        }
+
+        let bundleCandidates = [
+            bundleURL.appendingPathComponent("Contents/Resources/ghpr").path,
+            bundleURL.appendingPathComponent("Contents/MacOS/ghpr").path,
+            bundleURL.appendingPathComponent("Contents/Helpers/ghpr").path
+        ]
+        for candidate in bundleCandidates where isExecutableFile(candidate, fileManager: fileManager) {
+            return .executable(standardized(candidate))
+        }
+
+        let home = normalizedLoginHome(loginHomeDirectory)
+        let stable = stableInstallPaths ?? defaultStableInstallPaths(home: home)
+        for candidate in stable where isExecutableFile(candidate, fileManager: fileManager) {
+            return .executable(standardized(candidate))
+        }
+
+        let pathDirectories = (environment["PATH"] ?? "").split(separator: ":", omittingEmptySubsequences: true)
+        for directory in pathDirectories {
+            let absolute = String(directory)
+            guard absolute.hasPrefix("/") else { continue }
+            let candidate = URL(fileURLWithPath: absolute).appendingPathComponent("ghpr").path
+            if isExecutableFile(candidate, fileManager: fileManager) {
+                return .executable(standardized(candidate))
+            }
+        }
+        return .notInstalled
+    }
+
+    /// A shell token that can be pasted as the first word of every command. Paths under the login
+    /// home use `"$HOME"` followed by a single-quoted relative suffix; other paths are entirely
+    /// single-quoted, so spaces, quotes and shell metacharacters survive intact.
+    static func commandToken(for executablePath: String, loginHomeDirectory: String) -> String {
+        let path = standardized(executablePath)
+        let home = normalizedLoginHome(loginHomeDirectory)
+        if !home.isEmpty {
+            if path == home { return "\"$HOME\"" }
+            if path.hasPrefix(home + "/") {
+                let relative = "/" + String(path.dropFirst(home.count + 1))
+                return "\"$HOME\"" + singleQuoted(relative)
+            }
+        }
+        return singleQuoted(path)
+    }
+
+    static func isExecutableFile(_ path: String, fileManager: FileManager = .default) -> Bool {
+        guard path.hasPrefix("/"), isSafeForMarkdownCode(path) else { return false }
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue else {
+            return false
+        }
+        return fileManager.isExecutableFile(atPath: path)
+    }
+
+    /// Paths are rendered inside Markdown inline code, so a backtick or any control/newline
+    /// character would truncate or split the snippet. Sizes with ordinary spaces and single
+    /// quotes remain valid and are shell-quoted when rendered.
+    private static func isSafeForMarkdownCode(_ path: String) -> Bool {
+        path.unicodeScalars.allSatisfy { scalar in
+            scalar.value >= 0x20
+                && scalar.value != 0x7F
+                && scalar != "`"
+                && !CharacterSet.newlines.contains(scalar)
+        }
+    }
+
+    private static func defaultStableInstallPaths(home: String) -> [String] {
+        var paths = [
+            "/opt/homebrew/bin/ghpr",
+            "/usr/local/bin/ghpr"
+        ]
+        if !home.isEmpty {
+            paths.append(home + "/.local/bin/ghpr")
+        }
+        return paths
+    }
+
+    private static func standardized(_ path: String) -> String {
+        URL(fileURLWithPath: path).standardizedFileURL.path
+    }
+
+    private static func normalizedLoginHome(_ path: String) -> String {
+        guard !path.isEmpty else { return "" }
+        var home = URL(fileURLWithPath: path).standardizedFileURL.path
+        while home.count > 1 && home.hasSuffix("/") { home.removeLast() }
+        return home == "/" ? "" : home
+    }
+
+    private static func singleQuoted(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+}
+
 enum ProfileAgentPrompt {
-    static func make(profiles: [Profile], activeProfileID: String) -> String {
+    static func make(
+        profiles: [Profile],
+        activeProfileID: String,
+        cli: ProfileAgentCLILocator.Resolution,
+        loginHomeDirectory: String = ProfileAgentCLILocator.accountHomeDirectory()
+    ) -> String {
         let validProfiles = profiles.compactMap { profile -> (id: String, kind: String)? in
             guard let id = safeProfileID(profile.id) else { return nil }
             return (id, profile.kind.rawValue)
@@ -2595,38 +2729,88 @@ enum ProfileAgentPrompt {
         let active = safeProfileID(activeProfileID).flatMap { activeID in
             validProfiles.first { $0.id == activeID }
         }
-        let context: [String: Any] = [
-            "cliCommand": "ghpr",
-            "activeProfile": active.map { ["id": $0.id, "type": $0.kind] as Any } ?? NSNull(),
-            "existingProfileIDs": validProfiles.map(\.id)
-        ]
-        let contextJSON: String
-        if let data = try? JSONSerialization.data(withJSONObject: context, options: [.prettyPrinted, .sortedKeys]),
-           let value = String(data: data, encoding: .utf8) {
-            contextJSON = value
-        } else {
-            contextJSON = #"{"cliCommand":"ghpr","activeProfile":null,"existingProfileIDs":[]}"#
-        }
-
-        return """
-        You are helping configure the local ghpr-view macOS app using the user's local `ghpr` CLI. Do not use MCP tools.
-
-        Local context (JSON):
-        ```json
-        \(contextJSON)
-        ```
-        CLI invocation is `ghpr`; resolve it with `command -v ghpr` if needed. Do not print or include absolute local paths.
-
-        Follow this workflow:
-        1. Run `ghpr profile list --json` and `ghpr profile --help` first to inspect current profiles, the exact revision, and supported commands. If an older build exits non-zero for `--help`, you may still read its usage output to detect supported commands. For an existing profile, run `ghpr profile export <id>` to inspect its current JSON. Use the `ghpr profile --help` usage as the capability probe: when it lists `ghpr profile apply <path|-> --id <profile-id> --revision N [--dry-run] [--json]`, edit the exported package (or pass it via stdin `-`) and validate with `ghpr profile apply <path|-> --id <profile-id> --revision N --dry-run`; when it is absent, use only the supported `create`/`edit`/`import`/`use` commands (pass the current `--revision N` wherever help lists it, including `ghpr profile import <path|-> --revision N`) and explain any limits. If the user is in a git repository, you may inspect `git remote -v` to infer org/repo names.
-        2. If the goal is unclear, ask at most two concise questions.
-        3. Prepare and validate the complete change. `--dry-run` uses the same validation without writing. Before writing, show a compact preview table with Profile name, type, accent, notification mode; the four Menu Bar slots (Slot 1 is always All); added or changed Search/Milestone views and BlockerRules; and Team roster, GitHub Team, and SLA when relevant.
-        4. Wait for the user's explicit confirmation before any write. Then use the exact current `--revision` required by the supported command. Treat `revision` as an exact decimal integer: copy it verbatim between JSON and command-line arguments, and never parse, store, or reformat it as a floating-point number. A revision conflict fails and must not be retried automatically: re-read the profiles, update the preview, and ask again.
-        5. Keep GitHub strictly read-only. Never read, request, print, or modify credentials or tokens. Keep new custom view notifications off (`notifications.mode = "off"`). Do not include credentials, shell environment, home-directory paths, or unrelated local file paths in output.
-
+        let activeJSON: Any = active.map { ["id": $0.id, "type": $0.kind] as Any } ?? NSNull()
+        let goal = """
         User's goal:
         > (Describe what you want, for example: create a release-watching Profile for the current repository, or adjust the four Menu Bar views.)
         """
+
+        switch cli {
+        case .executable(let path):
+            let invocation = ProfileAgentCLILocator.commandToken(
+                for: path,
+                loginHomeDirectory: loginHomeDirectory
+            )
+            let contextJSON = encodeContext([
+                "cliCommand": invocation,
+                "activeProfile": activeJSON,
+                "existingProfileIDs": validProfiles.map(\.id)
+            ])
+            return """
+            You are helping configure the local ghpr-view macOS app using its local `ghpr` CLI. Do not use MCP tools.
+
+            Local context (JSON):
+            ```json
+            \(contextJSON)
+            ```
+            CLI invocation: `\(invocation)` (already shell-quoted). Use this exact executable for every command below; do not substitute bare `ghpr`, rely on a previous `export`, or scan for another installation. Do not print or include other absolute local paths.
+
+            Follow this workflow:
+            1. Run `\(invocation) profile list --json` and `\(invocation) profile --help` first to inspect current profiles, the exact revision, and supported commands. If an older build exits non-zero for `--help`, you may still read its usage output to detect supported commands. For an existing profile, run `\(invocation) profile export <id>` to inspect its current JSON. Use the help usage as the capability probe: check whether it lists the `profile apply` subcommand (the help body may still print `ghpr profile apply <path|-> --id <profile-id> --revision N [--dry-run] [--json]`). When it lists `profile apply`, edit the exported package (or pass it via stdin `-`) and validate with `\(invocation) profile apply <path|-> --id <profile-id> --revision N --dry-run`; when it is absent, use only the supported `create`/`edit`/`import`/`use` subcommands through the same executable (pass the current `--revision N` wherever help lists it, including `\(invocation) profile import <path|-> --revision N`) and explain any limits. If the user is in a git repository, you may inspect `git remote -v` to infer org/repo names.
+            2. If the goal is unclear, ask at most two concise questions.
+            3. Prepare and validate the complete change. `--dry-run` uses the same validation without writing. Before writing, show a compact preview table with Profile name, type, accent, notification mode; the four Menu Bar slots (Slot 1 is always All); added or changed Search/Milestone views and BlockerRules; and Team roster, GitHub Team, and SLA when relevant.
+            4. Wait for the user's explicit confirmation before any write. Then use the exact current `--revision` required by the supported command. Treat `revision` as an exact decimal integer: copy it verbatim between JSON and command-line arguments, and never parse, store, or reformat it as a floating-point number. A revision conflict fails and must not be retried automatically: re-read the profiles, update the preview, and ask again.
+            5. Keep GitHub strictly read-only. Never read, request, print, or modify credentials or tokens. Keep new custom view notifications off (`notifications.mode = "off"`). Do not include credentials, shell environment, socket paths, or unrelated local file paths in output.
+
+            \(goal)
+            """
+        case .previewLauncherMissing:
+            let contextJSON = encodeContext([
+                "cliCommand": NSNull(),
+                "activeProfile": activeJSON,
+                "existingProfileIDs": validProfiles.map(\.id)
+            ])
+            return """
+            You are helping configure the local ghpr-view macOS app using its local `ghpr` CLI. Do not use MCP tools.
+
+            Local context (JSON):
+            ```json
+            \(contextJSON)
+            ```
+            This preview build could not find its dedicated `ghpr` launcher: the configured launcher path is missing or not executable. Do not fall back to another `ghpr` installation, socket, or PATH lookup. Tell the user the preview launcher is unavailable and ask them to relaunch the preview with a valid dedicated launcher, then copy this prompt again.
+
+            \(goal)
+            """
+        case .notInstalled:
+            let contextJSON = encodeContext([
+                "cliCommand": NSNull(),
+                "activeProfile": activeJSON,
+                "existingProfileIDs": validProfiles.map(\.id)
+            ])
+            return """
+            You are helping configure the local ghpr-view macOS app using its local `ghpr` CLI. Do not use MCP tools.
+
+            Local context (JSON):
+            ```json
+            \(contextJSON)
+            ```
+            This Mac has no usable `ghpr` executable that the app could find in its built-in location, standard install directories, or GUI-visible PATH. Do not guess a path, scan version directories, or use another binary. Tell the user they have two options:
+            - Install the `ghpr` CLI, then copy this prompt again so the app can resolve the installed executable.
+            - Provide the full path to an existing executable `ghpr`. First verify that path is an executable file (for example with `test -x` and by running its `--help`), and only then continue with the profile workflow using that verified path directly in every command. Simply copying the prompt again after the user supplies a path will not let a Finder-launched app find it.
+
+            Once the path is verified, keep the same guardrails: inspect with `profile list --json`, `profile --help`, and `profile export <id>`; preview every change and wait for explicit confirmation before writing; use `--dry-run` when supported and pass the exact decimal `--revision`; keep GitHub strictly read-only; never read or print credentials; and set `notifications.mode = "off"` for new custom views.
+
+            \(goal)
+            """
+        }
+    }
+
+    private static func encodeContext(_ context: [String: Any]) -> String {
+        if let data = try? JSONSerialization.data(withJSONObject: context, options: [.prettyPrinted, .sortedKeys]),
+           let value = String(data: data, encoding: .utf8) {
+            return value
+        }
+        return #"{"cliCommand":null,"activeProfile":null,"existingProfileIDs":[]}"#
     }
 
     private static func safeProfileID(_ value: String) -> String? {
