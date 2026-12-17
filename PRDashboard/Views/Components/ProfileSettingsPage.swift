@@ -1710,7 +1710,7 @@ struct ProfilesSettingsWorkspace: View {
                             TextField(
                                 "",
                                 text: optionalBinding(\.accent),
-                                prompt: Text("Hex or name, e.g. #3E86F5")
+                                prompt: Text("e.g. #3E86F5 or blue")
                             )
                             .labelsHidden()
                             .textFieldStyle(.roundedBorder)

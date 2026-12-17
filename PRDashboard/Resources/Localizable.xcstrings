@@ -4624,16 +4624,6 @@
         }
       }
     },
-    "Hex or name, e.g. #3E86F5": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "十六进制或名称，例如 #3E86F5"
-          }
-        }
-      }
-    },
     "Hybrid": {
       "localizations": {
         "zh-Hans": {
@@ -5510,6 +5500,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "逗号分隔的 GitHub 登录名（例如 octocat, hubot）"
+          }
+        }
+      }
+    },
+    "e.g. #3E86F5 or blue": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如 #3E86F5 或 blue"
           }
         }
       }
