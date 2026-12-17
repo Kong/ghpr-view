@@ -55,10 +55,14 @@ enum ProfileCLICommand: Equatable, Sendable {
 
 enum ProfileCLIError: Error, Equatable {
     case usage(String)
+    /// `-h`/`--help` in an option position. Not a usage failure: the executor prints `usage` on
+    /// stdout and exits 0 without touching the socket.
+    case help
 
     var message: String {
         switch self {
         case .usage(let message): return message
+        case .help: return ProfileCLI.usage
         }
     }
 }
@@ -83,6 +87,7 @@ enum ProfileCLI {
     /// `arguments` excludes the program name and the family word (`profile`, `team`).
     static func parse(family: String, arguments: [String]) throws -> ProfileCLICommand {
         var rest = arguments
+        if rest.first == "-h" || rest.first == "--help" { throw ProfileCLIError.help }
         guard let subcommand = rest.first, !subcommand.hasPrefix("--") else {
             throw ProfileCLIError.usage("\(family) requires a subcommand.\n\n\(usage)")
         }
@@ -114,6 +119,7 @@ enum ProfileCLI {
     private static func parseJSONFlag(_ arguments: [String], context: String) throws -> Bool {
         var json = false
         for argument in arguments {
+            if argument == "-h" || argument == "--help" { throw ProfileCLIError.help }
             guard argument == "--json" else {
                 throw ProfileCLIError.usage("Unknown option for \(context): \(argument)")
             }
@@ -124,6 +130,7 @@ enum ProfileCLI {
 
     private static func parseUse(_ arguments: [String]) throws -> ProfileCLICommand {
         var rest = arguments
+        if rest.first == "-h" || rest.first == "--help" { throw ProfileCLIError.help }
         guard let profileID = rest.first, !profileID.hasPrefix("--") else {
             throw ProfileCLIError.usage("profile use requires a profile id.\n\n\(usage)")
         }
@@ -133,6 +140,8 @@ enum ProfileCLI {
         while let flag = rest.first {
             rest.removeFirst()
             switch flag {
+            case "-h", "--help":
+                throw ProfileCLIError.help
             case "--json":
                 json = true
             case "--revision":
@@ -174,6 +183,8 @@ enum ProfileCLI {
         while let flag = rest.first {
             rest.removeFirst()
             switch flag {
+            case "-h", "--help":
+                throw ProfileCLIError.help
             case "--json":
                 json = true
             case "--id":
@@ -238,6 +249,7 @@ enum ProfileCLI {
 
     private static func parseEdit(_ arguments: [String]) throws -> ProfileCLICommand {
         var rest = arguments
+        if rest.first == "-h" || rest.first == "--help" { throw ProfileCLIError.help }
         guard let profileID = rest.first, !profileID.hasPrefix("-") else {
             throw ProfileCLIError.usage("profile edit requires a profile id.\n\n\(usage)")
         }
@@ -260,6 +272,8 @@ enum ProfileCLI {
         while let flag = rest.first {
             rest.removeFirst()
             switch flag {
+            case "-h", "--help":
+                throw ProfileCLIError.help
             case "--json":
                 json = true
             case "--name":
@@ -300,6 +314,7 @@ enum ProfileCLI {
 
     private static func parseExport(_ arguments: [String]) throws -> ProfileCLICommand {
         var rest = arguments
+        if rest.first == "-h" || rest.first == "--help" { throw ProfileCLIError.help }
         guard let profileID = rest.first, !profileID.hasPrefix("-") else {
             throw ProfileCLIError.usage("profile export requires a profile id.\n\n\(usage)")
         }
@@ -309,6 +324,8 @@ enum ProfileCLI {
         while let flag = rest.first {
             rest.removeFirst()
             switch flag {
+            case "-h", "--help":
+                throw ProfileCLIError.help
             case "--json":
                 json = true
             case "--output":
@@ -326,6 +343,7 @@ enum ProfileCLI {
 
     private static func parseImport(_ arguments: [String]) throws -> ProfileCLICommand {
         var rest = arguments
+        if rest.first == "-h" || rest.first == "--help" { throw ProfileCLIError.help }
         guard let path = rest.first, !path.hasPrefix("--") else {
             throw ProfileCLIError.usage("profile import requires a path, or - for stdin.\n\n\(usage)")
         }
@@ -335,6 +353,8 @@ enum ProfileCLI {
         while let flag = rest.first {
             rest.removeFirst()
             switch flag {
+            case "-h", "--help":
+                throw ProfileCLIError.help
             case "--json":
                 json = true
             case "--revision":
@@ -355,6 +375,7 @@ enum ProfileCLI {
 
     private static func parseApply(_ arguments: [String]) throws -> ProfileCLICommand {
         var rest = arguments
+        if rest.first == "-h" || rest.first == "--help" { throw ProfileCLIError.help }
         guard let path = rest.first, !path.hasPrefix("--") else {
             throw ProfileCLIError.usage("profile apply requires a path, or - for stdin.\n\n\(usage)")
         }
@@ -373,6 +394,8 @@ enum ProfileCLI {
         while let flag = rest.first {
             rest.removeFirst()
             switch flag {
+            case "-h", "--help":
+                throw ProfileCLIError.help
             case "--json":
                 json = true
             case "--dry-run":
@@ -699,6 +722,8 @@ enum ProfileCLI {
 
     static func exitCode(for error: Error) -> SavedViewCLIExitCode {
         switch error {
+        case ProfileCLIError.help:
+            return .success
         case ProfileCLIError.usage:
             return .usage
         case let renderError as SavedViewCLI.SavedViewCLIRenderError:

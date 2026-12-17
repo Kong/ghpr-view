@@ -486,16 +486,14 @@ enum GHPRCLI {
         let socketPath: String
         do {
             let extracted = try SavedViewCLI.extractSocketOption(from: arguments)
-            // Asking a family for help is a question about the CLI, not a request to the app:
-            // it prints the usage, exits 0 and never opens the socket, whether or not PRDashboard
-            // is running. An agent's first move is `ghpr profile --help`; failing that with a
-            // usage error would look like the command family does not exist.
-            if extracted.arguments.contains("-h") || extracted.arguments.contains("--help") {
-                stdout(ProfileCLI.usage)
-                return GHPRCLIExitCode.success.rawValue
-            }
             command = try ProfileCLI.parse(family: family, arguments: extracted.arguments)
             socketPath = extracted.path ?? LocalSocketPath.resolvedPath(environment: environment)
+        } catch ProfileCLIError.help {
+            // Asking a family for help is a question about the CLI, not a request to the app: it
+            // prints the usage, exits 0 and never opens the socket. Only the parser knows which
+            // `--help` is an option; one that is the value of `--name` stays a literal name.
+            stdout(ProfileCLI.usage)
+            return GHPRCLIExitCode.success.rawValue
         } catch let error as ProfileCLIError {
             stderr(error.message)
             return ProfileCLI.exitCode(for: error).rawValue

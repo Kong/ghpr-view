@@ -287,13 +287,19 @@ final class ProfileCLITests: XCTestCase {
             ["profile", "--help"],
             ["profile", "-h"],
             ["profile", "apply", "--help"],
+            ["profile", "edit", "--help"],
+            ["profile", "edit", "team-kong", "--help"],
+            ["profile", "list", "--help"],
             ["team", "--help"],
         ] {
             var stdout = ""
             var stderr = ""
             let code = GHPRCLI.run(
                 arguments: arguments,
-                environment: ["GHPR_SOCKET": "/tmp/ghpr-no-such-socket-\(UUID().uuidString).sock"],
+                environment: [
+                    LocalSocketPath.environmentVariable:
+                        "/tmp/ghpr-no-such-socket-\(UUID().uuidString).sock"
+                ],
                 stdout: { stdout += $0 },
                 stderr: { stderr += $0 }
             )
@@ -311,6 +317,80 @@ final class ProfileCLITests: XCTestCase {
             ProfileCLI.usage.contains("ghpr profile import <path|-> [--revision N] [--json]"),
             "and it names the revision pin on import"
         )
+    }
+
+    /// Help is only help when it sits where an option is parsed. `--help` / `-h` as the value of
+    /// another flag is a literal string a person typed as a profile name or icon, and the write
+    /// that carries it must parse exactly as it did before the help shortcut existed.
+    func testHelpAsAnOptionValueStaysALiteralAndDoesNotSwallowTheWrite() throws {
+        XCTAssertEqual(
+            try ProfileCLI.parse(
+                family: "profile",
+                arguments: ["edit", "team-kong", "--name", "--help", "--revision", "7"]
+            ),
+            .edit(
+                profileID: "team-kong", name: "--help", icon: nil, accent: nil,
+                notificationMode: nil, expectedRevision: 7, json: false
+            )
+        )
+        XCTAssertEqual(
+            try ProfileCLI.parse(
+                family: "profile",
+                arguments: ["edit", "team-kong", "--name", "-h"]
+            ),
+            .edit(
+                profileID: "team-kong", name: "-h", icon: nil, accent: nil,
+                notificationMode: nil, expectedRevision: nil, json: false
+            )
+        )
+        XCTAssertEqual(
+            try ProfileCLI.parse(
+                family: "profile",
+                arguments: ["create", "--id", "x", "--name", "--help", "--icon", "-h"]
+            ),
+            .create(
+                id: "x", name: "--help", kind: .personal, icon: "-h", accent: nil,
+                notificationMode: .normal, members: [], expectedRevision: nil, json: false
+            )
+        )
+
+        // In an option position the same tokens are the help request, and the parser says so
+        // with the dedicated signal rather than a usage failure.
+        for arguments in [
+            ["--help"],
+            ["-h"],
+            ["edit", "--help"],
+            ["edit", "team-kong", "--help"],
+            ["use", "--help"],
+            ["list", "--help"],
+            ["import", "x.json", "--help"],
+            ["apply", "x.json", "--help"],
+        ] {
+            XCTAssertThrowsError(
+                try ProfileCLI.parse(family: "profile", arguments: arguments),
+                "\(arguments)"
+            ) { error in
+                XCTAssertEqual(error as? ProfileCLIError, .help, "\(arguments)")
+            }
+        }
+        XCTAssertEqual(ProfileCLI.exitCode(for: ProfileCLIError.help), .success)
+
+        // And the executor must let that write reach the socket instead of printing help: with
+        // no app listening it exits "unavailable", not 0 with the usage.
+        var stdout = ""
+        var stderr = ""
+        let code = GHPRCLI.run(
+            arguments: ["profile", "edit", "team-kong", "--name", "--help", "--revision", "7"],
+            environment: [
+                LocalSocketPath.environmentVariable:
+                    "/tmp/ghpr-no-such-socket-\(UUID().uuidString).sock"
+            ],
+            stdout: { stdout += $0 },
+            stderr: { stderr += $0 }
+        )
+        XCTAssertEqual(code, GHPRCLIExitCode.unavailable.rawValue, stderr)
+        XCTAssertEqual(stdout, "")
+        XCTAssertFalse(stderr.contains("ghpr profile list"), "help must not swallow the write: \(stderr)")
     }
 
     func testEachWriteCommandMapsToItsWireRequest() {
