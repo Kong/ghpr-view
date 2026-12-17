@@ -430,6 +430,32 @@ final class ProfileSettingsPageTests: XCTestCase {
         XCTAssertEqual(store.snapshot(), before, "a refused creation writes nothing")
     }
 
+    func testPrepareToCreateReturnsTheSnapshotItsCreateRevisionComesFrom() throws {
+        let store = store()
+        let model = ProfilesSettingsWorkspaceModel(store: store)
+        // A second writer adds a profile after the Settings window loaded its list.
+        let other = ProfileStore(directory: directory, clock: { self.now })
+        _ = try other.createProfile(
+            ProfileDraft(id: "focus-mode", name: "Focus Mode", kind: .personal),
+            expectedRevision: other.snapshot().revision
+        )
+        XCTAssertFalse(model.profiles.contains { $0.id == "focus-mode" },
+                       "precondition: the open window still shows the old list")
+
+        let snapshot = model.prepareToCreate()
+        XCTAssertTrue(snapshot.document.profiles.contains { $0.id == "focus-mode" },
+                      "the form's taken sets come from the same snapshot as its revision")
+        let form = ProfileTemplateFormModel(
+            takenNames: Set(snapshot.document.profiles.map(\.name)),
+            takenIdentifiers: Set(snapshot.document.profiles.map(\.id))
+        )
+        form.kind = .focusMode
+        let outcome = try XCTUnwrap(form.outcome())
+        XCTAssertEqual(outcome.name, "Focus Mode (2)")
+        XCTAssertEqual(outcome.id, "focus-mode-2")
+        XCTAssertEqual(try model.create(outcome), outcome.id)
+    }
+
     // MARK: - Per-view refresh policy edited from Advanced
 
     func testWorkspaceRefreshPolicyStaysInViewsDraftUntilOneSave() throws {

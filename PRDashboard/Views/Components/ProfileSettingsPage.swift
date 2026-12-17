@@ -640,9 +640,12 @@ final class ProfilesSettingsWorkspaceModel: ObservableObject {
         reload(selecting: selectedProfileID)
     }
 
-    func prepareToCreate() {
-        createRevision = store.snapshot().revision
+    @discardableResult
+    func prepareToCreate() -> ProfilesSnapshot {
+        let snapshot = store.snapshot()
+        createRevision = snapshot.revision
         message = nil
+        return snapshot
     }
 
     @discardableResult
@@ -1606,13 +1609,13 @@ struct ProfilesSettingsWorkspace: View {
     }
 
     private func beginCreate() {
-        model.prepareToCreate()
+        let snapshot = model.prepareToCreate()
         templateModel = ProfileTemplateFormModel(
             directory: directory,
             candidateSource: { inputCandidates },
             blockerRules: model.draft?.advanced.defaultBlockerRules ?? BlockerRules(),
-            takenNames: Set(model.profiles.map(\.name)),
-            takenIdentifiers: Set(model.profiles.map(\.id))
+            takenNames: Set(snapshot.document.profiles.map(\.name)),
+            takenIdentifiers: Set(snapshot.document.profiles.map(\.id))
         )
         activeSheet = .template
     }
