@@ -272,6 +272,7 @@
 		F12000E6 /* TeamMembersDisplayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11000E6 /* TeamMembersDisplayTests.swift */; };
 		F12000A2 /* TeamOpsAggregatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11000A2 /* TeamOpsAggregatorTests.swift */; };
 		F12000A3 /* ProfileRefreshGateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11000A3 /* ProfileRefreshGateTests.swift */; };
+		F12000F1 /* SavedViewsRoundSourceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11000F1 /* SavedViewsRoundSourceTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -545,6 +546,7 @@
 		F11000E6 /* TeamMembersDisplayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/TeamMembersDisplayTests.swift; sourceTree = SOURCE_ROOT; };
 		F11000A2 /* TeamOpsAggregatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/TeamOpsAggregatorTests.swift; sourceTree = SOURCE_ROOT; };
 		F11000A3 /* ProfileRefreshGateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/ProfileRefreshGateTests.swift; sourceTree = SOURCE_ROOT; };
+		F11000F1 /* SavedViewsRoundSourceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/SavedViewsRoundSourceTests.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1333,6 +1335,7 @@
 				F12000E6 /* TeamMembersDisplayTests.swift in Sources */,
 				F12000A2 /* TeamOpsAggregatorTests.swift in Sources */,
 				F12000A3 /* ProfileRefreshGateTests.swift in Sources */,
+				F12000F1 /* SavedViewsRoundSourceTests.swift in Sources */,
 				AA110006 /* PRPanelPresentationTests.swift in Sources */,
 				F1200008 /* SavedViewUIStateTests.swift in Sources */,
 				AE7200A5 /* AllSectionStateTests.swift in Sources */,

@@ -207,3 +207,58 @@ enum TeamOpsRoundSource {
         published ?? live
     }
 }
+
+/// Which pull-request list the Saved Views numbers (the rail's counts and the menu bar badge) read.
+///
+/// A foreground refresh repaints the live `prList` with half-finished incremental frames
+/// (`PRManager.applyIncrementalProgress`), and every frame publishes a Saved Views round. Those
+/// frames are not a complete open set, so a count built from them has no number to show: the rail's
+/// numbers and the menu bar badge blanked for the whole refresh and came back only when the final
+/// frame landed. While a refresh is in flight, the numbers keep describing the last complete
+/// published round of the current account instead — the same "complete pass of this account"
+/// `TeamOpsRoundCompleteness` asks for. Everything else — a cold start with no published round, a
+/// round cleared by a configuration change, another account's round, a failed refresh — falls back
+/// to the live list and its own completeness answer, so "unknown" still reaches the screen when
+/// there is nothing complete to keep. A round published for a previous profile activation is not
+/// retained either: switching profiles under the same account clears the surfaces, and the old
+/// profile's number must not come back while the new profile's first refresh is in flight. A
+/// failed refresh is deliberately not "in flight": it leaves the round incomplete, unknown, exactly
+/// as before.
+enum SavedViewsRoundSource {
+    struct Round {
+        /// The list the evaluation and the slot readings are built from.
+        let list: PRList
+        /// Whether that list is a complete open set of the current account.
+        let openSetComplete: Bool
+        /// True when `list` is the retained published round rather than the live list.
+        let isRetained: Bool
+    }
+
+    static func round(
+        live: PRList,
+        liveOpenSetComplete: Bool,
+        published: PRList?,
+        publishedIsComplete: Bool,
+        publishedTicket: RefreshTicket?,
+        activeTicket: RefreshTicket?,
+        refreshing: Bool
+    ) -> Round {
+        guard refreshing, publishedIsComplete,
+              publishedBelongsToActiveActivation(publishedTicket: publishedTicket, activeTicket: activeTicket),
+              let published else {
+            return Round(list: live, openSetComplete: liveOpenSetComplete, isRetained: false)
+        }
+        return Round(list: published, openSetComplete: true, isRetained: true)
+    }
+
+    /// A round with no ticket came from a caller that does not track activations; it keeps the
+    /// pre-§3.3 behavior and belongs to whatever is active now. A stamped round is usable only by
+    /// the exact activation that requested it: same profile and same generation.
+    private static func publishedBelongsToActiveActivation(
+        publishedTicket: RefreshTicket?,
+        activeTicket: RefreshTicket?
+    ) -> Bool {
+        guard let publishedTicket else { return true }
+        return publishedTicket == activeTicket
+    }
+}

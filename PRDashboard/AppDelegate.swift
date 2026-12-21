@@ -1277,17 +1277,41 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let local = AppDelegate.makeLocalSnapshot(oauthManager: oauthManager, prManager: prManager)
         let prList = prManager?.prList ?? .empty
         // Two completeness questions, two answers. The Saved Views evaluation asks "is nothing in
-        // flight right now" and stays on `hasCompleteSavedViewsOpenSet`; Team Ops asks a stricter
-        // one — "is the round on screen a complete pass of the current account" — so a mid-refresh
-        // `isLoading` still shows the last complete round's numbers instead of blanking them.
-        let viewsOpenSetComplete = hasCompleteSavedViewsOpenSet(snapshot: local)
+        // flight right now" and otherwise stays on `hasCompleteSavedViewsOpenSet`; Team Ops asks a
+        // stricter one — "is the round on screen a complete pass of the current account" — so a
+        // mid-refresh `isLoading` still shows the last complete round's numbers instead of blanking
+        // them.
+        //
+        // The Saved Views numbers (the rail's counts and the menu bar badge) do the same for the
+        // whole of a refresh: the frames a refresh publishes are half-finished and carry no
+        // complete open set, so a count read from them would blank the numbers until the final
+        // frame landed. While the refresh is in flight the numbers stay on the last complete
+        // published round of this account (`SavedViewsRoundSource`); outside a refresh, and for a
+        // failed one, this is the live list and the original answer.
+        let viewsRound = SavedViewsRoundSource.round(
+            live: prList,
+            liveOpenSetComplete: hasCompleteSavedViewsOpenSet(snapshot: local),
+            published: prManager?.lastPublishedRound?.prList,
+            publishedIsComplete: teamOpsOpenSetComplete(local: local),
+            publishedTicket: prManager?.lastPublishedRoundTicket,
+            activeTicket: savedViewsContext.currentRefreshTicket(),
+            refreshing: local.refresh.isLoading || local.refresh.status == "loading"
+        )
+        let viewsOpenSetComplete = viewsRound.openSetComplete
+        let viewsLocal = viewsRound.isRetained
+            ? AppDelegate.makeLocalSnapshot(
+                oauthManager: oauthManager,
+                prManager: prManager,
+                prList: viewsRound.list
+            )
+            : local
         // One read of the document for the whole round: the Views evaluation and Team Ops must be
         // judged by the same active profile's defaults, not by two reads that could straddle a
         // switch and describe two different profiles.
         let document = profileStore.snapshot().document
         let evaluation = savedViewsRuntime.evaluation(
             views: context.views,
-            snapshot: local,
+            snapshot: viewsLocal,
             viewer: local.auth.username.map { ViewerContext(login: $0) },
             profileRules: activeProfileDefaults(in: document),
             teamContext: activeProfileTeamContext(in: document),
@@ -1323,15 +1347,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Milestones sections come from the same pass's local cache and the same profile's
         // milestone bindings. Blocking is the existing engine's judgement for this profile's
         // Milestones view, not a second rule set invented here.
-        let milestones = milestonesRound(local: local, document: document, evaluation: evaluation)
+        let milestones = milestonesRound(local: viewsLocal, document: document, evaluation: evaluation)
         // One index for the round: both surfaces query the same table.
         context.refresh(
             evaluation: evaluation,
             load: load,
-            rows: SavedViewRowSnapshotLookup.index(prList),
+            rows: SavedViewRowSnapshotLookup.index(viewsRound.list),
             slotReadings: SlotReadings.readings(
                 slots: context.menuBarSlots,
-                pullRequests: prList.allPRs.filter { $0.state == .open },
+                pullRequests: viewsRound.list.allPRs.filter { $0.state == .open },
                 openSetComplete: viewsOpenSetComplete,
                 evaluations: evaluation.views
             ),
