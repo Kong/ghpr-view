@@ -1293,6 +1293,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             liveOpenSetComplete: hasCompleteSavedViewsOpenSet(snapshot: local),
             published: prManager?.lastPublishedRound?.prList,
             publishedIsComplete: teamOpsOpenSetComplete(local: local),
+            publishedTicket: prManager?.lastPublishedRoundTicket,
+            activeTicket: savedViewsContext.currentRefreshTicket(),
             refreshing: local.refresh.isLoading || local.refresh.status == "loading"
         )
         let viewsOpenSetComplete = viewsRound.openSetComplete

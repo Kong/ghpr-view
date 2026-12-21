@@ -8,6 +8,7 @@ import XCTest
 final class SavedViewsRoundSourceTests: XCTestCase {
 
     private let retainedAt = Date(timeIntervalSince1970: 1_700_000_000)
+    private let currentTicket = RefreshTicket(profileID: "profile-a", generation: 4)
 
     // MARK: - Fixtures
 
@@ -78,7 +79,8 @@ final class SavedViewsRoundSourceTests: XCTestCase {
         let live = placeholderFrame
         let round = SavedViewsRoundSource.round(
             live: live, liveOpenSetComplete: false,
-            published: published, publishedIsComplete: true, refreshing: true
+            published: published, publishedIsComplete: true,
+            publishedTicket: currentTicket, activeTicket: currentTicket, refreshing: true
         )
 
         XCTAssertTrue(round.isRetained)
@@ -118,7 +120,8 @@ final class SavedViewsRoundSourceTests: XCTestCase {
     func testAColdStartWithNoPublishedRoundStaysUnknownDuringTheFirstRefresh() {
         let round = SavedViewsRoundSource.round(
             live: placeholderFrame, liveOpenSetComplete: false,
-            published: nil, publishedIsComplete: false, refreshing: true
+            published: nil, publishedIsComplete: false,
+            publishedTicket: nil, activeTicket: currentTicket, refreshing: true
         )
 
         XCTAssertFalse(round.isRetained)
@@ -130,7 +133,8 @@ final class SavedViewsRoundSourceTests: XCTestCase {
     func testAnotherAccountsPublishedRoundIsNotKept() {
         let round = SavedViewsRoundSource.round(
             live: placeholderFrame, liveOpenSetComplete: false,
-            published: published, publishedIsComplete: false, refreshing: true
+            published: published, publishedIsComplete: false,
+            publishedTicket: currentTicket, activeTicket: currentTicket, refreshing: true
         )
 
         XCTAssertFalse(round.isRetained)
@@ -143,7 +147,8 @@ final class SavedViewsRoundSourceTests: XCTestCase {
                          lastUpdated: retainedAt.addingTimeInterval(60))
         let round = SavedViewsRoundSource.round(
             live: stale, liveOpenSetComplete: false,
-            published: published, publishedIsComplete: true, refreshing: false
+            published: published, publishedIsComplete: true,
+            publishedTicket: currentTicket, activeTicket: currentTicket, refreshing: false
         )
 
         XCTAssertFalse(round.isRetained, "a failed refresh is not in flight")
@@ -159,7 +164,8 @@ final class SavedViewsRoundSourceTests: XCTestCase {
         let round = SavedViewsRoundSource.round(
             live: live, liveOpenSetComplete: true,
             published: list([pr(9, category: .authored)], lastUpdated: retainedAt.addingTimeInterval(-300)),
-            publishedIsComplete: true, refreshing: false
+            publishedIsComplete: true,
+            publishedTicket: currentTicket, activeTicket: currentTicket, refreshing: false
         )
 
         XCTAssertFalse(round.isRetained)
@@ -170,11 +176,55 @@ final class SavedViewsRoundSourceTests: XCTestCase {
     func testAnIdleIncompleteRoundIsUnchanged() {
         let round = SavedViewsRoundSource.round(
             live: placeholderFrame, liveOpenSetComplete: false,
-            published: published, publishedIsComplete: true, refreshing: false
+            published: published, publishedIsComplete: true,
+            publishedTicket: currentTicket, activeTicket: currentTicket, refreshing: false
         )
 
         XCTAssertFalse(round.isRetained)
         XCTAssertFalse(round.openSetComplete)
         XCTAssertEqual(round.list.lastUpdated, placeholderFrame.lastUpdated)
+    }
+
+    // MARK: - Profile activation scoping
+
+    func testAProfileSwitchDoesNotRetainThePreviousProfilesRound() {
+        let oldTicket = RefreshTicket(profileID: "profile-a", generation: 4)
+        let newTicket = RefreshTicket(profileID: "profile-b", generation: 5)
+        let round = SavedViewsRoundSource.round(
+            live: placeholderFrame, liveOpenSetComplete: false,
+            published: published, publishedIsComplete: true,
+            publishedTicket: oldTicket, activeTicket: newTicket, refreshing: true
+        )
+
+        XCTAssertFalse(round.isRetained, "switching profiles must not reuse the previous profile's round")
+        XCTAssertFalse(round.openSetComplete)
+        XCTAssertEqual(round.list.lastUpdated, placeholderFrame.lastUpdated)
+        XCTAssertNil(readings(for: round)[BuiltinViews.authoredID]?.count,
+                     "the new profile's first refresh reads as unknown, not as the old profile's count")
+    }
+
+    func testAReturnedProfileDoesNotRetainAnEarlierActivationsRound() {
+        let firstActivation = RefreshTicket(profileID: "profile-a", generation: 4)
+        let afterSwitchingBack = RefreshTicket(profileID: "profile-a", generation: 6)
+        let round = SavedViewsRoundSource.round(
+            live: placeholderFrame, liveOpenSetComplete: false,
+            published: published, publishedIsComplete: true,
+            publishedTicket: firstActivation, activeTicket: afterSwitchingBack, refreshing: true
+        )
+
+        XCTAssertFalse(round.isRetained,
+                       "A → B → A is a new activation even though the profile id matches")
+        XCTAssertFalse(round.openSetComplete)
+    }
+
+    func testAStampedRoundWithoutAnActiveTicketIsNotRetained() {
+        let round = SavedViewsRoundSource.round(
+            live: placeholderFrame, liveOpenSetComplete: false,
+            published: published, publishedIsComplete: true,
+            publishedTicket: currentTicket, activeTicket: nil, refreshing: true
+        )
+
+        XCTAssertFalse(round.isRetained)
+        XCTAssertFalse(round.openSetComplete)
     }
 }
