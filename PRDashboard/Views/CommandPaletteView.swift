@@ -15,6 +15,9 @@ final class CommandPaletteModel: ObservableObject {
     }
     @Published private(set) var result: SavedViewPaletteResult = .hint
     @Published private(set) var selection: Int = 0
+    /// The input `result` was computed from. A round or profile change can make it stale without
+    /// touching the query, so activation re-resolves instead of acting on an old entry.
+    private var resolvedInput: SavedViewPaletteInput?
 
     /// Supplier of the active profile's views and current round. Called per keystroke; it must be
     /// a local read, never a fetch.
@@ -24,7 +27,9 @@ final class CommandPaletteModel: ObservableObject {
     var onAction: (SavedViewPaletteAction) -> Void = { _ in }
 
     func refresh() {
-        result = SavedViewCommandPalette.resolve(query, input: inputProvider())
+        let input = inputProvider()
+        resolvedInput = input
+        result = SavedViewCommandPalette.resolve(query, input: input)
         selection = result.entries.isEmpty ? 0 : min(selection, result.entries.count - 1)
     }
 
@@ -44,6 +49,10 @@ final class CommandPaletteModel: ObservableObject {
     }
 
     func activateSelection() {
+        if inputProvider() != resolvedInput {
+            selection = 0
+            refresh()
+        }
         guard result.entries.indices.contains(selection) else { return }
         onAction(result.entries[selection].action)
     }

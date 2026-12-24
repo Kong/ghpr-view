@@ -1364,6 +1364,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             profileKind: document.profile(id: document.activeProfileID)?.kind ?? .personal
         )
         if switched {
+            // The palette may still be open on the previous profile's entries; recompute now so
+            // nothing it shows can be chosen against the new profile.
+            commandPaletteController.model.refresh()
             // The badge counts the round on screen, and the activation just cleared that round: it
             // must not keep the previous profile's number until the new one lands.
             statusBarController?.updateSavedViewsBadge(count: savedViewsContext.statusItemBadgeCount)

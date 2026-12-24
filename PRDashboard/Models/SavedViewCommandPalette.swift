@@ -221,7 +221,12 @@ enum SavedViewCommandPalette {
         // Cached sections that no milestone view describes: the reading and the grouped rows are
         // what the cache holds for them, so the entry says progress and blocked (or that they are
         // unknown) and selecting one lands on the Milestones view narrowed to that section.
-        for section in input.milestones.sections {
+        // Without a visible built-in Milestones view there is no place for that jump to land, so
+        // a cached-only section is not offered at all.
+        let milestonesVisible = input.views.contains {
+            $0.id == BuiltinViews.milestonesID && !$0.isHidden
+        }
+        for section in input.milestones.sections where milestonesVisible {
             let number = sectionNumber(section)
             let key = milestoneKey(repository: section.repository, title: section.title, number: number)
             guard !emittedKeys.contains(key) else { continue }
@@ -253,7 +258,8 @@ enum SavedViewCommandPalette {
 
         let note: String?
         if entries.isEmpty {
-            if input.views.contains(where: { $0.kind == .milestone && !$0.isHidden }) || !input.milestones.sections.isEmpty {
+            if input.views.contains(where: { $0.kind == .milestone && !$0.isHidden })
+                || (milestonesVisible && !input.milestones.sections.isEmpty) {
                 note = String(localized: "No milestone matches “\(raw)”.")
             } else {
                 note = String(localized: "No milestone data cached yet.")
@@ -435,7 +441,6 @@ enum SavedViewCommandPalette {
             for definition in input.views where !definition.isHidden {
                 guard let evaluation = input.evaluations[definition.id], evaluation.membershipKnown else { continue }
                 let quickFilter = input.filters[definition.id] ?? SavedViewQuickFilter()
-                let ciReadable = !evaluation.incompleteSources.contains(SourceKind.ci.rawValue)
                 for pr in evaluation.prs {
                     let key = "\(pr.repository.lowercased())#\(pr.number)"
                     // The view's own quick filter decides what it shows; a row it hides cannot be
@@ -451,7 +456,7 @@ enum SavedViewCommandPalette {
                         hasBlockingBlocker: pr.blockers.contains { $0.isBlocking },
                         mergedAt: pr.mergedAt
                     ) else { continue }
-                    guard matches(terms, pr: pr, ciReadable: ciReadable) else { continue }
+                    guard matches(terms, pr: pr) else { continue }
                     guard seen.insert(key).inserted else { continue }
                     entries.append(SavedViewPaletteEntry(
                         id: "row:\(definition.id):\(key)",
@@ -471,8 +476,7 @@ enum SavedViewCommandPalette {
 
     static func matches(
         _ terms: SavedViewPaletteFilterTerms,
-        pr: SavedViewEvaluationPR,
-        ciReadable: Bool = true
+        pr: SavedViewEvaluationPR
     ) -> Bool {
         if let author = terms.author {
             guard let login = pr.authorLogin, login.caseInsensitiveCompare(author) == .orderedSame else {
@@ -484,14 +488,10 @@ enum SavedViewCommandPalette {
             return false
         }
         if terms.ciPass {
-            // Passing means the CI source was read and nothing says failing or pending. Mergeability
-            // pending is a merge state, not a check, so it neither blocks a pass nor matches one.
-            guard ciReadable else { return false }
-            let failing = pr.blockers.contains {
-                $0.kind == BlockerKind.ciFailed.rawValue || $0.kind == BlockerKind.ciOptionalFailed.rawValue
-            }
-            let pending = pr.blockers.contains { $0.kind == BlockerKind.ciPending.rawValue }
-            if failing || pending { return false }
+            // The row's own rollup is the same fact PR search reads: `.success` is a pass, and no
+            // checks read (nil) or an unknown rollup is not. A view-level gap does not turn a row
+            // whose rollup was read into an unknown.
+            guard CIStatus(rawValue: pr.ciStatus ?? "") == .success else { return false }
         }
         if terms.ciPending, !pr.blockers.contains(where: { $0.kind == BlockerKind.ciPending.rawValue }) {
             return false

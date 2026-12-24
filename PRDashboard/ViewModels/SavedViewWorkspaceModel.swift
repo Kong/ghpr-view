@@ -103,6 +103,11 @@ final class SavedViewWorkspaceModel: ObservableObject {
     /// A profile switch clears them before the new round arrives (`SavedViewsAppContext`), so the
     /// window never shows the previous profile's milestones while the next round is in flight.
     func setMilestones(_ data: MilestoneViewData, profileID: String) {
+        if profileID != milestoneProfileID {
+            // A focus names a section in one profile's round; it must not narrow another profile's
+            // aggregate or show the old profile's section title there.
+            milestoneSectionFocus = nil
+        }
         milestoneData = data
         milestoneProfileID = profileID
         revision &+= 1

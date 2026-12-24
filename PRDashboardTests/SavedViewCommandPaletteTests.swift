@@ -33,7 +33,8 @@ final class SavedViewCommandPaletteTests: XCTestCase {
         title: String = "Fix the thing",
         author: String? = "alice",
         stage: String = "in_review",
-        blockers: [SavedViewAPIBlocker] = []
+        blockers: [SavedViewAPIBlocker] = [],
+        ciStatus: String? = nil
     ) -> SavedViewEvaluationPR {
         SavedViewEvaluationPR(
             repository: repository,
@@ -45,8 +46,13 @@ final class SavedViewCommandPaletteTests: XCTestCase {
             actorRaw: "reviewer",
             blockers: blockers,
             updatedAt: Date(timeIntervalSince1970: 1_800_000_000),
-            mergedAt: nil
+            mergedAt: nil,
+            ciStatus: ciStatus
         )
+    }
+
+    private func milestonesView(hidden: Bool = false) -> SavedViewDefinition {
+        view(id: BuiltinViews.milestonesID, name: "Milestones", kind: .builtin, hidden: hidden)
     }
 
     private func evaluation(
@@ -233,7 +239,7 @@ final class SavedViewCommandPaletteTests: XCTestCase {
             isTracked: false
         )
         let input = SavedViewPaletteInput(
-            views: [],
+            views: [milestonesView()],
             evaluations: [:],
             milestones: MilestoneViewData(sections: [section], unplacedRowCount: 0, droppedTrackedMilestones: 0, excludedClosedMilestones: 0)
         )
@@ -260,7 +266,7 @@ final class SavedViewCommandPaletteTests: XCTestCase {
             isTracked: false
         )
         let input = SavedViewPaletteInput(
-            views: [],
+            views: [milestonesView()],
             evaluations: [:],
             milestones: MilestoneViewData(sections: [section], unplacedRowCount: 0, droppedTrackedMilestones: 0, excludedClosedMilestones: 0),
             milestoneProgress: [
@@ -289,7 +295,7 @@ final class SavedViewCommandPaletteTests: XCTestCase {
             repository: "Kong/kong", title: "3.10", mergedCount: nil, openCount: 7
         )
         let input = SavedViewPaletteInput(
-            views: [],
+            views: [milestonesView()],
             evaluations: [:],
             milestones: MilestoneViewData(
                 sections: [section],
@@ -307,7 +313,7 @@ final class SavedViewCommandPaletteTests: XCTestCase {
         let complete = MilestoneViewData(sections: [section], unplacedRowCount: 0, droppedTrackedMilestones: 0, excludedClosedMilestones: 0)
         let noReading = SavedViewCommandPalette.resolve(
             "ms 3.10",
-            input: SavedViewPaletteInput(views: [], evaluations: [:], milestones: complete)
+            input: SavedViewPaletteInput(views: [milestonesView()], evaluations: [:], milestones: complete)
         ).entries[0]
         XCTAssertEqual(noReading.detail, "Progress unknown · 0 blocked")
     }
@@ -327,13 +333,34 @@ final class SavedViewCommandPaletteTests: XCTestCase {
             repository: "other/repo", title: "3.10", mergedCount: 3, openCount: 2
         )
         let input = SavedViewPaletteInput(
-            views: [],
+            views: [milestonesView()],
             evaluations: [:],
             milestones: MilestoneViewData(sections: [section], unplacedRowCount: 0, droppedTrackedMilestones: 0, excludedClosedMilestones: 0),
             milestoneProgress: ["other/repo#7": otherRepository]
         )
         let entry = SavedViewCommandPalette.resolve("ms 3.10", input: input).entries[0]
         XCTAssertEqual(entry.detail, "Progress unknown · 0 blocked", "another repository's #7 is not this milestone")
+    }
+
+    func testCachedMilestoneSectionIsNotOfferedWhenTheAggregateViewIsHidden() {
+        let section = MilestoneSectionViewData(
+            id: "kong/kong#7",
+            repository: "Kong/kong",
+            title: "3.10",
+            dueOn: nil,
+            openCount: 0,
+            cachedOpenCount: nil,
+            rows: [],
+            isTracked: false
+        )
+        let input = SavedViewPaletteInput(
+            views: [milestonesView(hidden: true)],
+            evaluations: [:],
+            milestones: MilestoneViewData(sections: [section], unplacedRowCount: 0, droppedTrackedMilestones: 0, excludedClosedMilestones: 0)
+        )
+        let result = SavedViewCommandPalette.resolve("ms 3.10", input: input)
+        XCTAssertTrue(result.entries.isEmpty, "a hidden aggregate view is not a landing the palette can promise")
+        XCTAssertEqual(result.note, "No milestone data cached yet.")
     }
 
     func testMilestoneViewsTakePrecedenceOverTheSameCachedSection() {
@@ -391,7 +418,7 @@ final class SavedViewCommandPaletteTests: XCTestCase {
             views: [view(id: "v", name: "V")],
             evaluations: ["v": evaluation(id: "v", prs: [
                 pr("Kong/kong", 1, title: "fix: auth timeout", author: "alice", stage: "blocked", blockers: [blocker("ci_failed")]),
-                pr("Kong/kong", 2, title: "docs only", author: "bob", stage: "ready", blockers: []),
+                pr("Kong/kong", 2, title: "docs only", author: "bob", stage: "ready", blockers: [], ciStatus: "SUCCESS"),
                 pr("Kong/kong", 3, title: "fix: auth timeout", author: "bob", stage: "blocked", blockers: [blocker("ci_pending", blocking: false)]),
             ])]
         )
@@ -411,7 +438,7 @@ final class SavedViewCommandPaletteTests: XCTestCase {
         XCTAssertEqual(
             SavedViewCommandPalette.resolve("ci:pass", input: input).entries.map(\.subtitle),
             ["Kong/kong#2"],
-            "#1's ci_failed and #3's ci_pending are not a pass; #2 has no CI blocker"
+            "#1's ci_failed and #3's ci_pending are not a pass; #2's own rollup is success"
         )
         XCTAssertEqual(
             SavedViewCommandPalette.resolve("\"auth timeout\" @bob", input: input).entries.map(\.subtitle),
@@ -524,21 +551,25 @@ final class SavedViewCommandPaletteTests: XCTestCase {
         XCTAssertEqual(none.note, "No cached pull requests match.")
     }
 
-    func testCIPassNeedsAReadableCIAndOnlyCIChecksDecidePending() {
+    func testCIPassUsesEachRowsReadRollupAndOnlyCIChecksDecidePending() {
         let views = [view(id: "v", name: "V")]
-        let complete = evaluation(id: "v", prs: [
+        // One screen with an unread-CI gap still shows a row whose own rollup was read: no
+        // checks, unknown, success and a pending row all coexist.
+        let mixed = evaluation(id: "v", prs: [
             pr("Kong/kong", 1, blockers: []),
-            pr("Kong/kong", 2, blockers: [blocker("ci_failed")]),
-            pr("Kong/kong", 3, blockers: [blocker("ci_optional_failed", blocking: false)]),
-            pr("Kong/kong", 4, blockers: [blocker("ci_pending", blocking: false)]),
-            pr("Kong/kong", 5, blockers: [blocker("mergeability_pending", blocking: false)]),
-        ])
-        let input = SavedViewPaletteInput(views: views, evaluations: ["v": complete])
+            pr("Kong/kong", 2, blockers: [blocker("ci_failed")], ciStatus: "FAILURE"),
+            pr("Kong/kong", 3, blockers: [blocker("ci_optional_failed", blocking: false)], ciStatus: "SUCCESS"),
+            pr("Kong/kong", 4, blockers: [blocker("ci_pending", blocking: false)], ciStatus: "PENDING"),
+            pr("Kong/kong", 5, blockers: [blocker("mergeability_pending", blocking: false)], ciStatus: "SUCCESS"),
+            pr("Kong/kong", 6, blockers: [], ciStatus: "UNKNOWN"),
+            pr("Kong/kong", 7, blockers: [], ciStatus: "SUCCESS"),
+        ], incompleteSources: ["ci"])
+        let input = SavedViewPaletteInput(views: views, evaluations: ["v": mixed])
 
         XCTAssertEqual(
             SavedViewCommandPalette.resolve("ci:pass", input: input).entries.map(\.subtitle),
-            ["Kong/kong#1", "Kong/kong#5"],
-            "no CI blocker is a pass; mergeability pending is a merge state, not a check"
+            ["Kong/kong#3", "Kong/kong#5", "Kong/kong#7"],
+            "only rows whose own rollup is success pass; no checks and unknown do not, and the view-level gap does not hide #7"
         )
         XCTAssertEqual(
             SavedViewCommandPalette.resolve("ci:pending", input: input).entries.map(\.subtitle),
@@ -546,13 +577,32 @@ final class SavedViewCommandPaletteTests: XCTestCase {
             "mergeability pending must not be reported as a CI pending"
         )
 
-        let unreadable = SavedViewPaletteInput(
-            views: views,
-            evaluations: ["v": evaluation(id: "v", prs: [pr("Kong/kong", 1, blockers: [])], incompleteSources: ["ci"])]
+        let complete = evaluation(id: "v", prs: [
+            pr("Kong/kong", 1, blockers: []),
+            pr("Kong/kong", 2, blockers: [], ciStatus: "SUCCESS"),
+        ])
+        XCTAssertEqual(
+            SavedViewCommandPalette.resolve(
+                "ci:pass",
+                input: SavedViewPaletteInput(views: views, evaluations: ["v": complete])
+            ).entries.map(\.subtitle),
+            ["Kong/kong#2"],
+            "a row read with no checks is not a pass"
         )
-        XCTAssertTrue(
-            SavedViewCommandPalette.resolve("ci:pass", input: unreadable).entries.isEmpty,
-            "an unread CI source cannot say a PR passed"
-        )
+    }
+
+    @MainActor
+    func testPaletteModelDoesNotActivateAnOldResultAfterTheProfileChanges() {
+        let model = CommandPaletteModel()
+        var views = [view(id: "alpha", name: "Alpha")]
+        var actions: [SavedViewPaletteAction] = []
+        model.inputProvider = { SavedViewPaletteInput(views: views, evaluations: [:]) }
+        model.onAction = { actions.append($0) }
+        model.query = "v"
+        XCTAssertEqual(model.result.entries.map(\.title), ["Alpha"])
+
+        views = [view(id: "beta", name: "Beta")]
+        model.activateSelection()
+        XCTAssertEqual(actions, [.selectView(viewID: "beta")])
     }
 }

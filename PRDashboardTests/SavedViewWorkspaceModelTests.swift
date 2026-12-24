@@ -530,6 +530,19 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
         model.selectWorkspace("alpha")
         XCTAssertNil(model.milestoneSectionFocus, "selecting a view starts a fresh landing")
         XCTAssertEqual(model.milestones(for: BuiltinViews.milestonesID)?.sections.count, 2)
+
+        model.focusMilestoneSection(sectionID: second.id, title: second.title)
+        model.setMilestones(
+            MilestoneViewData(
+                sections: [first, second],
+                unplacedRowCount: 0,
+                droppedTrackedMilestones: 0,
+                excludedClosedMilestones: 0
+            ),
+            profileID: "profile-b"
+        )
+        XCTAssertNil(model.milestoneSectionFocus, "another profile's section must not narrow this profile's aggregate")
+        XCTAssertEqual(model.milestones(for: BuiltinViews.milestonesID)?.sections.map(\.id), [first.id, second.id])
     }
 
 }
