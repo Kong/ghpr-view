@@ -89,6 +89,13 @@ enum SavedViewsRail {
         reading: (String) -> SlotReading?,
         isSubFilterOn: (String) -> Bool
     ) -> [SavedViewsRailItem] {
+        func countText(for reading: SlotReading?) -> String? {
+            guard let reading, let count = reading.count else { return nil }
+            // A partial count is a lower bound. The plus is shared with the 99+ display cap.
+            let text = badgeCountText(count)
+            return reading.coverage == .incomplete && !text.hasSuffix("+") ? "\(text)+" : text
+        }
+
         var items: [SavedViewsRailItem] = []
         for (index, occupant) in slots.occupants.enumerated() {
             switch occupant {
@@ -101,16 +108,7 @@ enum SavedViewsRail {
                     kind: .all,
                     title: title(viewID),
                     count: fixedReading?.count,
-                    countText: fixedReading?.count.map {
-                        // A partial union must not wear the same digits as a complete one; the
-                        // trailing plus is the bar's word for "at least this many". Past the
-                        // shared 99+ cap there is no room for a second plus, and the summary line
-                        // below the bar still says the number is partial.
-                        let text = badgeCountText($0)
-                        return fixedReading?.coverage == .incomplete && !text.hasSuffix("+")
-                            ? "\(text)+"
-                            : text
-                    },
+                    countText: countText(for: fixedReading),
                     badgeSymbol: Self.badgeSymbol(for: viewID),
                     hasSubFilter: false,
                     isSubFilterOn: false
@@ -123,7 +121,7 @@ enum SavedViewsRail {
                     kind: .view,
                     title: title(viewID),
                     count: cellReading?.count,
-                    countText: cellReading?.count.map(badgeCountText),
+                    countText: countText(for: cellReading),
                     badgeSymbol: Self.badgeSymbol(for: viewID),
                     // A reading that did not answer carries no number, so there is nothing for a
                     // click to filter: `hasSubFilter` follows the number rather than the rule.

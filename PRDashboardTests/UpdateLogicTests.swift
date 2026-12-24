@@ -5715,7 +5715,13 @@ private extension CmuxCommandResult {
 final class ArchivedRepoFilterTests: XCTestCase {
 
     /// Helper: minimal IndexSearchResponse JSON for one PR node.
-    private func indexSearchJSON(isArchived: Bool, databaseID: Int = 42, author: String = "testuser") -> Data {
+    private func indexSearchJSON(
+        isArchived: Bool,
+        databaseID: Int = 42,
+        author: String = "testuser",
+        requestedReviewer: String = #"{"__typename":"Team"}"#,
+        lastReview: String = ""
+    ) -> Data {
         let json = """
         {
             "data": {
@@ -5730,6 +5736,12 @@ final class ArchivedRepoFilterTests: XCTestCase {
                             "state": "OPEN",
                             "isDraft": false,
                             "baseRefName": "main",
+                            "baseRefOid": "base123",
+                            "viewerReviews": { "nodes": [\(lastReview)] },
+                            "viewerReviewRequests": {
+                                "nodes": [{ "requestedReviewer": \(requestedReviewer) }],
+                                "pageInfo": { "hasNextPage": false }
+                            },
                             "headRefName": "feature",
                             "createdAt": "2026-01-01T00:00:00Z",
                             "updatedAt": "2026-01-02T00:00:00Z",
@@ -5775,8 +5787,14 @@ final class ArchivedRepoFilterTests: XCTestCase {
     func testIndexFetchesAssignedPRsAndDeduplicatesReviewMatches() async throws {
         let authored = indexSearchJSON(isArchived: false)
         let assigned = indexSearchJSON(isArchived: false, databaseID: 43, author: "backport-bot")
-        let requested = indexSearchJSON(isArchived: false, databaseID: 44, author: "teammate")
-        let reviewed = indexSearchJSON(isArchived: false, databaseID: 45, author: "teammate")
+        let requested = indexSearchJSON(
+            isArchived: false, databaseID: 44, author: "teammate",
+            requestedReviewer: #"{"__typename":"User","login":"TestUser"}"#
+        )
+        let reviewed = indexSearchJSON(
+            isArchived: false, databaseID: 45, author: "teammate",
+            lastReview: #"{"state":"CHANGES_REQUESTED","commit":{"oid":"old"}}"#
+        )
         let empty = Data(#"{"data":{"search":{"nodes":[]}}}"#.utf8)
         MockGitHubGraphQLURLProtocol.reset { request in
             let query = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
@@ -5804,6 +5822,118 @@ final class ArchivedRepoFilterTests: XCTestCase {
         XCTAssertEqual(indexed.map(\.category), [.authored, .assigned, .reviewRequest, .reviewRequest])
         XCTAssertEqual(indexed.map(\.viewerReviewRequested), [nil, nil, true, false],
                        "A submitted review history does not imply a current review request")
+        XCTAssertEqual(indexed.map { $0.reviewAttention() }, [.excluded, .excluded, .needed, .unknown])
+        XCTAssertEqual(indexed.last?.reviewAttention(diffChanged: true), .needed)
+        XCTAssertEqual(indexed.last?.reviewAttention(diffChanged: false), .excluded)
+    }
+
+    func testAssignedReviewRetainsItsRoleAndTeamRequestsDoNotCountAsPersonal() throws {
+        let assigned = try decodeIndexNodes(from: indexSearchJSON(isArchived: false, author: "teammate"))
+        let team = try decodeIndexNodes(from: indexSearchJSON(
+            isArchived: false, databaseID: 43, author: "teammate"
+        ))
+        let requested = try decodeIndexNodes(from: indexSearchJSON(
+            isArchived: false, author: "teammate", requestedReviewer: #"{"__typename":"User","login":"testuser"}"#
+        ))
+        let indexed = GitHubAPIClient(token: "fake").buildIndexedPRs(
+            authored: [], assigned: assigned, reviewRequested: requested + team, reviewedBy: [],
+            mergedInvolved: [], username: "testuser"
+        )
+
+        XCTAssertEqual(indexed.map(\.category), [.assigned, .reviewRequest])
+        XCTAssertEqual(indexed.map(\.isAlsoInReviews), [true, false])
+        XCTAssertEqual(indexed.map { $0.reviewAttention() }, [.needed, .excluded])
+    }
+
+    func testRefreshUsesBothDiffsAndLeavesUnavailableHistoryUnknown() async throws {
+        let reviewed = indexSearchJSON(
+            isArchived: false, databaseID: 94_735_221, author: "teammate",
+            lastReview: #"{"state":"CHANGES_REQUESTED","commit":{"oid":"old"}}"#
+        )
+        let emptySearch = Data(#"{"data":{"search":{"nodes":[]}}}"#.utf8)
+        let emptyDetail = Data(#"{"data":{"pr_0":null}}"#.utf8)
+        let patchHeader = "diff --git a/file b/file\nindex abc..def 100644\n--- a/file\n+++ b/file\n"
+        let oldPatch = patchHeader + "@@ -1 +1 @@\n-before\n+reviewed\n"
+        let changedPatch = patchHeader + "@@ -1 +1 @@\n-before\n+updated\n"
+        let movedPatch = oldPatch.replacingOccurrences(of: "-1 +1", with: "-5 +5")
+        let rebasedPatch = movedPatch.replacingOccurrences(of: "abc..def", with: "aaa..bbb")
+        let cases: [(oldStatus: Int, currentPatch: String, expected: ReviewAttention)] = [
+            (200, rebasedPatch, .excluded),
+            (200, movedPatch, .needed),
+            (200, changedPatch, .needed),
+            (404, changedPatch, .unknown)
+        ]
+
+        for sample in cases {
+            MockGitHubGraphQLURLProtocol.reset { request in
+                let url = try XCTUnwrap(request.url)
+                let status: Int
+                let data: Data
+                if url.path.contains("/compare/") {
+                    XCTAssertEqual(url.host, "example.test")
+                    XCTAssertTrue(url.path.hasPrefix("/api/v3/repos/"))
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "application/vnd.github.diff")
+                    XCTAssertTrue(["base123...old", "base123...abc123"].contains(url.lastPathComponent))
+                    let isOld = url.lastPathComponent == "base123...old"
+                    status = isOld ? sample.oldStatus : 200
+                    data = Data((isOld ? oldPatch : sample.currentPatch).utf8)
+                } else {
+                    let query = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+                    status = 200
+                    if query.contains("reviewed-by:testuser") {
+                        data = reviewed
+                    } else {
+                        data = query.contains("pr_0: repository") ? emptyDetail : emptySearch
+                    }
+                }
+                return (try XCTUnwrap(HTTPURLResponse(
+                    url: url, statusCode: status, httpVersion: nil, headerFields: nil
+                )), data)
+            }
+            defer { MockGitHubGraphQLURLProtocol.reset() }
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [MockGitHubGraphQLURLProtocol.self]
+            let client = GitHubAPIClient(
+                token: "fake", graphQLEndpoint: "https://example.test/api/graphql",
+                session: URLSession(configuration: configuration)
+            )
+
+            let refreshed = try await client.fetchIncremental(username: "testuser")
+
+            XCTAssertEqual(refreshed.openPRs.count, 1)
+            XCTAssertEqual(refreshed.openPRs.first?.reviewAttention, sample.expected)
+            XCTAssertEqual(refreshed.openPRs.first?.needsMyReviewAttention, sample.expected == .needed)
+        }
+    }
+
+    func testReviewDiffDetectsRelocatedEditsChangedBytesAndBinaryBlobs() throws {
+        let before = """
+        diff --git a/file b/file
+        index 123..456 100644
+        --- a/file
+        +++ b/file
+        @@ -1,2 +1,2 @@
+         context
+        -before
+        +after
+
+        """
+        func diff(_ value: String) throws -> GitHubAPIClient.ReviewDiff {
+            try XCTUnwrap(GitHubAPIClient.parseReviewDiff(Data(value.utf8)))
+        }
+
+        let moved = before.replacingOccurrences(of: "-1,2 +1,2", with: "-12,2 +12,2")
+        let rebased = moved.replacingOccurrences(of: "123..456", with: "789..abc")
+        let updated = rebased.replacingOccurrences(of: "+after", with: "+after ")
+        let reviewed = try diff(before)
+        XCTAssertFalse(try reviewed.differs(from: diff(rebased)))
+        XCTAssertTrue(try reviewed.differs(from: diff(moved)), "An edit moved within the same file contents")
+        XCTAssertTrue(try reviewed.differs(from: diff(updated)))
+        XCTAssertNil(GitHubAPIClient.parseReviewDiff(Data(before.replacingOccurrences(of: "+after\n", with: "").utf8)))
+
+        let binary = "diff --git a/image b/image\nindex old..new 100644\nBinary files a/image and b/image differ\n"
+        let changedBinary = binary.replacingOccurrences(of: "old..new", with: "old..another")
+        XCTAssertTrue(try diff(binary).differs(from: diff(changedBinary)))
     }
 
     func testReviewPlaceholderDoesNotReuseCommitFromEarlierReview() throws {

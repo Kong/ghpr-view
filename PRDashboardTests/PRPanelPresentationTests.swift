@@ -83,47 +83,66 @@ final class PRPanelPresentationTests: XCTestCase {
         XCTAssertEqual(projection.pinnedAuthoredPRs.map(\.category), [.assigned])
     }
 
-    func testReviewAttentionIncludesRequestsAndChangesSinceSubmittedReview() {
-        var requested = makePR(1, category: .reviewRequest)
-        requested.viewerReviewRequested = true
+    func testReviewAttentionKeepsOpenAssignedAndConflictingPRsInTheReviewFilter() {
+        var assigned = makePR(1, category: .assigned)
+        assigned.isAlsoInReviews = true
+        assigned.reviewAttention = .needed
         var draft = makePR(2, category: .reviewRequest)
-        draft.viewerReviewRequested = true
+        draft.reviewAttention = .needed
         draft.isDraft = true
         var conflict = makePR(3, category: .reviewRequest, hasBaseConflicts: true)
-        conflict.viewerReviewRequested = true
+        conflict.reviewAttention = .needed
+        var alreadyReviewed = makePR(4, category: .reviewRequest)
+        alreadyReviewed.reviewAttention = .excluded
 
-        func reviewed(_ id: Int, conflict: Bool = false) -> PullRequest {
-            var pr = makePR(id, category: .reviewRequest, hasBaseConflicts: conflict)
-            pr.viewerReviewRequested = false
-            pr.myLastReviewState = .changesRequested
-            pr.myLastReviewAt = now
-            pr.myLastReviewCommitOID = pr.headCommitOid
-            return pr
+        let list = makeList([assigned, draft, conflict, alreadyReviewed])
+        let projection = project(list, pins: [conflict.pinIdentifier])
+        XCTAssertEqual(projection.reviewAttentionCount, 2)
+        XCTAssertEqual(projection.displayedRowIDs(for: .reviewAttention).map(\.prID).sorted(), [1, 3])
+        XCTAssertEqual(projection.displayedRowIDs(for: .myPRs).map(\.prID), [1])
+        XCTAssertFalse(draft.needsMyReviewAttention)
+
+        let filtered = project(list, query: "Example PR 3")
+        XCTAssertEqual(filtered.displayedRowIDs(for: .reviewAttention).map(\.prID), [3])
+        XCTAssertEqual(filtered.reviewAttentionCount, 2, "Search narrows rows without changing the badge")
+    }
+
+    func testCIRefreshNeedsFreshReviewEvidenceOnlyWhenTheHeadChanges() {
+        var pr = makePR(1, category: .reviewRequest)
+        pr.headCommitOid = "first-head"
+        pr.reviewAttention = .needed
+
+        pr.headCommitOid = "first-head"
+        XCTAssertTrue(pr.needsMyReviewAttention)
+
+        pr.headCommitOid = "next-head"
+        XCTAssertEqual(pr.reviewAttention, .unknown)
+        XCTAssertFalse(pr.needsMyReviewAttention)
+    }
+
+    func testReviewAttentionRequiresADirectRequestOrChangedRequestedWork() {
+        func decision(
+            requested: Bool?,
+            verdict: ReviewState? = nil,
+            reviewedHead: String? = nil,
+            diffChanged: Bool? = nil
+        ) -> ReviewAttention {
+            ReviewAttention.evaluate(
+                requested: requested, lastReview: verdict, reviewedHead: reviewedHead,
+                currentHead: "current", diffChanged: diffChanged
+            )
         }
 
-        var pushed = reviewed(4, conflict: true)
-        pushed.headCommitOid = "new-head"
-        pushed.lastCommitAt = now.addingTimeInterval(-3600)
-        var approved = reviewed(5)
-        approved.myLastReviewState = .approved
-        approved.headCommitOid = "new-head"
-        approved.viewerReviewRequested = true
-        var commented = reviewed(6)
-        commented.myLastReviewState = .commented
-        commented.headCommitOid = "new-head"
-        var unchanged = reviewed(7)
-        unchanged.lastCommitAt = now.addingTimeInterval(60)
-        var reviewedDraft = pushed
-        reviewedDraft.isDraft = true
-        XCTAssertFalse(reviewedDraft.needsMyReviewAttention, "Drafts stay out after a new commit")
-
-        let list = makeList([requested, draft, conflict, pushed, approved, commented, unchanged])
-        let projection = project(list, pins: [pushed.pinIdentifier])
-        XCTAssertEqual(projection.reviewAttentionCount, 2, "Only requests and changed heads after request-changes qualify")
-        XCTAssertEqual(projection.displayedRowIDs(for: .reviewAttention).map(\.prID).sorted(), [1, 4])
-        let filtered = project(list, query: "Example PR 4")
-        XCTAssertEqual(filtered.displayedRowIDs(for: .reviewAttention).map(\.prID), [4])
-        XCTAssertEqual(filtered.reviewAttentionCount, 2, "Search should narrow rows while the badge reports all actionable PRs")
+        XCTAssertEqual(decision(requested: true), .needed)
+        XCTAssertEqual(decision(requested: false), .excluded)
+        XCTAssertEqual(decision(requested: nil), .unknown)
+        XCTAssertEqual(decision(requested: true, verdict: .commented, reviewedHead: "current"), .excluded)
+        XCTAssertEqual(decision(requested: true, verdict: .approved, reviewedHead: "old", diffChanged: true), .needed)
+        XCTAssertEqual(decision(requested: false, verdict: .approved, reviewedHead: "old", diffChanged: true), .excluded)
+        XCTAssertEqual(decision(requested: true, verdict: .changesRequested, reviewedHead: "old", diffChanged: false), .excluded)
+        XCTAssertEqual(decision(requested: false, verdict: .changesRequested, reviewedHead: "old", diffChanged: true), .needed)
+        XCTAssertEqual(decision(requested: true, verdict: .changesRequested, reviewedHead: "old"), .unknown)
+        XCTAssertEqual(decision(requested: true, verdict: .changesRequested), .unknown)
     }
 
     func testUnknownQuotaDoesNotPretendToBeKnownOrBlockInitialHeadroom() {

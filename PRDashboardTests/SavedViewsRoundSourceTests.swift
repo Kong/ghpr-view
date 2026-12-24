@@ -34,6 +34,7 @@ final class SavedViewsRoundSourceTests: XCTestCase {
             reviewThreads: threads, category: category, hasBaseConflicts: false,
             ciStatus: .success, checkSuccessCount: 1, checkFailureCount: 0, checkPendingCount: 0,
             githubCIState: "SUCCESS", myLastReviewState: nil, myLastReviewAt: nil,
+            reviewAttention: needsReview ? .needed : .excluded,
             reviewRequestedAt: needsReview ? retainedAt : nil,
             myThreadsAllResolved: false, approvalCount: 0, changesRequestedCount: 0,
             ciExtendedInfo: nil

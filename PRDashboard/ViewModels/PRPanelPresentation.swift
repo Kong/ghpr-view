@@ -168,7 +168,7 @@ struct PRPanelProjection {
         let authored = filtered.filter { $0.category.isMyPR }
         let pinnedAuthored = authored.filter { pinnedIdentifiers.contains($0.pinIdentifier) }
         let unpinnedAuthored = authored.filter { !pinnedIdentifiers.contains($0.pinIdentifier) }
-        let reviews = filtered.filter { $0.category == .reviewRequest }
+        let reviews = filtered.filter(\.belongsToReviews)
         let pinnedReviews = reviews.filter { pinnedIdentifiers.contains($0.pinIdentifier) }
         let unpinnedReviews = reviews.filter { !pinnedIdentifiers.contains($0.pinIdentifier) }
         let mentioned = filter(prList.mentionedPullRequests).filter { $0.state == .open }

@@ -33,6 +33,28 @@ enum ReviewState: String, Codable {
     case dismissed = "DISMISSED"
 }
 
+enum ReviewAttention: String, Codable {
+    case needed, excluded, unknown
+
+    static func evaluate(
+        requested: Bool?,
+        lastReview: ReviewState?,
+        reviewedHead: String?,
+        currentHead: String?,
+        diffChanged: Bool?
+    ) -> Self {
+        guard let lastReview else {
+            guard let requested else { return .unknown }
+            return requested ? .needed : .excluded
+        }
+        if lastReview != .changesRequested && requested == false { return .excluded }
+        guard let reviewedHead, let currentHead else { return .unknown }
+        if reviewedHead == currentHead || diffChanged == false { return .excluded }
+        guard diffChanged == true else { return .unknown }
+        return lastReview == .changesRequested || requested == true ? .needed : .unknown
+    }
+}
+
 /// Display status for my review on review-requested PRs
 enum MyReviewStatus: String, Codable {
     case waiting           // No review or COMMENTED/PENDING/DISMISSED
@@ -188,7 +210,14 @@ struct PullRequest: Identifiable, Codable, Equatable {
     let body: String?
     let conversationComments: [IssueCommentSummary]
     var lastCommitAt: Date?
-    var headCommitOid: String?
+    var headCommitOid: String? {
+        didSet {
+            // CI and hover refreshes can discover a new head without review evidence.
+            if headCommitOid != oldValue && belongsToReviews {
+                reviewAttention = .unknown
+            }
+        }
+    }
     var baseRefName: String? = nil
     var headRefName: String? = nil
     var baseNeedsUpdate: Bool? = nil
@@ -206,6 +235,8 @@ struct PullRequest: Identifiable, Codable, Equatable {
     var myLastReviewAt: Date?
     var myLastReviewCommitOID: String? = nil
     var viewerReviewRequested: Bool? = nil
+    var reviewAttention: ReviewAttention? = nil
+    var isAlsoInReviews: Bool? = nil
     var reviewRequestedAt: Date?
     var myThreadsAllResolved: Bool
     var approvalCount: Int
@@ -280,25 +311,17 @@ struct PullRequest: Identifiable, Codable, Equatable {
         "\(repoFullName)#\(number)"
     }
 
-    var needsMyReviewAttention: Bool {
-        guard category == .reviewRequest, state == .open, !isDraft,
-              myLastReviewState != .approved else { return false }
-        let waitingForReview = viewerReviewRequested ?? (myLastReviewAt == nil && myReviewStatus == .waiting)
-        if waitingForReview && !hasBaseConflicts { return true }
-        return myLastReviewState == .changesRequested && hasNewCommitSinceMyReview
+    var belongsToReviews: Bool {
+        category == .reviewRequest || (category == .assigned && isAlsoInReviews == true)
     }
 
-    var hasNewCommitSinceMyReview: Bool {
-        guard let reviewedAt = myLastReviewAt, myLastReviewState != .pending else { return false }
-        if let reviewedOID = myLastReviewCommitOID, let currentOID = headCommitOid {
-            return reviewedOID != currentOID
-        }
-        return lastCommitAt.map { $0 > reviewedAt } ?? false
+    var needsMyReviewAttention: Bool {
+        belongsToReviews && state == .open && !isDraft && reviewAttention == .needed
     }
 
     /// Computed review status for review-requested PRs (returns nil for authored PRs)
     var myReviewStatus: MyReviewStatus? {
-        guard category == .reviewRequest else { return nil }
+        guard belongsToReviews else { return nil }
         guard let state = myLastReviewState else { return .waiting }
 
         switch state {

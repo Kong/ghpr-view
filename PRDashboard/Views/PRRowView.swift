@@ -584,7 +584,7 @@ struct PRRowView: View {
             )
             .accessibilityIdentifier("pr-ci-\(pr.id)")
         }
-        if pr.category == .reviewRequest, showMyReviewStatus, let reviewStatus = pr.myReviewStatus {
+        if pr.belongsToReviews, showMyReviewStatus, let reviewStatus = pr.myReviewStatus {
             reviewStatusBadge(reviewStatus)
         }
         if pr.unreadUnresolvedCount > 0 {
