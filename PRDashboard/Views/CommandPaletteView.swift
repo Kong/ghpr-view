@@ -33,6 +33,14 @@ final class CommandPaletteModel: ObservableObject {
         selection = result.entries.isEmpty ? 0 : min(selection, result.entries.count - 1)
     }
 
+    /// Re-resolve when the round moved under the open palette. Returns whether it changed.
+    @discardableResult
+    private func refreshIfInputChanged() -> Bool {
+        guard inputProvider() != resolvedInput else { return false }
+        refresh()
+        return true
+    }
+
     func reset() {
         if query.isEmpty {
             result = .hint
@@ -49,12 +57,20 @@ final class CommandPaletteModel: ObservableObject {
     }
 
     func activateSelection() {
-        if inputProvider() != resolvedInput {
-            selection = 0
-            refresh()
-        }
         guard result.entries.indices.contains(selection) else { return }
-        onAction(result.entries[selection].action)
+        activate(result.entries[selection])
+    }
+
+    /// The one entry point for Return and a click. The target the user saw is re-checked against
+    /// the current input: if it still exists its action runs, and if the round replaced it the
+    /// list refreshes and waits for a second, deliberate choice instead of opening a substitute.
+    func activate(_ entry: SavedViewPaletteEntry?) {
+        guard let entry else { return }
+        refreshIfInputChanged()
+        guard let fresh = result.entries.first(where: {
+            $0.id == entry.id && $0.action == entry.action
+        }) else { return }
+        onAction(fresh.action)
     }
 }
 
@@ -147,7 +163,7 @@ struct CommandPaletteView: View {
     private func entryRow(_ entry: SavedViewPaletteEntry, index: Int) -> some View {
         let selected = index == model.selection
         return Button {
-            model.onAction(entry.action)
+            model.activate(entry)
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {

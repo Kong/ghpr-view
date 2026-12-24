@@ -6973,6 +6973,16 @@
           }
         }
       }
+    },
+    "The Milestones view is hidden.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Milestones 视图已隐藏。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

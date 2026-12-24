@@ -261,6 +261,10 @@ enum SavedViewCommandPalette {
             if input.views.contains(where: { $0.kind == .milestone && !$0.isHidden })
                 || (milestonesVisible && !input.milestones.sections.isEmpty) {
                 note = String(localized: "No milestone matches “\(raw)”.")
+            } else if !milestonesVisible,
+                      input.views.contains(where: { $0.id == BuiltinViews.milestonesID && $0.isHidden }),
+                      !input.milestones.sections.isEmpty {
+                note = String(localized: "The Milestones view is hidden.")
             } else {
                 note = String(localized: "No milestone data cached yet.")
             }
@@ -279,6 +283,7 @@ enum SavedViewCommandPalette {
     /// Sections keep the milestone number in their stable id (`repo#42`) when one was known;
     /// a title-only section's id carries the title instead and has no number to parse.
     private static func sectionNumber(_ section: MilestoneSectionViewData) -> Int? {
+        guard !section.id.contains("#title:") else { return nil }
         guard let hash = section.id.lastIndex(of: "#") else { return nil }
         let suffix = section.id[section.id.index(after: hash)...]
         guard !suffix.isEmpty, suffix.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }

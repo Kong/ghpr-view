@@ -360,7 +360,52 @@ final class SavedViewCommandPaletteTests: XCTestCase {
         )
         let result = SavedViewCommandPalette.resolve("ms 3.10", input: input)
         XCTAssertTrue(result.entries.isEmpty, "a hidden aggregate view is not a landing the palette can promise")
-        XCTAssertEqual(result.note, "No milestone data cached yet.")
+        XCTAssertEqual(result.note, "The Milestones view is hidden.")
+    }
+
+    func testTitleOnlySectionAndRealNumberedSectionCoexistWithoutSharingProgress() {
+        let titleOnly = MilestoneSectionViewData(
+            id: "milestone:kong/kong#title:sprint #7",
+            repository: "Kong/kong",
+            title: "Sprint #7",
+            dueOn: nil,
+            openCount: 0,
+            cachedOpenCount: nil,
+            rows: [],
+            isTracked: false
+        )
+        let numbered = MilestoneSectionViewData(
+            id: "milestone:kong/kong#7",
+            repository: "Kong/kong",
+            title: "3.10",
+            dueOn: nil,
+            openCount: 2,
+            cachedOpenCount: nil,
+            rows: [],
+            isTracked: false
+        )
+        let input = SavedViewPaletteInput(
+            views: [milestonesView()],
+            evaluations: [:],
+            milestones: MilestoneViewData(sections: [titleOnly, numbered], unplacedRowCount: 0, droppedTrackedMilestones: 0, excludedClosedMilestones: 0),
+            milestoneProgress: [
+                "kong/kong#7": SavedViewMilestoneProgress(
+                    repository: "Kong/kong", title: "Other", mergedCount: 5, openCount: 5
+                ),
+            ]
+        )
+        let entries = SavedViewCommandPalette.resolve("ms", input: input).entries
+        XCTAssertEqual(entries.map(\.subtitle), ["Kong/kong", "Kong/kong #7"], "the two sections both appear and stay distinct")
+        XCTAssertEqual(entries[0].detail, "Progress unknown · 0 blocked",
+                       "the #7 inside a title is not the milestone number and must not borrow #7's progress")
+        XCTAssertEqual(entries[1].detail, "50% · 5 merged / 10 total · 0 blocked")
+        XCTAssertEqual(
+            entries.map(\.action),
+            [
+                .openMilestoneSection(sectionID: "milestone:kong/kong#title:sprint #7", title: "Sprint #7"),
+                .openMilestoneSection(sectionID: "milestone:kong/kong#7", title: "3.10"),
+            ]
+        )
     }
 
     func testMilestoneViewsTakePrecedenceOverTheSameCachedSection() {
@@ -602,7 +647,45 @@ final class SavedViewCommandPaletteTests: XCTestCase {
         XCTAssertEqual(model.result.entries.map(\.title), ["Alpha"])
 
         views = [view(id: "beta", name: "Beta")]
+        // Return on the entry the user saw must not act on the old target or open the replacement.
         model.activateSelection()
-        XCTAssertEqual(actions, [.selectView(viewID: "beta")])
+        XCTAssertTrue(actions.isEmpty)
+        XCTAssertEqual(model.result.entries.map(\.title), ["Beta"])
+        model.activateSelection()
+        XCTAssertEqual(actions, [.selectView(viewID: "beta")], "a second, deliberate choice opens the refreshed entry")
+
+        // A click goes through the same check and likewise waits after the list changes.
+        actions = []
+        let betaEntry = model.result.entries[0]
+        views = [view(id: "gamma", name: "Gamma")]
+        model.activate(betaEntry)
+        XCTAssertTrue(actions.isEmpty)
+        XCTAssertEqual(model.result.entries.map(\.title), ["Gamma"])
+        model.activate(betaEntry)
+        XCTAssertTrue(actions.isEmpty, "even a repeated click on the old entry cannot dispatch it")
+        model.activate(model.result.entries[0])
+        XCTAssertEqual(actions, [.selectView(viewID: "gamma")])
+    }
+
+    @MainActor
+    func testPaletteModelStillOpensTheTargetWhenTheRefreshedListKeepsIt() {
+        let model = CommandPaletteModel()
+        var views = [view(id: "alpha", name: "Alpha"), view(id: "beta", name: "Beta")]
+        var actions: [SavedViewPaletteAction] = []
+        model.inputProvider = { SavedViewPaletteInput(views: views, evaluations: [:]) }
+        model.onAction = { actions.append($0) }
+        model.query = "v"
+        model.move(by: 1)
+        XCTAssertEqual(model.result.entries[model.selection].title, "Beta")
+
+        views = [view(id: "beta", name: "Beta"), view(id: "alpha", name: "Alpha")]
+        model.activateSelection()
+        XCTAssertEqual(actions, [.selectView(viewID: "beta")], "the same target at a new position still opens")
+
+        actions = []
+        let alpha = model.result.entries.first { $0.title == "Alpha" }!
+        views = [view(id: "alpha", name: "Alpha"), view(id: "gamma", name: "Gamma")]
+        model.activate(alpha)
+        XCTAssertEqual(actions, [.selectView(viewID: "alpha")], "a click on a target that survived the refresh still opens")
     }
 }
