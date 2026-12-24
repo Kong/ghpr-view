@@ -219,6 +219,17 @@ struct MilestoneViewData: Equatable, Sendable {
             excludedClosedMilestones: excludedClosedMilestones
         )
     }
+
+    /// Keeps only the named sections (the Command Palette jumping to one cached milestone). The
+    /// round's grouping flags stay as they are: they describe the round, not the narrowed view.
+    func filteringSections(_ sectionIDs: Set<String>) -> MilestoneViewData {
+        MilestoneViewData(
+            sections: sections.filter { sectionIDs.contains($0.id) },
+            unplacedRowCount: unplacedRowCount,
+            droppedTrackedMilestones: droppedTrackedMilestones,
+            excludedClosedMilestones: excludedClosedMilestones
+        )
+    }
 }
 
 /// Per-profile collapse memory for Milestones sections, keyed by stable section id.

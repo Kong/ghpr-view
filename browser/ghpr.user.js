@@ -3133,6 +3133,27 @@
     return `ghpr://view/import?${params.toString().replace(/\+/g, "%20")}`;
   }
 
+  // A path segment arrives percent-encoded. A malformed escape (`%ZZ`) is not a repository name
+  // and `decodeURIComponent` throws `URIError` for it: treat the page as one the import does not
+  // understand instead of letting the throw escape into navigation handling. A decoded segment
+  // that carries a slash would not stay one owner/repo component either.
+  function decodeRepositorySegment(segment) {
+    try {
+      const decoded = decodeURIComponent(segment);
+      if (!decoded || decoded.includes("/")) return null;
+      return decoded;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function repositoryFromMatch(match) {
+    const owner = decodeRepositorySegment(match[1]);
+    const repository = decodeRepositorySegment(match[2]);
+    if (owner === null || repository === null) return null;
+    return `${owner}/${repository}`;
+  }
+
   function parseSavedViewImportPage(locationLike) {
     if (!locationLike) return null;
     const origin = locationLike.origin;
@@ -3148,7 +3169,8 @@
         query = "";
       }
       if (!query) return null;
-      const repository = `${decodeURIComponent(match[1])}/${decodeURIComponent(match[2])}`;
+      const repository = repositoryFromMatch(match);
+      if (repository === null) return null;
       return {
         source: "github-pull-search",
         repository,
@@ -3160,7 +3182,8 @@
     if (match) {
       const number = Number(match[3]);
       if (!Number.isSafeInteger(number) || number <= 0 || String(number) !== match[3]) return null;
-      const repository = `${decodeURIComponent(match[1])}/${decodeURIComponent(match[2])}`;
+      const repository = repositoryFromMatch(match);
+      if (repository === null) return null;
       return {
         source: "github-milestone",
         repository,

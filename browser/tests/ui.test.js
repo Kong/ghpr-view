@@ -1220,6 +1220,21 @@ test("parses only supported GitHub search and milestone URLs", () => {
     pathname: "/Kong/kong/pulls",
     search: "?q=is%3Apr"
   }), null);
+  assert.equal(parseSavedViewImportPage({
+    origin: "https://github.com",
+    pathname: "/own%ZZ/repo/pulls",
+    search: "?q=is%3Aopen"
+  }), null, "a malformed percent escape is not a repository and must not throw");
+  assert.equal(parseSavedViewImportPage({
+    origin: "https://github.com",
+    pathname: "/Kong/kong%ZZ/milestone/42",
+    search: ""
+  }), null, "a malformed percent escape on a milestone page is ignored too");
+  assert.equal(parseSavedViewImportPage({
+    origin: "https://github.com",
+    pathname: "/Kong%2Fother/kong/pulls",
+    search: "?q=is%3Aopen"
+  }), null, "a decoded slash does not stay one repository component");
 });
 
 test("buildSavedViewImportURL encodes spaces as %20 and keeps literal plus signs", () => {

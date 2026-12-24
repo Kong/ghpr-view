@@ -824,8 +824,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func configureCommandPalette() {
         commandPaletteController.model.inputProvider = { [weak self] in
-            self?.savedViewsContext.paletteInput()
-                ?? SavedViewPaletteInput(views: [], evaluations: [:])
+            guard let self else { return SavedViewPaletteInput(views: [], evaluations: [:]) }
+            return self.savedViewsContext.paletteInput(
+                milestoneProgress: self.savedViewsRuntime.milestoneProgressByMilestoneKey()
+            )
         }
         commandPaletteController.model.onAction = { [weak self] action in
             self?.performCommandPaletteAction(action)
@@ -858,6 +860,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         case .selectView(let viewID):
             savedViewsContext.selectView(viewID)
             openSavedViewsWorkspace(viewID: viewID)
+        case .openMilestoneSection(let sectionID, let title):
+            savedViewsContext.selectView(BuiltinViews.milestonesID)
+            openSavedViewsWorkspace(viewID: BuiltinViews.milestonesID)
+            savedViewsContext.workspace.focusMilestoneSection(sectionID: sectionID, title: title)
         case .openPR(let viewID, let repository, let number):
             savedViewsContext.selectView(viewID)
             savedViewsContext.workspace.open(
@@ -907,16 +913,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// is saved until the person presses Save there.
     @discardableResult
     func handleIncomingURL(_ url: URL) -> Bool {
-        switch SavedViewImportURL.parse(url) {
-        case .success(let prefill):
+        switch SavedViewImportRouting.request(
+            url,
+            navigation: settingsNavigation,
+            snapshot: profileStore.snapshot()
+        ) {
+        case .requested:
             guard let viewModel else {
+                // No window can present it; drop the attempt so it cannot replay on a later open.
+                settingsNavigation.cancelPendingViewImport()
+                settingsNavigation.cancelPendingProfileSettingsRoute()
                 viewImportLogger.error("Cannot open view import: the app is not ready")
-                return false
-            }
-            let document = profileStore.snapshot().document
-            let activeID = document.activeProfileID
-            guard document.profile(id: activeID) != nil else {
-                viewImportLogger.error("Cannot open view import: the active profile does not exist")
                 return false
             }
             settingsNavigation.profileExists = { [weak self] profileID in
@@ -926,17 +933,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             settingsNavigation.activeProfileID = { [weak self] in
                 self?.profileStore.snapshot().document.activeProfileID
             }
-            settingsNavigation.requestViewImport(profileID: activeID, prefill: prefill)
-            settingsNavigation.requestProfileSettingsRoute(ProfileSettingsRoute(
-                intent: .editViews,
-                profileID: activeID,
-                section: .viewsAndMenuBar,
-                recommendedPreset: nil
-            ))
-            openSettingsWindow(viewModel: viewModel, tab: .profiles)
+            // Keep the tab where it is: the route takes the window through its dirty-draft guard
+            // and enters Profiles itself once it lands, and only then is the editor prefilled.
+            openSettingsWindow(viewModel: viewModel, tab: settingsNavigation.tab)
             return true
-        case .failure(let error):
+        case .ignored(let error):
             viewImportLogger.error("Ignored ghpr URL: \(error.localizedDescription, privacy: .public)")
+            return false
+        case .noActiveProfile:
+            viewImportLogger.error("Cannot open view import: the active profile does not exist")
             return false
         }
     }
@@ -1793,6 +1798,7 @@ extension AppDelegate: NSWindowDelegate {
         guard sender === settingsWindow else { return true }
         settingsNavigation.cancelPendingProfileSettingsRoute()
         settingsNavigation.cancelPendingRecommendedViewsApply()
+        settingsNavigation.cancelPendingViewImport()
         let hasProfileWork = settingsNavigation.hasUnsavedProfileWork()
         let hasWorkspaceWork = settingsNavigation.hasUnsavedWorkspaceWork()
         guard hasProfileWork || hasWorkspaceWork else { return true }
@@ -1843,6 +1849,7 @@ extension AppDelegate: NSWindowDelegate {
             // The model outlives a tab switch but not the window: drop it so a reopen re-reads.
             settingsNavigation.cancelPendingProfileSettingsRoute()
             settingsNavigation.cancelPendingRecommendedViewsApply()
+            settingsNavigation.cancelPendingViewImport()
             settingsNavigation.releaseViewsModel()
             settingsNavigation.releaseWindowHandlers()
             settingsWindow = nil

@@ -95,9 +95,18 @@ final class SavedViewImportURLTests: XCTestCase {
             .failure(.missingParameter("query"))
         )
         XCTAssertEqual(
-            parse("ghpr://view/import?source=github-pull-search&query=%20%20%0A"),
+            parse("ghpr://view/import?source=github-pull-search&query=%20%20"),
             .failure(.missingParameter("query"))
         )
+        // Control characters are refused in the raw value: a leading newline or trailing tab is
+        // not whitespace to trim away and forgive.
+        for raw in ["%20%20%0A", "%0Ais%3Apr", "is%3Apr%09", "is%3Apr%0D%0A", "is%3A%7Fpr"] {
+            XCTAssertEqual(
+                parse("ghpr://view/import?source=github-pull-search&query=\(raw)"),
+                .failure(.invalidParameter("query")),
+                "query=\(raw) carries a control character"
+            )
+        }
         XCTAssertEqual(
             parse("ghpr://view/import?source=github-pull-search&query=is%3Apr&repository=not-a-repo"),
             .failure(.invalidParameter("repository"))
@@ -141,6 +150,46 @@ final class SavedViewImportURLTests: XCTestCase {
         XCTAssertEqual(
             parse("ghpr://view/import?source=github-pull-search&query=is%3Apr&repository=a/b/c"),
             .failure(.invalidParameter("repository"))
+        )
+    }
+
+    // MARK: - Repository scope for a saved search
+
+    func testSearchQueryKeepsThePageRepositoryScope() {
+        XCTAssertEqual(
+            SavedViewImportURL.searchQuery("is:open label:bug", repository: "Kong/ghpr-view"),
+            "repo:Kong/ghpr-view is:open label:bug"
+        )
+        XCTAssertEqual(
+            SavedViewImportURL.searchQuery("is:open", repository: nil),
+            "is:open",
+            "a link without a repository has no page scope to keep"
+        )
+        XCTAssertEqual(
+            SavedViewImportURL.searchQuery(#"is:pr label:"good first issue""#, repository: "Kong/kong"),
+            #"repo:Kong/kong is:pr label:"good first issue""#
+        )
+    }
+
+    func testSearchQueryLeavesAnExplicitRepositoryQualifierAlone() {
+        XCTAssertEqual(
+            SavedViewImportURL.searchQuery("is:open repo:Kong/kong", repository: "Kong/ghpr-view"),
+            "is:open repo:Kong/kong",
+            "GitHub ORs several repo: qualifiers, so adding one would widen the view past the page"
+        )
+        XCTAssertEqual(
+            SavedViewImportURL.searchQuery(#"REPO:"Kong/kong" is:open"#, repository: "Kong/ghpr-view"),
+            #"REPO:"Kong/kong" is:open"#
+        )
+        XCTAssertEqual(
+            SavedViewImportURL.searchQuery(#"is:open "repo:not-a-qualifier""#, repository: "Kong/kong"),
+            #"repo:Kong/kong is:open "repo:not-a-qualifier""#,
+            "a quoted phrase is text, not a repository qualifier"
+        )
+        XCTAssertEqual(
+            SavedViewImportURL.searchQuery("is:open -repo:Kong/kong", repository: "Kong/ghpr-view"),
+            "repo:Kong/ghpr-view is:open -repo:Kong/kong",
+            "excluding a repository does not scope the search to the page's repository"
         )
     }
 
@@ -216,7 +265,7 @@ final class SavedViewImportURLTests: XCTestCase {
         XCTAssertEqual(outcome, .applied(profileID: "p1"))
         XCTAssertNil(navigation.pendingViewImport)
         XCTAssertEqual(model.editor?.kind, .search)
-        XCTAssertEqual(model.editor?.query, query)
+        XCTAssertEqual(model.editor?.query, "repo:Kong/kong \(query)", "the page's repository scope comes along")
         XCTAssertEqual(model.editor?.name, "GitHub Search")
         XCTAssertTrue(customViews(in: store).isEmpty, "opening the editor must not write")
 
@@ -244,9 +293,33 @@ final class SavedViewImportURLTests: XCTestCase {
         let written = customViews(in: store)
         XCTAssertEqual(written.count, 1)
         XCTAssertEqual(written.first?.kind, .search)
-        XCTAssertEqual(written.first?.source.query, query)
+        XCTAssertEqual(written.first?.source.query, "repo:Kong/kong \(query)")
         XCTAssertEqual(written.first?.name, "GitHub Search")
         XCTAssertEqual(written.first?.notifications.mode, .off, "a new view never starts notifying")
+    }
+
+    func testSearchPrefillKeepsAnExplicitRepositoryQualifierUnchanged() throws {
+        let store = try seedStore()
+        let navigation = navigation(for: store)
+        let model = viewsModel(store: store)
+        navigation.requestViewImport(
+            profileID: "p1",
+            prefill: .search(query: "is:open repo:Kong/kong", repository: "Kong/ghpr-view")
+        )
+        XCTAssertEqual(SavedViewsImportHandler.handle(navigation, model: model), .applied(profileID: "p1"))
+        XCTAssertEqual(model.editor?.query, "is:open repo:Kong/kong")
+    }
+
+    func testSearchPrefillWithoutRepositoryLeavesTheQueryAsTyped() throws {
+        let store = try seedStore()
+        let navigation = navigation(for: store)
+        let model = viewsModel(store: store)
+        navigation.requestViewImport(
+            profileID: "p1",
+            prefill: .search(query: "is:open label:bug", repository: nil)
+        )
+        XCTAssertEqual(SavedViewsImportHandler.handle(navigation, model: model), .applied(profileID: "p1"))
+        XCTAssertEqual(model.editor?.query, "is:open label:bug")
     }
 
     func testMilestonePrefillResolvesTitleByNumberBeforeSaving() async throws {
@@ -355,6 +428,133 @@ final class SavedViewImportURLTests: XCTestCase {
         model.commitEditing()
         model.save()
         XCTAssertEqual(customViews(in: store).map(\.id).sorted(), ["github-search", "github-search-2"])
+    }
+
+    // MARK: - Route, tab and window lifecycle
+
+    /// A link does not set the tab itself. It asks for the existing profile settings route (so the
+    /// window's dirty-draft guard runs), pins the active profile, and carries the prefill with it.
+    func testImportTravelsWithTheProfileRouteAndKeepsTheTab() throws {
+        let store = try seedStore()
+        let navigation = navigation(for: store)
+        let url = try XCTUnwrap(SavedViewImportURL.makeURL(
+            source: .githubPullSearch, repository: "Kong/kong", query: "is:open"
+        ))
+
+        let outcome = SavedViewImportRouting.request(url, navigation: navigation, snapshot: store.snapshot())
+        guard case .requested(let profileID, let route, let viewImport) = outcome else {
+            return XCTFail("a valid link must request a route, got \(outcome)")
+        }
+        XCTAssertEqual(profileID, "p1")
+        XCTAssertEqual(route.route.intent, .editViews)
+        XCTAssertEqual(route.route.profileID, "p1")
+        XCTAssertEqual(route.route.section, .viewsAndMenuBar)
+        XCTAssertEqual(viewImport.profileID, "p1")
+        XCTAssertEqual(viewImport.prefill, .search(query: "is:open", repository: "Kong/kong"))
+        XCTAssertEqual(viewImport.routeSerial, route.serial, "the import belongs to the route it travelled with")
+        XCTAssertEqual(navigation.pendingProfileSettingsRoute, route)
+        XCTAssertEqual(navigation.pendingViewImport, viewImport)
+        XCTAssertEqual(navigation.tab, .general, "the tab is left to the route guard, never set by the link")
+    }
+
+    func testInvalidImportURLRequestsNothingAndLeavesTheTabAlone() throws {
+        let store = try seedStore()
+        let navigation = navigation(for: store)
+        let url = try XCTUnwrap(SavedViewImportURL.makeURL(
+            source: .githubPullSearch, query: "is:open", milestone: 42
+        ))
+
+        XCTAssertEqual(
+            SavedViewImportRouting.request(url, navigation: navigation, snapshot: store.snapshot()),
+            .ignored(.invalidParameter("milestone"))
+        )
+        XCTAssertNil(navigation.pendingProfileSettingsRoute)
+        XCTAssertNil(navigation.pendingViewImport)
+        XCTAssertEqual(navigation.tab, .general)
+    }
+
+    func testImportForAMissingActiveProfileRequestsNothing() throws {
+        let store = try seedStore()
+        let navigation = navigation(for: store)
+        var snapshot = store.snapshot()
+        snapshot.document.activeProfileID = "gone"
+        let url = try XCTUnwrap(SavedViewImportURL.makeURL(source: .githubPullSearch, query: "is:open"))
+
+        XCTAssertEqual(
+            SavedViewImportRouting.request(url, navigation: navigation, snapshot: snapshot),
+            .noActiveProfile
+        )
+        XCTAssertNil(navigation.pendingProfileSettingsRoute)
+        XCTAssertNil(navigation.pendingViewImport)
+        XCTAssertEqual(navigation.tab, .general)
+    }
+
+    func testCancellingOrClosingClearsTheRouteAndItsImport() throws {
+        let store = try seedStore()
+        let navigation = navigation(for: store)
+        let url = try XCTUnwrap(SavedViewImportURL.makeURL(source: .githubPullSearch, query: "is:open"))
+
+        guard case .requested(_, let route, _) = SavedViewImportRouting.request(
+            url, navigation: navigation, snapshot: store.snapshot()
+        ) else {
+            return XCTFail("expected a request")
+        }
+        navigation.cancelProfileSettingsRoute(route)
+        XCTAssertNil(navigation.pendingProfileSettingsRoute)
+        XCTAssertNil(navigation.pendingViewImport)
+
+        // Window close: nothing may stay behind to pop up on the next Settings open.
+        guard case .requested = SavedViewImportRouting.request(
+            url, navigation: navigation, snapshot: store.snapshot()
+        ) else {
+            return XCTFail("expected a request")
+        }
+        XCTAssertNotNil(navigation.pendingViewImport)
+        navigation.cancelPendingProfileSettingsRoute()
+        XCTAssertNil(navigation.pendingProfileSettingsRoute)
+        XCTAssertNil(navigation.pendingViewImport)
+
+        // A standalone request (no route) is cleared by the same window-level cancel.
+        _ = navigation.requestViewImport(profileID: "p1", prefill: .search(query: "is:open", repository: nil))
+        navigation.cancelPendingViewImport()
+        XCTAssertNil(navigation.pendingViewImport)
+    }
+
+    func testAnOlderAttemptCannotClearTheNewerRouteOrItsImport() throws {
+        let navigation = SettingsNavigation()
+        let firstRoute = navigation.requestProfileSettingsRoute(ProfileSettingsRoute(
+            intent: .editViews, profileID: "p1", section: .viewsAndMenuBar, recommendedPreset: nil
+        ))
+        let firstImport = navigation.requestViewImport(
+            profileID: "p1", prefill: .search(query: "first", repository: nil)
+        )
+        XCTAssertEqual(firstImport.routeSerial, firstRoute.serial)
+
+        // A new route replaces the old one, and the old attempt's import goes with it.
+        let secondRoute = navigation.requestProfileSettingsRoute(ProfileSettingsRoute(
+            intent: .editViews, profileID: "p1", section: .viewsAndMenuBar, recommendedPreset: nil
+        ))
+        XCTAssertNil(navigation.pendingViewImport, "the replaced route takes its import with it")
+        let secondImport = navigation.requestViewImport(
+            profileID: "p1", prefill: .search(query: "second", repository: nil)
+        )
+        XCTAssertEqual(secondImport.routeSerial, secondRoute.serial)
+
+        // An answer to the superseded dialog must not cancel the newer attempt.
+        XCTAssertEqual(
+            navigation.answerProfileSettingsRoute(firstRoute, owner: .workspacePages, answer: .cancel),
+            .superseded
+        )
+        XCTAssertEqual(navigation.pendingProfileSettingsRoute, secondRoute)
+        XCTAssertEqual(navigation.pendingViewImport, secondImport)
+
+        // Cancelling the current route still clears both.
+        XCTAssertEqual(
+            navigation.answerProfileSettingsRoute(secondRoute, owner: .workspacePages, answer: .cancel),
+            .cancelled
+        )
+        XCTAssertNil(navigation.pendingProfileSettingsRoute)
+        XCTAssertNil(navigation.pendingViewImport)
     }
 }
 

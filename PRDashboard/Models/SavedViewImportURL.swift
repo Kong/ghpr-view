@@ -150,14 +150,33 @@ enum SavedViewImportURL {
         return components.url
     }
 
+    /// The search view's saved query for a `github-pull-search` link.
+    ///
+    /// A GitHub PR search page (`/owner/repo/pulls?q=…`) is narrowed to its repository by the
+    /// page around it. A saved view has no page, so the same narrowing is written into the query
+    /// as GitHub's `repo:owner/name` qualifier. GitHub ORs several `repo:` qualifiers, which would
+    /// widen the view past the page rather than keep it: when the query already names a repository,
+    /// the author's own scope is left exactly as written.
+    static func searchQuery(_ query: String, repository: String?) -> String {
+        guard let repository = repository?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !repository.isEmpty else { return query }
+        let hasRepositoryQualifier = SearchQueryConditions.tokens(in: query).contains { token in
+            token.lowercased().hasPrefix("repo:")
+        }
+        guard !hasRepositoryQualifier else { return query }
+        return "repo:\(repository) \(query)"
+    }
+
     // MARK: - Field validation
 
     private static func validateQuery(_ raw: String) -> Result<String, SavedViewImportURLError> {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return .failure(.missingParameter("query")) }
-        if trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+        // Control characters are refused in the raw value, before trimming: a leading newline or
+        // trailing tab is still a control character in the link, not whitespace to forgive.
+        if raw.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
             return .failure(.invalidParameter("query"))
         }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .failure(.missingParameter("query")) }
         guard trimmed.count <= maximumQueryLength else {
             return .failure(.queryTooLong(maximumQueryLength))
         }

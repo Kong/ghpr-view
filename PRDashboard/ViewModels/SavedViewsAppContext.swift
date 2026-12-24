@@ -90,15 +90,25 @@ final class SavedViewsAppContext {
 
     /// What the Command Palette reads: this profile's views and the round already on screen.
     /// Nothing here fetches, and an unread round contributes no rows rather than zero rows.
-    func paletteInput() -> SavedViewPaletteInput {
+    func paletteInput(
+        milestoneProgress: [String: SavedViewMilestoneProgress] = [:]
+    ) -> SavedViewPaletteInput {
         let evaluations = Dictionary(
             (lastEvaluation?.views ?? []).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        // Each view's stored quick filter travels with the input: the palette offers what the
+        // workspace would actually show, so opening a result always lands on a row with a detail.
+        let filters = Dictionary(
+            views.map { ($0.id, controller.filter(for: $0.id)) },
             uniquingKeysWith: { first, _ in first }
         )
         return SavedViewPaletteInput(
             views: views,
             evaluations: evaluations,
-            milestones: lastMilestones
+            milestones: lastMilestones,
+            filters: filters,
+            milestoneProgress: milestoneProgress
         )
     }
 

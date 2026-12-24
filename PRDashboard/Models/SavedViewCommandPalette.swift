@@ -35,6 +35,8 @@ enum SavedViewPaletteMode: Equatable, Sendable {
 enum SavedViewPaletteAction: Equatable, Sendable {
     /// Select the view in the active profile and show it in the workspace.
     case selectView(viewID: String)
+    /// Open the Milestones aggregate narrowed to the milestone section that matched.
+    case openMilestoneSection(sectionID: String, title: String)
     /// Select the view that owns the row and open that row's detail column.
     case openPR(viewID: String, repository: String, number: Int)
 }
@@ -64,15 +66,25 @@ struct SavedViewPaletteInput: Equatable, Sendable {
     let views: [SavedViewDefinition]
     let evaluations: [String: SavedViewEvaluation]
     let milestones: MilestoneViewData
+    /// Each view's stored quick filter, so the cache filter only offers rows the owning view
+    /// actually shows. A row the workspace would hide is not a detail it can open.
+    let filters: [String: SavedViewQuickFilter]
+    /// The milestone cache's readings, keyed `owner/repo#number`, for milestones that only exist
+    /// as a cached section (no milestone view to carry an evaluation's progress).
+    let milestoneProgress: [String: SavedViewMilestoneProgress]
 
     init(
         views: [SavedViewDefinition],
         evaluations: [String: SavedViewEvaluation],
-        milestones: MilestoneViewData = .empty
+        milestones: MilestoneViewData = .empty,
+        filters: [String: SavedViewQuickFilter] = [:],
+        milestoneProgress: [String: SavedViewMilestoneProgress] = [:]
     ) {
         self.views = views
         self.evaluations = evaluations
         self.milestones = milestones
+        self.filters = filters
+        self.milestoneProgress = milestoneProgress
     }
 }
 
@@ -82,6 +94,7 @@ struct SavedViewPaletteFilterTerms: Equatable, Sendable {
     var author: String?
     var requireBlocking = false
     var ciFail = false
+    var ciPass = false
     var ciPending = false
     var stage: String?
     var terms: [String] = []
@@ -205,8 +218,9 @@ enum SavedViewCommandPalette {
             ))
         }
 
-        // Cached sections that no milestone view describes: open/blocked counts are what the
-        // aggregate already grouped, so selecting one lands on the Milestones view.
+        // Cached sections that no milestone view describes: the reading and the grouped rows are
+        // what the cache holds for them, so the entry says progress and blocked (or that they are
+        // unknown) and selecting one lands on the Milestones view narrowed to that section.
         for section in input.milestones.sections {
             let number = sectionNumber(section)
             let key = milestoneKey(repository: section.repository, title: section.title, number: number)
@@ -214,18 +228,26 @@ enum SavedViewCommandPalette {
             let haystack = "\(section.title) \(section.repository) \(number.map(String.init) ?? "")".lowercased()
             guard tokens.allSatisfy({ haystack.contains($0) }) else { continue }
             emittedKeys.insert(key)
-            let blocked = section.rows.lazy.filter(\.isBlocked).count
-            var detail = String(localized: "\(section.openCount) open tracked")
-            if let cached = section.cachedOpenCount {
-                detail += " · " + String(localized: "\(cached) open on GitHub")
+            let reading = milestoneProgressReading(
+                repository: section.repository,
+                title: section.title,
+                number: number,
+                in: input.milestoneProgress
+            )
+            var details: [String] = []
+            details.append(reading.map(progressText) ?? String(localized: "Progress unknown"))
+            if input.milestones.groupingMayBeIncomplete {
+                details.append(String(localized: "Blocked unknown"))
+            } else {
+                let blocked = section.rows.lazy.filter(\.isBlocked).count
+                details.append(String(localized: "\(blocked) blocked"))
             }
-            detail += " · " + String(localized: "\(blocked) blocked")
             entries.append(SavedViewPaletteEntry(
                 id: "milestone:section:\(section.id)",
                 title: section.title,
                 subtitle: subtitle(repository: section.repository, number: number),
-                detail: detail,
-                action: .selectView(viewID: BuiltinViews.milestonesID)
+                detail: details.joined(separator: " · "),
+                action: .openMilestoneSection(sectionID: section.id, title: section.title)
             ))
         }
 
@@ -261,6 +283,33 @@ enum SavedViewCommandPalette {
         var parts = [repository]
         if let number { parts.append("#\(number)") }
         return parts.filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    /// The cache reading for a section: by `owner/repo#number` when the section has a number, or
+    /// the one reading whose repository and title match when it is title-only. A section with no
+    /// reading keeps "Progress unknown" rather than borrowing a neighbour's counters.
+    private static func milestoneProgressReading(
+        repository: String,
+        title: String,
+        number: Int?,
+        in progress: [String: SavedViewMilestoneProgress]
+    ) -> SavedViewMilestoneProgress? {
+        if let number {
+            let wanted = "\(repository.lowercased())#\(number)"
+            if let exact = progress[wanted] { return exact }
+            for (key, reading) in progress {
+                guard let hash = key.lastIndex(of: "#"),
+                      Int(key[key.index(after: hash)...]) == number else { continue }
+                let repo = String(key[..<hash]).lowercased()
+                if repo == repository.lowercased() { return reading }
+            }
+            return nil
+        }
+        let matches = progress.values.filter { reading in
+            reading.repository.caseInsensitiveCompare(repository) == .orderedSame
+                && reading.title.caseInsensitiveCompare(title) == .orderedSame
+        }
+        return matches.count == 1 ? matches[0] : nil
     }
 
     private static func milestoneViewEntry(
@@ -324,10 +373,12 @@ enum SavedViewCommandPalette {
                 switch String(lower.dropFirst(3)) {
                 case "fail":
                     terms.ciFail = true
+                case "pass":
+                    terms.ciPass = true
                 case "pending":
                     terms.ciPending = true
                 default:
-                    return .invalid(String(localized: "ci: accepts fail or pending."))
+                    return .invalid(String(localized: "ci: accepts fail, pass or pending."))
                 }
             } else if lower == "blocked" {
                 terms.requireBlocking = true
@@ -383,10 +434,25 @@ enum SavedViewCommandPalette {
             var entries: [SavedViewPaletteEntry] = []
             for definition in input.views where !definition.isHidden {
                 guard let evaluation = input.evaluations[definition.id], evaluation.membershipKnown else { continue }
+                let quickFilter = input.filters[definition.id] ?? SavedViewQuickFilter()
+                let ciReadable = !evaluation.incompleteSources.contains(SourceKind.ci.rawValue)
                 for pr in evaluation.prs {
                     let key = "\(pr.repository.lowercased())#\(pr.number)"
+                    // The view's own quick filter decides what it shows; a row it hides cannot be
+                    // opened as its detail. Matching comes before de-duplication so an earlier view
+                    // that hides or filters the row does not stop a later view from owning it.
+                    guard quickFilter.matches(
+                        repository: pr.repository,
+                        number: pr.number,
+                        title: pr.title,
+                        authorLogin: pr.authorLogin,
+                        stageRaw: pr.stageRaw,
+                        actorRaw: pr.actorRaw,
+                        hasBlockingBlocker: pr.blockers.contains { $0.isBlocking },
+                        mergedAt: pr.mergedAt
+                    ) else { continue }
+                    guard matches(terms, pr: pr, ciReadable: ciReadable) else { continue }
                     guard seen.insert(key).inserted else { continue }
-                    guard matches(terms, pr: pr) else { continue }
                     entries.append(SavedViewPaletteEntry(
                         id: "row:\(definition.id):\(key)",
                         title: pr.title,
@@ -403,7 +469,11 @@ enum SavedViewCommandPalette {
         }
     }
 
-    static func matches(_ terms: SavedViewPaletteFilterTerms, pr: SavedViewEvaluationPR) -> Bool {
+    static func matches(
+        _ terms: SavedViewPaletteFilterTerms,
+        pr: SavedViewEvaluationPR,
+        ciReadable: Bool = true
+    ) -> Bool {
         if let author = terms.author {
             guard let login = pr.authorLogin, login.caseInsensitiveCompare(author) == .orderedSame else {
                 return false
@@ -413,10 +483,17 @@ enum SavedViewCommandPalette {
         if terms.ciFail, !pr.blockers.contains(where: { $0.kind == BlockerKind.ciFailed.rawValue }) {
             return false
         }
-        if terms.ciPending,
-           !pr.blockers.contains(where: {
-               $0.kind == BlockerKind.ciPending.rawValue || $0.kind == BlockerKind.mergeabilityPending.rawValue
-           }) {
+        if terms.ciPass {
+            // Passing means the CI source was read and nothing says failing or pending. Mergeability
+            // pending is a merge state, not a check, so it neither blocks a pass nor matches one.
+            guard ciReadable else { return false }
+            let failing = pr.blockers.contains {
+                $0.kind == BlockerKind.ciFailed.rawValue || $0.kind == BlockerKind.ciOptionalFailed.rawValue
+            }
+            let pending = pr.blockers.contains { $0.kind == BlockerKind.ciPending.rawValue }
+            if failing || pending { return false }
+        }
+        if terms.ciPending, !pr.blockers.contains(where: { $0.kind == BlockerKind.ciPending.rawValue }) {
             return false
         }
         if let stage = terms.stage, pr.stageRaw.caseInsensitiveCompare(stage) != .orderedSame {

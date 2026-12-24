@@ -178,6 +178,11 @@ final class SettingsNavigation: ObservableObject {
     }
 
     func requestProfileSettingsRoute(_ route: ProfileSettingsRoute) -> ProfileSettingsRouteRequest {
+        // A newer route replaces the one a pending import was travelling with; that import can no
+        // longer land on the page it asked for, so it does not get to replay on the new page.
+        if let replaced = pendingProfileSettingsRoute {
+            cancelViewImport(forRoute: replaced)
+        }
         nextProfileSettingsRouteSerial &+= 1
         let request = ProfileSettingsRouteRequest(route: route, serial: nextProfileSettingsRouteSerial)
         pendingProfileSettingsRoute = request
@@ -190,6 +195,7 @@ final class SettingsNavigation: ObservableObject {
     }
 
     func cancelProfileSettingsRoute(_ request: ProfileSettingsRouteRequest) {
+        cancelViewImport(forRoute: request)
         consumeProfileSettingsRoute(request)
     }
 
@@ -257,8 +263,12 @@ final class SettingsNavigation: ObservableObject {
     }
 
     func cancelPendingProfileSettingsRoute() {
-        guard let request = pendingProfileSettingsRoute else { return }
-        cancelProfileSettingsRoute(request)
+        if let request = pendingProfileSettingsRoute {
+            cancelProfileSettingsRoute(request)
+        }
+        // The window is going away (or the attempt was abandoned): nothing that was waiting to
+        // prefill an editor in it may stay behind and pop up on the next open.
+        pendingViewImport = nil
     }
 
     func cancelPendingRecommendedViewsApply() {
@@ -271,6 +281,10 @@ final class SettingsNavigation: ObservableObject {
     struct ViewImportRequest: Equatable, Sendable {
         let profileID: String
         let serial: Int
+        /// The Settings route this import travels with. The route takes the window through its
+        /// dirty-draft guard; after that lands, the import fills the editor it named. Nil for a
+        /// request made without a route (a standalone prefill).
+        let routeSerial: Int?
         let prefill: SavedViewImportPrefill
     }
 
@@ -280,6 +294,7 @@ final class SettingsNavigation: ObservableObject {
         let request = ViewImportRequest(
             profileID: profileID,
             serial: nextViewImportSerial,
+            routeSerial: pendingProfileSettingsRoute?.serial,
             prefill: prefill
         )
         pendingViewImport = request
@@ -299,6 +314,16 @@ final class SettingsNavigation: ObservableObject {
 
     func cancelPendingViewImport() {
         pendingViewImport = nil
+    }
+
+    /// Ends the pending view import when it belongs to this route, or when it stands alone.
+    /// An import already paired with a newer route survives an older attempt being cancelled late.
+    func cancelViewImport(forRoute request: ProfileSettingsRouteRequest) {
+        guard let pending = pendingViewImport else { return }
+        guard let routeSerial = pending.routeSerial, routeSerial != request.serial else {
+            pendingViewImport = nil
+            return
+        }
     }
 
     func releaseWindowHandlers() {
@@ -402,6 +427,44 @@ enum SavedViewsImportHandler {
         }
         navigation.consumeViewImport(request)
         return .applied(profileID: request.profileID)
+    }
+}
+
+/// What a `ghpr://view/import` link asks Settings to do, decided without opening anything.
+///
+/// The import does not become a tab change of its own: it travels with the existing profile
+/// settings route, so the window's dirty-draft guard, its profile checks and its cancellation all
+/// apply exactly as they do for every other route. The tab is left where it is for the caller to
+/// open Settings on, and the page enters Profiles itself once the route lands.
+@MainActor
+enum SavedViewImportRouting {
+    enum Outcome: Equatable {
+        case requested(profileID: String, route: ProfileSettingsRouteRequest, viewImport: SettingsNavigation.ViewImportRequest)
+        case ignored(SavedViewImportURLError)
+        case noActiveProfile
+    }
+
+    static func request(
+        _ url: URL,
+        navigation: SettingsNavigation,
+        snapshot: ProfilesSnapshot
+    ) -> Outcome {
+        switch SavedViewImportURL.parse(url) {
+        case .failure(let error):
+            return .ignored(error)
+        case .success(let prefill):
+            let document = snapshot.document
+            let activeID = document.activeProfileID
+            guard document.profile(id: activeID) != nil else { return .noActiveProfile }
+            let route = navigation.requestProfileSettingsRoute(ProfileSettingsRoute(
+                intent: .editViews,
+                profileID: activeID,
+                section: .viewsAndMenuBar,
+                recommendedPreset: nil
+            ))
+            let viewImport = navigation.requestViewImport(profileID: activeID, prefill: prefill)
+            return .requested(profileID: activeID, route: route, viewImport: viewImport)
+        }
     }
 }
 
@@ -1138,19 +1201,13 @@ struct SettingsContent: View {
             // `navigation.tab`, so one place handles entering and leaving for every entry point:
             // entering loads the list (or keeps the form already being filled), leaving drops it.
             if tab == .profiles {
-                profileSettings.show()
-                let hadWorkspaceDraft = profilesWorkspace.hasUnsavedWork
-                profilesWorkspace.show()
-                if viewsModel?.editingProfileID != profilesWorkspace.selectedProfileID {
-                    if let selectedProfileID = profilesWorkspace.selectedProfileID {
-                        selectWorkspaceProfile(selectedProfileID)
-                    }
-                } else if !hadWorkspaceDraft {
-                    viewsModel?.reload()
-                }
+                enterProfilesTab()
             } else {
                 profileSettings.leavePage()
             }
+            // A `ghpr://view/import` prefill opens only after entering the tab has finished: the
+            // entry's own reload must not wipe the editor it just opened.
+            handlePendingViewImport()
         }
         .onChange(of: navigation.pendingRecommendedViewsApply) { _ in
             RecommendedViewsApplyHandler.handle(navigation, model: viewsModel)
@@ -1217,8 +1274,11 @@ struct SettingsContent: View {
                 }
             }
             RecommendedViewsApplyHandler.handle(navigation, model: viewsModel)
+            let tabBeforeRoute = navigation.tab
             handlePendingProfileSettingsRoute()
-            handlePendingViewImport()
+            if navigation.tab == tabBeforeRoute {
+                handlePendingViewImport()
+            }
         }
         .sheet(isPresented: $showPATSwitchSheet) { patSwitchSheet }
         .confirmationDialog(
@@ -1269,6 +1329,22 @@ struct SettingsContent: View {
             onSaved: onSavedViewsChanged,
             replacingStored: replacingStored
         )
+    }
+
+    /// Entering the Profiles tab: show both pages, bring the Views model in line with the selected
+    /// profile, and re-read a clean model. Every entry point that changes `navigation.tab` reaches
+    /// this before a pending `ghpr://view/import` prefill is applied.
+    private func enterProfilesTab() {
+        profileSettings.show()
+        let hadWorkspaceDraft = profilesWorkspace.hasUnsavedWork
+        profilesWorkspace.show()
+        if viewsModel?.editingProfileID != profilesWorkspace.selectedProfileID {
+            if let selectedProfileID = profilesWorkspace.selectedProfileID {
+                selectWorkspaceProfile(selectedProfileID)
+            }
+        } else if !hadWorkspaceDraft {
+            viewsModel?.reload()
+        }
     }
 
     private func installViewsModel(_ model: SettingsViewsModel) {
@@ -1427,7 +1503,8 @@ struct SettingsContent: View {
             navigation.cancelPendingViewImport()
             if let refused { navigation.tab = refused }
         case .cancelled, .superseded:
-            navigation.cancelPendingViewImport()
+            // The navigation layer already dropped the view import paired with the cancelled
+            // route. A superseded attempt leaves a newer route's own import untouched.
             return
         }
     }
@@ -1499,8 +1576,13 @@ struct SettingsContent: View {
         profileSection = route.workspaceSection
         navigation.consumeProfileSettingsRoute(request)
         profileSettings.show()
+        let tabChanges = navigation.tab != route.settingsTab
         navigation.tab = route.settingsTab
-        handlePendingViewImport()
+        // When the tab changes, the tab-entry handler enters Profiles (which may reload the Views
+        // model) and only then calls `handlePendingViewImport()`; prefilling here would be wiped.
+        if !tabChanges {
+            handlePendingViewImport()
+        }
     }
 
     private func cancelProfileSettingsRoute(
@@ -3173,10 +3255,12 @@ final class SettingsViewsModel: ObservableObject {
     func beginImport(_ prefill: SavedViewImportPrefill) -> Bool {
         guard editor == nil else { return false }
         switch prefill {
-        case .search(let query, _):
+        case .search(let query, let repository):
             var draft = SavedViewDraft(kind: .search)
             draft.name = uniqueImportName(base: "GitHub Search")
-            draft.query = query
+            // The page's repository is part of what the search meant; keep it in the query the
+            // editor shows (and the person can still edit or remove before saving).
+            draft.query = SavedViewImportURL.searchQuery(query, repository: repository)
             beginEditing(draft)
             return true
         case .milestone(let repository, let number):

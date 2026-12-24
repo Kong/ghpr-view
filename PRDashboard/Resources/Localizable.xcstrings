@@ -6904,12 +6904,12 @@
         }
       }
     },
-    "ci: accepts fail or pending.": {
+    "ci: accepts fail, pass or pending.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "ci: 只接受 fail 或 pending。"
+            "value": "ci: 只接受 fail、pass 或 pending。"
           }
         }
       }
@@ -6950,6 +6950,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "请先完成或取消正在编辑的视图，再导入新的视图。"
+          }
+        }
+      }
+    },
+    "Milestone: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Milestone：%@"
+          }
+        }
+      }
+    },
+    "Show All Milestones": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示全部 Milestone"
           }
         }
       }
