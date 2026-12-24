@@ -106,7 +106,7 @@ struct PRList: Codable {
     }
 
     var reviewRequestPRs: [PullRequest] {
-        pullRequests.filter { $0.category == .reviewRequest }
+        pullRequests.filter(\.belongsToReviews)
     }
 
     static var empty: PRList {

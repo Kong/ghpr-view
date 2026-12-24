@@ -1537,6 +1537,7 @@ final class SlotReadingsTests: XCTestCase {
             reviewThreads: threads, category: category, hasBaseConflicts: false,
             ciStatus: .success, checkSuccessCount: 1, checkFailureCount: 0, checkPendingCount: 0,
             githubCIState: "SUCCESS", myLastReviewState: nil, myLastReviewAt: nil,
+            reviewAttention: needsReview ? .needed : .excluded,
             reviewRequestedAt: needsReview ? updatedAt : nil,
             myThreadsAllResolved: false, approvalCount: 0, changesRequestedCount: 0,
             ciExtendedInfo: nil
@@ -1591,16 +1592,35 @@ final class SlotReadingsTests: XCTestCase {
                        "only my own pull request with an unread unresolved thread counts")
     }
 
-    func testReviewsUsesTheAttentionJudgementNotTheCategory() {
-        let readings = SlotReadings.readings(
-            slots: bar,
-            pullRequests: [pr(1, category: .reviewRequest, needsReview: true),
-                           pr(2, category: .reviewRequest),
-                           pr(3, needsReview: true)],
-            openSetComplete: true
+    func testReviewsCountsAndFiltersTheSamePRsAndPreservesUnknownEvidence() {
+        var assigned = pr(3, category: .assigned, needsReview: true)
+        assigned.isAlsoInReviews = true
+        let prs = [pr(1, category: .reviewRequest, needsReview: true),
+                   pr(2, category: .reviewRequest), assigned, pr(4, needsReview: true)]
+        let reading = SlotReadings.readings(slots: bar, pullRequests: prs, openSetComplete: true)
+        XCTAssertEqual(reading[BuiltinViews.reviewRequestedID]?.count, 2)
+        XCTAssertEqual(reading[BuiltinViews.reviewRequestedID]?.filterIdentities, [
+            PullRequestIdentity(repository: "owner/repo", number: 1),
+            PullRequestIdentity(repository: "owner/repo", number: 3)
+        ])
+
+        var unreadComparison = pr(5, category: .reviewRequest)
+        unreadComparison.reviewAttention = .unknown
+        let incomplete = SlotReadings.readings(
+            slots: bar, pullRequests: prs + [unreadComparison], openSetComplete: true
         )
-        XCTAssertEqual(readings[BuiltinViews.reviewRequestedID]?.count, 2,
-                       "attention, not the section a pull request happens to sit in")
+        XCTAssertEqual(incomplete[BuiltinViews.reviewRequestedID]?.count, 2)
+        XCTAssertEqual(incomplete[BuiltinViews.reviewRequestedID]?.coverage, .incomplete)
+        XCTAssertEqual(incomplete[BuiltinViews.reviewRequestedID]?.filterIdentities,
+                       reading[BuiltinViews.reviewRequestedID]?.filterIdentities)
+        let items = SavedViewsRail.items(
+            slots: bar, isPreview: false, title: { $0 }, reading: { incomplete[$0] }, isSubFilterOn: { _ in false }
+        )
+        let reviews = items.first { $0.title == BuiltinViews.reviewRequestedID }
+        XCTAssertEqual(reviews?.countText, "2+")
+        XCTAssertEqual(reviews?.hasSubFilter, true)
+        let unreadOnly = SlotReadings.readings(slots: bar, pullRequests: [unreadComparison], openSetComplete: true)
+        XCTAssertNil(unreadOnly[BuiltinViews.reviewRequestedID]?.count)
     }
 
     func testASlotReadsOnlyItsOwnViewEvenWhenAnotherViewAnswers() {

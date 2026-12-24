@@ -90,10 +90,25 @@ struct IndexedPR {
     let githubMilestone: GitHubMilestone?
     let snapshot: IndexSnapshot
     var viewerReviewRequested: Bool? = nil
+    var viewerReviews: IndexSearchResponse.ViewerReviews? = nil
+    var isAlsoInReviews = false
+    var baseRefOid: String? = nil
     /// What this pass learned about the pull request's milestone. `.unknown` when the response
     /// carried an error for that field or answered with a milestone whose title it could not
     /// give: a failed read is not an absent milestone, so it must not drop the row from a view.
     var milestoneEvidence: MilestoneEvidence = .unknown
+
+    func reviewAttention(diffChanged: Bool? = nil) -> ReviewAttention {
+        guard !isMerged, state == .open, !isDraft,
+              category == .reviewRequest || isAlsoInReviews else { return .excluded }
+        guard let viewerReviews,
+              !viewerReviews.nodes.contains(where: { $0 == nil }) else { return .unknown }
+        let review = viewerReviews.latest
+        return ReviewAttention.evaluate(
+            requested: viewerReviewRequested, lastReview: review?.state, reviewedHead: review?.commit?.oid,
+            currentHead: snapshot.headOid, diffChanged: diffChanged
+        )
+    }
 
     var reference: PullRequestReference {
         PullRequestReference(owner: repositoryOwner, repo: repositoryName, number: number)
@@ -391,6 +406,11 @@ final class GitHubAPIClient: ObservableObject {
     private let sessionDelegate = ProxyAuthDelegate()
     private var proxyConfig: HTTPProxyConfig?
     private var lastETag: String?
+    private let reviewDiffResults: NSCache<NSString, NSNumber> = {
+        let cache = NSCache<NSString, NSNumber>()
+        cache.countLimit = 250
+        return cache
+    }()
 
     @Published private(set) var rateLimitInfo: RateLimitInfo = .empty
     @Published private(set) var restRateLimitInfo: RateLimitInfo = .empty
@@ -710,6 +730,7 @@ final class GitHubAPIClient: ObservableObject {
         onProgress: (@Sendable ([PullRequest], [PullRequest], IncrementalStage) async -> Void)? = nil
     ) async throws -> CombinedPRResult {
         let indexed = try await fetchIndex(username: username)
+        async let reviewAttention = fetchReviewAttention(for: indexed)
         logger.info("Index returned \(indexed.count, privacy: .public) PRs")
 
         let cache = PRDetailCache.shared.loadEntries()
@@ -744,7 +765,10 @@ final class GitHubAPIClient: ObservableObject {
             )
         }
 
-        func splitOpenMerged(byID: [Int: PullRequest]) -> (open: [PullRequest], merged: [PullRequest]) {
+        func splitOpenMerged(
+            byID: [Int: PullRequest],
+            reviewAttention: [Int: ReviewAttention] = [:]
+        ) -> (open: [PullRequest], merged: [PullRequest]) {
             var open: [PullRequest] = []
             var merged: [PullRequest] = []
             var seenOpen = Set<Int>()
@@ -753,6 +777,13 @@ final class GitHubAPIClient: ObservableObject {
             for ip in indexed {
                 guard var pr = byID[ip.databaseId] else { continue }
                 pr.viewerReviewRequested = ip.viewerReviewRequested
+                pr.isAlsoInReviews = ip.isAlsoInReviews
+                let decision = reviewAttention[ip.databaseId] ?? ip.reviewAttention()
+                if pr.belongsToReviews, let indexedHead = ip.snapshot.headOid, pr.headCommitOid != indexedHead {
+                    pr.reviewAttention = .unknown
+                } else {
+                    pr.reviewAttention = decision
+                }
                 if ip.isMerged {
                     if let mergedAt = pr.mergedAt, mergedAt >= cutoff, seenMerged.insert(pr.id).inserted {
                         merged.append(pr)
@@ -908,7 +939,7 @@ final class GitHubAPIClient: ObservableObject {
         }
         await applyWorkflowRunCompletionGuards(to: &combinedByID)
 
-        let split = splitOpenMerged(byID: combinedByID)
+        let split = try await splitOpenMerged(byID: combinedByID, reviewAttention: reviewAttention)
         let openPRs = split.open
         let mergedPRs = split.merged
 
@@ -2204,6 +2235,8 @@ final class GitHubAPIClient: ObservableObject {
             myLastReviewAt: old.myLastReviewAt,
             myLastReviewCommitOID: old.myLastReviewCommitOID,
             viewerReviewRequested: old.viewerReviewRequested,
+            reviewAttention: old.reviewAttention,
+            isAlsoInReviews: old.isAlsoInReviews,
             reviewRequestedAt: old.reviewRequestedAt,
             myThreadsAllResolved: old.myThreadsAllResolved,
             approvalCount: old.approvalCount,
@@ -2679,6 +2712,116 @@ final class GitHubAPIClient: ObservableObject {
         return URL(string: "https://api.github.com/repos/\(owner)/\(repo)/compare/\(encodedComparePath)")
     }
 
+    private func fetchReviewAttention(for indexed: [IndexedPR]) async throws -> [Int: ReviewAttention] {
+        // An immutable comparison is needed only after a submitted review and a changed head.
+        let comparisons = indexed.filter {
+            $0.reviewAttention() == .unknown && $0.baseRefOid != nil
+                && $0.snapshot.headOid != nil && $0.viewerReviews?.latest?.commit != nil
+        }
+        var decisions: [Int: ReviewAttention] = [:]
+        for batch in comparisons.chunked(into: Self.batchedPRQueryConcurrency) {
+            try Task.checkCancellation()
+            guard await MainActor.run(body: { self.restRateLimitInfo.hasHeadroomForDetails }) else { break }
+            await withTaskGroup(of: (Int, ReviewAttention).self) { group in
+                for pr in batch {
+                    group.addTask {
+                        let changed = try? await self.didReviewDiffChange(pr)
+                        return (pr.databaseId, pr.reviewAttention(diffChanged: changed))
+                    }
+                }
+                for await (id, decision) in group {
+                    decisions[id] = decision
+                }
+            }
+        }
+        try Task.checkCancellation()
+        return decisions
+    }
+
+    private func didReviewDiffChange(_ pr: IndexedPR) async throws -> Bool? {
+        guard let base = pr.baseRefOid, let head = pr.snapshot.headOid,
+              let reviewed = pr.viewerReviews?.latest?.commit?.oid,
+              let oldURL = Self.compareURL(owner: pr.repositoryOwner, repo: pr.repositoryName, base: base, head: reviewed),
+              let newURL = Self.compareURL(owner: pr.repositoryOwner, repo: pr.repositoryName, base: base, head: head)
+        else { return nil }
+
+        let key = "\(pr.repositoryOwner)/\(pr.repositoryName):\(base):\(reviewed):\(head)" as NSString
+        if let result = reviewDiffResults.object(forKey: key) { return result.boolValue }
+
+        async let oldDiff = fetchREST(oldURL, accept: "application/vnd.github.diff")
+        async let newDiff = fetchREST(newURL, accept: "application/vnd.github.diff")
+        let (oldResponse, newResponse) = try await (oldDiff, newDiff)
+        guard oldResponse.1.statusCode == 200, newResponse.1.statusCode == 200,
+              let oldPatch = Self.normalizedReviewDiff(oldResponse.0),
+              let newPatch = Self.normalizedReviewDiff(newResponse.0)
+        else { return nil }
+
+        let changed = oldPatch != newPatch
+        reviewDiffResults.setObject(NSNumber(value: changed), forKey: key)
+        return changed
+    }
+
+    /// Compare GitHub's three-dot patches against one immutable base. A rebase can move hunks
+    /// and change blob IDs without changing the patch. Keep paths, modes, context and changed
+    /// bytes, and keep blob IDs when GitHub represents a binary change only by its IDs.
+    static func normalizedReviewDiff(_ data: Data) -> Data? {
+        guard !data.isEmpty else { return Data() }
+        guard data.last == 0x0A, let diff = String(data: data, encoding: .utf8),
+              diff.hasPrefix("diff --git ") else { return nil }
+
+        var normalized: [String] = []
+        var indexLine: String?
+        var hunk: (old: Int, new: Int)?
+        for line in diff.components(separatedBy: "\n").dropLast() {
+            if line.hasPrefix("@@ ") {
+                guard hunk == nil else { return nil }
+                let ranges = line.split(separator: " ", maxSplits: 4)
+                guard ranges.count >= 4, ranges[3] == "@@",
+                      let old = reviewDiffRangeLength(ranges[1], prefix: "-"),
+                      let new = reviewDiffRangeLength(ranges[2], prefix: "+")
+                else { return nil }
+                hunk = old == 0 && new == 0 ? nil : (old, new)
+                normalized.append("@@")
+                continue
+            }
+            if let remaining = hunk {
+                if line == #"\ No newline at end of file"# {
+                    normalized.append(line)
+                    continue
+                }
+                guard let first = line.first, first == " " || first == "+" || first == "-" else { return nil }
+                let old = remaining.old - (first == "+" ? 0 : 1)
+                let new = remaining.new - (first == "-" ? 0 : 1)
+                guard old >= 0, new >= 0 else { return nil }
+                hunk = old == 0 && new == 0 ? nil : (old, new)
+            } else if line.hasPrefix("diff --git ") {
+                indexLine = nil
+            } else if line.hasPrefix("index ") {
+                indexLine = line
+                // The mode is meaningful even though the text blob IDs can differ after a rebase.
+                let fields = line.split(separator: " ")
+                if fields.count == 3 { normalized.append("mode \(fields[2])") }
+                continue
+            } else if line.hasPrefix("Binary files ") || line == "GIT binary patch" {
+                guard let indexLine else { return nil }
+                normalized.append(indexLine)
+            }
+            normalized.append(line)
+        }
+        guard hunk == nil else { return nil }
+        return Data(normalized.joined(separator: "\n").utf8)
+    }
+
+    private static func reviewDiffRangeLength(_ range: Substring, prefix: Character) -> Int? {
+        guard range.first == prefix else { return nil }
+        let parts = range.dropFirst().split(separator: ",", omittingEmptySubsequences: false)
+        guard parts.count == 1 || parts.count == 2,
+              let start = parts.first.flatMap({ Int($0) }), start >= 0 else { return nil }
+        guard parts.count == 2 else { return 1 }
+        guard let length = Int(parts[1]), length >= 0 else { return nil }
+        return length
+    }
+
     /// Fetches additional CI contexts for a commit when pagination is needed
     func fetchAdditionalCIContexts(owner: String, repo: String, commitOid: String, after: String) async throws -> CIContextsResult {
         let query = """
@@ -2976,11 +3119,14 @@ final class GitHubAPIClient: ObservableObject {
         return values
     }
 
-    private func fetchREST(_ url: URL) async throws -> (Data, HTTPURLResponse) {
+    private func fetchREST(
+        _ url: URL,
+        accept: String = "application/vnd.github+json"
+    ) async throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: url)
         let requestToken = currentToken()
         request.setValue("Bearer \(requestToken)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue(accept, forHTTPHeaderField: "Accept")
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
 
         let (data, response): (Data, URLResponse)
@@ -3867,14 +4013,28 @@ final class GitHubAPIClient: ObservableObject {
     // confusing "Failed to parse response" error. A single search of 50 PRs with
     // full thread sampling resolves comfortably (cost ~2), so each search now
     // runs as its own request.
-    private func buildIndexSearchQuery(searchQuery: String) -> String {
+    private func buildIndexSearchQuery(searchQuery: String, reviewUsername: String?) -> String {
         let fragment = buildPRIndexFieldSelection()
+        let reviewFields = reviewUsername.map { username in
+            """
+            baseRefOid
+            viewerReviews: reviews(author: \(Self.graphQLStringLiteral(username)),
+                states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED], last: 1) {
+                nodes { state commit { oid } }
+            }
+            viewerReviewRequests: reviewRequests(first: 20) {
+                nodes { requestedReviewer { __typename ... on User { login } } }
+                pageInfo { hasNextPage }
+            }
+            """
+        } ?? ""
         return """
         query {
             search(query: \(Self.graphQLStringLiteral(searchQuery)), type: ISSUE, first: 50) {
                 nodes {
                     ... on PullRequest {
                         \(fragment)
+                        \(reviewFields)
                     }
                 }
             }
@@ -3897,10 +4057,10 @@ final class GitHubAPIClient: ObservableObject {
             "is:pr is:open -author:\(username) assignee:\(username)", operation: "fetchIndex.assigned")
         async let reviewRequested = fetchIndexSearch(
             "is:pr is:open -author:\(username) review-requested:\(username)",
-            operation: "fetchIndex.reviewRequested")
+            operation: "fetchIndex.reviewRequested", reviewUsername: username)
         async let reviewedBy = fetchIndexSearch(
             "is:pr is:open -author:\(username) reviewed-by:\(username)",
-            operation: "fetchIndex.reviewedBy")
+            operation: "fetchIndex.reviewedBy", reviewUsername: username)
         async let mergedInvolved = fetchIndexSearch(
             "is:pr is:merged involves:\(username) merged:>=\(mergedSince)",
             operation: "fetchIndex.mergedInvolved")
@@ -3926,9 +4086,10 @@ final class GitHubAPIClient: ObservableObject {
 
     private func fetchIndexSearch(
         _ searchQuery: String,
-        operation: String
+        operation: String,
+        reviewUsername: String? = nil
     ) async throws -> (nodes: [IndexSearchResponse.PRNode], milestoneEvidence: [Int: MilestoneEvidence]) {
-        let query = buildIndexSearchQuery(searchQuery: searchQuery)
+        let query = buildIndexSearchQuery(searchQuery: searchQuery, reviewUsername: reviewUsername)
         let data = try await executeGraphQL(query: query, operation: operation)
         let decoder = JSONDecoder.githubDecoder
         let response: IndexSearchResponse
@@ -3972,6 +4133,10 @@ final class GitHubAPIClient: ObservableObject {
         // matching iteration order: authored → assigned → reviewRequested → reviewedBy → mergedInvolved.
         var result: [IndexedPR] = []
         var seen: Set<Int> = []
+        var reviewNodes: [Int: IndexSearchResponse.PRNode] = [:]
+        for node in reviewedBy + reviewRequested {
+            if let id = node.databaseId { reviewNodes[id] = node }
+        }
 
         func appendIfNew(_ ip: IndexedPR) {
             guard seen.insert(ip.databaseId).inserted else { return }
@@ -3981,12 +4146,16 @@ final class GitHubAPIClient: ObservableObject {
         func indexedFromNode(
             _ node: IndexSearchResponse.PRNode,
             category: PRCategory,
-            viewerReviewRequested: Bool? = nil,
             isMerged: Bool,
             milestoneEvidence: MilestoneEvidence?
         ) -> IndexedPR? {
             guard let databaseId = node.databaseId else { return nil }
             let lastCommit = node.commits?.nodes.first?.commit
+            // Keep the assigned row in My PRs if both searches found it. Its review
+            // history can be used only for the same head that this row represents.
+            let reviewNode = !isMerged && category != .authored ? reviewNodes[databaseId] : nil
+            let reviewHeadMatches = reviewNode?.commits?.nodes.first?.commit.oid == lastCommit?.oid
+            let directRequest = reviewNode?.viewerReviewRequests?.includes(usernameLower)
             // Sampled from the first 50 and last 50 threads; for PRs with
             // more, resolution changes on the middle slice rely on the TTL
             // to eventually refresh.
@@ -4057,7 +4226,10 @@ final class GitHubAPIClient: ObservableObject {
                 githubLabelsEndCursor: node.labels?.pageInfo?.hasNextPage == true ? node.labels?.pageInfo?.endCursor : nil,
                 githubMilestone: node.milestone?.milestone,
                 snapshot: snapshot,
-                viewerReviewRequested: viewerReviewRequested,
+                viewerReviewRequested: directRequest,
+                viewerReviews: reviewHeadMatches ? reviewNode?.viewerReviews : nil,
+                isAlsoInReviews: category == .assigned && reviewNode != nil,
+                baseRefOid: reviewHeadMatches ? reviewNode?.baseRefOid : nil,
                 milestoneEvidence: evidence
             )
         }
@@ -4073,12 +4245,12 @@ final class GitHubAPIClient: ObservableObject {
             }
         }
         for node in reviewRequested {
-            if let ip = indexedFromNode(node, category: .reviewRequest, viewerReviewRequested: true, isMerged: false, milestoneEvidence: reviewRequestedMilestoneEvidence[node.databaseId ?? -1]) {
+            if let ip = indexedFromNode(node, category: .reviewRequest, isMerged: false, milestoneEvidence: reviewRequestedMilestoneEvidence[node.databaseId ?? -1]) {
                 appendIfNew(ip)
             }
         }
         for node in reviewedBy {
-            if let ip = indexedFromNode(node, category: .reviewRequest, viewerReviewRequested: false, isMerged: false, milestoneEvidence: reviewedByMilestoneEvidence[node.databaseId ?? -1]) {
+            if let ip = indexedFromNode(node, category: .reviewRequest, isMerged: false, milestoneEvidence: reviewedByMilestoneEvidence[node.databaseId ?? -1]) {
                 appendIfNew(ip)
             }
         }
@@ -6527,6 +6699,44 @@ struct IndexSearchResponse: Decodable {
         let resetAt: String?
     }
 
+    struct ViewerReviews: Decodable {
+        struct Review: Decodable {
+            struct Commit: Decodable { let oid: String }
+
+            let state: ReviewState
+            let commit: Commit?
+        }
+
+        let nodes: [Review?]
+
+        var latest: Review? { nodes.first ?? nil }
+    }
+
+    struct ViewerReviewRequests: Decodable {
+        struct Request: Decodable {
+            struct Reviewer: Decodable {
+                let __typename: String
+                let login: String?
+            }
+            let requestedReviewer: Reviewer?
+        }
+
+        struct PageInfo: Decodable { let hasNextPage: Bool }
+
+        let nodes: [Request?]
+        let pageInfo: PageInfo
+
+        func includes(_ login: String) -> Bool? {
+            if nodes.contains(where: { $0?.requestedReviewer?.login?.lowercased() == login }) { return true }
+            let incomplete = nodes.contains { request in
+                guard let reviewer = request?.requestedReviewer else { return true }
+                return reviewer.__typename == "User" && reviewer.login == nil
+            }
+            if pageInfo.hasNextPage || incomplete { return nil }
+            return false
+        }
+    }
+
     struct PRNode: Decodable {
         let id: String?
         let databaseId: Int?
@@ -6535,6 +6745,9 @@ struct IndexSearchResponse: Decodable {
         let url: URL
         let state: String
         let isDraft: Bool
+        let baseRefOid: String?
+        let viewerReviews: ViewerReviews?
+        let viewerReviewRequests: ViewerReviewRequests?
         let baseRefName: String?
         let headRefName: String?
         let createdAt: Date

@@ -1011,11 +1011,15 @@ enum SlotReadings {
         func set(_ prs: [PullRequest]) -> Set<PullRequestIdentity> {
             Set(prs.map { PullRequestIdentity(repository: $0.repoFullName, number: $0.number) })
         }
-        func certain(_ prs: [PullRequest]) -> SlotReading {
+        func certain(_ prs: [PullRequest], evidenceComplete: Bool = true) -> SlotReading {
             let identities = set(prs)
+            let complete = openSetComplete && evidenceComplete
+            // If a review comparison failed, keep the confirmed queue usable. An empty
+            // partial answer still carries no number, so it cannot show a false zero.
+            let count = openSetComplete && (evidenceComplete || !identities.isEmpty) ? identities.count : nil
             return SlotReading(
-                count: openSetComplete ? identities.count : nil,
-                coverage: openSetComplete ? .known : .incomplete,
+                count: count,
+                coverage: complete ? .known : .incomplete,
                 countedIdentities: identities,
                 filterIdentities: identities,
                 hasSubFilter: true
@@ -1031,7 +1035,10 @@ enum SlotReadings {
             })
 
         case BuiltinViews.reviewRequestedID:
-            return certain(pullRequests.filter(\.needsMyReviewAttention))
+            let unresolved = pullRequests.contains {
+                $0.belongsToReviews && $0.state == .open && !$0.isDraft && $0.reviewAttention == .unknown
+            }
+            return certain(pullRequests.filter(\.needsMyReviewAttention), evidenceComplete: !unresolved)
 
         case BuiltinViews.readyID:
             // Ready counts every ready pull request and filters only those that have sat for more than a

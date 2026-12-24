@@ -62,6 +62,7 @@ enum UIUXFixtures {
                 pr.isDraft = false
                 pr.myLastReviewState = nil
                 pr.viewerReviewRequested = true
+                pr.reviewAttention = .needed
             }
             prs.append(pr)
         }
@@ -149,6 +150,8 @@ enum UIUXFixtures {
             myLastReviewAt: role == 1 && reviews[reviewIndex] != nil
                 ? now.addingTimeInterval(reviewIndex == 1 ? -30 : -86400) : nil,
             viewerReviewRequested: role == 1 && reviews[reviewIndex] == nil,
+            // The fixtures answer one initial request and one revised patch after Request Changes.
+            reviewAttention: role == 1 && (reviewIndex == 0 || reviewIndex == 2) ? .needed : .excluded,
             reviewRequestedAt: nil, myThreadsAllResolved: reviewIndex == 2,
             approvalCount: index % 4, changesRequestedCount: index % 4 == 1 ? 1 : 0,
             ciExtendedInfo: CIExtendedInfo(isRunning: status == .pending, workflows: [
