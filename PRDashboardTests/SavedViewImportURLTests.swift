@@ -274,6 +274,31 @@ final class SavedViewImportURLTests: XCTestCase {
         XCTAssertTrue(customViews(in: store).isEmpty, "cancelling must not write")
     }
 
+    func testImportIsNotAppliedWhileAnotherSettingsTabIsShowing() throws {
+        let store = try seedStore()
+        let navigation = navigation(for: store)
+        let model = viewsModel(store: store)
+        navigation.tab = .general
+        let request = navigation.requestViewImport(
+            profileID: "p1",
+            prefill: .search(query: "is:open", repository: "Kong/kong")
+        )
+
+        let outcome = SavedViewsImportHandler.handle(navigation, model: model, tab: navigation.tab)
+        XCTAssertEqual(outcome, .notOnProfiles)
+        XCTAssertNil(model.editor, "no hidden editor draft may be created on General")
+        XCTAssertFalse(model.hasUnsavedWork)
+        XCTAssertEqual(navigation.pendingViewImport, request, "the import waits until Profiles is showing")
+        XCTAssertTrue(customViews(in: store).isEmpty, "nothing was written")
+
+        navigation.tab = .profiles
+        XCTAssertEqual(
+            SavedViewsImportHandler.handle(navigation, model: model, tab: navigation.tab),
+            .applied(profileID: "p1")
+        )
+        XCTAssertEqual(model.editor?.query, "repo:Kong/kong is:open")
+    }
+
     func testSearchPrefillSavesOnlyAfterCommitAndSave() throws {
         let store = try seedStore()
         let navigation = navigation(for: store)

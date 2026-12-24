@@ -1060,6 +1060,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         promoteDockIcon()
 
         if settingsWindow == nil {
+            // Apply the requested tab before creating the window. A pending profile route (or a
+            // view import travelling with one) lands inside the new window's `onAppear`; writing
+            // this captured value afterwards would overwrite the tab the route just reached.
+            settingsNavigation.tab = tab
             let settingsView = SettingsView(
                 viewModel: viewModel,
                 onboardingManager: onboardingManager,
@@ -1245,9 +1249,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             window.isReleasedWhenClosed = false
             window.delegate = self
             settingsWindow = window
+        } else {
+            settingsNavigation.tab = tab
         }
 
-        settingsNavigation.tab = tab
         settingsWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }

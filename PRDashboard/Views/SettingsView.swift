@@ -390,6 +390,7 @@ enum RecommendedViewsApplyHandler {
 enum SavedViewsImportHandler {
     enum Outcome: Equatable {
         case noRequest
+        case notOnProfiles
         case waitingForDraft
         case applied(profileID: String)
         case profileMismatch(editingProfileID: String?)
@@ -407,8 +408,15 @@ enum SavedViewsImportHandler {
         String(localized: "Finish or cancel the view you are editing before importing another one.")
 
     @discardableResult
-    static func handle(_ navigation: SettingsNavigation, model: SettingsViewsModel?) -> Outcome {
+    static func handle(
+        _ navigation: SettingsNavigation,
+        model: SettingsViewsModel?,
+        tab: SettingsTab = .profiles
+    ) -> Outcome {
         guard let request = navigation.pendingViewImport else { return .noRequest }
+        // An editor opened while another page is showing would be an invisible draft holding the
+        // window's "Unsaved changes"; only the Profiles page applies the prefill.
+        guard tab == .profiles else { return .notOnProfiles }
         guard navigation.profileExists(request.profileID) else {
             navigation.cancelViewImport(request)
             model?.report(removedMessage)
@@ -1600,9 +1608,10 @@ struct SettingsContent: View {
     /// Views section) has landed. While a route is still waiting on the person, the request waits
     /// with it instead of landing on the wrong profile's draft.
     private func handlePendingViewImport() {
-        guard navigation.pendingViewImport != nil,
+        guard navigation.tab == .profiles,
+              navigation.pendingViewImport != nil,
               navigation.pendingProfileSettingsRoute == nil else { return }
-        SavedViewsImportHandler.handle(navigation, model: viewsModel)
+        SavedViewsImportHandler.handle(navigation, model: viewsModel, tab: navigation.tab)
     }
 
     private func showProfileSettingsRouteNotice(_ notice: String) {
