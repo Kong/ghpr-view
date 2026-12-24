@@ -350,6 +350,9 @@ struct IndexSnapshot: Codable, Equatable {
     /// legacy cache entries written before this field existed, which forces a
     /// one-time refetch.
     let hasBaseConflicts: Bool?
+    /// Replies on existing threads do not change the thread count. Track the comments
+    /// in the index's unresolved thread sample so a reply can invalidate cached detail.
+    var unresolvedReviewCommentTotal: Int? = nil
 }
 
 extension IndexSnapshot {
@@ -362,6 +365,7 @@ extension IndexSnapshot {
         case reviewTotal
         case unresolvedReviewThreadCount
         case hasBaseConflicts
+        case unresolvedReviewCommentTotal
     }
 
     private static let missingCIRollupStateSentinel = "__missing_ci_rollup_state__"
@@ -392,6 +396,7 @@ extension IndexSnapshot {
         // unequal to any freshly-built one (which always carries a concrete
         // Bool), forcing a one-time refetch so the conflict badge is correct.
         hasBaseConflicts = try c.decodeIfPresent(Bool.self, forKey: .hasBaseConflicts)
+        unresolvedReviewCommentTotal = try c.decodeIfPresent(Int.self, forKey: .unresolvedReviewCommentTotal)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -409,6 +414,7 @@ extension IndexSnapshot {
         try c.encode(reviewTotal, forKey: .reviewTotal)
         try c.encode(unresolvedReviewThreadCount, forKey: .unresolvedReviewThreadCount)
         try c.encodeIfPresent(hasBaseConflicts, forKey: .hasBaseConflicts)
+        try c.encodeIfPresent(unresolvedReviewCommentTotal, forKey: .unresolvedReviewCommentTotal)
     }
 }
 

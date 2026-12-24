@@ -7,15 +7,21 @@ struct ReviewThread: Identifiable, Codable {
     let path: String?
     let line: Int?
     let comments: [ReviewComment]
+    // GitHub returns only the first few comment bodies in the list response.
+    var lastCommentLogin: String? = nil
     // Overlay applied by PRManager from its persisted Set<String>; not encoded.
     var isRead: Bool = false
 
     enum CodingKeys: String, CodingKey {
-        case id, isResolved, isOutdated, path, line, comments
+        case id, isResolved, isOutdated, path, line, comments, lastCommentLogin
     }
 
     var latestComment: ReviewComment? {
         comments.last
+    }
+
+    var latestCommentAuthor: String? {
+        lastCommentLogin ?? latestComment?.author
     }
 
     var isUnresolved: Bool {

@@ -284,6 +284,28 @@ struct PullRequest: Identifiable, Codable, Equatable {
         checkSuccessCount + checkFailureCount + checkPendingCount
     }
 
+    /// Author work in the current PR round. Reading a comment does not answer it.
+    var needsMyAuthoredAttention: Bool {
+        guard category == .authored, state == .open else { return false }
+        if ciStatus == .failure || hasBaseConflicts || baseNeedsUpdate == true
+            || (changesRequestedCount ?? 0) > 0 {
+            return true
+        }
+        if reviewThreads.contains(where: { thread in
+            guard thread.isUnresolved, let speaker = thread.latestCommentAuthor else { return false }
+            return speaker.caseInsensitiveCompare(author) != .orderedSame
+        }) {
+            return true
+        }
+
+        // The PR conversation has no per-thread resolution. Its latest human speaker
+        // determines whether the author still owes a reply.
+        let latestComment = conversationComments.lazy
+            .filter { !PRActivityEngine.isBotLogin($0.author) }
+            .max { $0.createdAt < $1.createdAt }
+        return latestComment.map { $0.author.caseInsensitiveCompare(author) != .orderedSame } ?? false
+    }
+
     var unresolvedCount: Int {
         reviewThreads.lazy.filter(\.isUnresolved).count
     }

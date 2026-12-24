@@ -3342,6 +3342,27 @@ final class UpdateLogicTests: XCTestCase {
         XCTAssertFalse(cached.isUsable(against: freshSnapshot, now: now, ttl: PRDetailCache.ttl))
     }
 
+    func testCachedPRDetailInvalidatesAfterAReplyWithoutPRUpdate() throws {
+        let now = Date(timeIntervalSince1970: 1_713_666_108)
+        var snapshot = makeIndexSnapshot(updatedAt: now, reviewThreadTotal: 1, unresolvedReviewThreadCount: 1)
+        let legacy = CachedPRDetail(
+            prId: 1,
+            indexSnapshot: snapshot,
+            detail: makePullRequest(id: 1, number: 1, category: .authored),
+            detailFetchedAt: now
+        )
+        snapshot.unresolvedReviewCommentTotal = 5
+        XCTAssertFalse(legacy.isUsable(against: snapshot, now: now, ttl: PRDetailCache.ttl))
+
+        let persistedSnapshot = try JSONDecoder().decode(IndexSnapshot.self, from: JSONEncoder().encode(snapshot))
+        let cached = CachedPRDetail(
+            prId: 1, indexSnapshot: persistedSnapshot, detail: legacy.detail, detailFetchedAt: now
+        )
+        XCTAssertTrue(cached.isUsable(against: snapshot, now: now, ttl: PRDetailCache.ttl))
+        snapshot.unresolvedReviewCommentTotal = 6
+        XCTAssertFalse(cached.isUsable(against: snapshot, now: now, ttl: PRDetailCache.ttl))
+    }
+
     func testCachedPRDetailInvalidatesWhenBaseConflictsAppearWithoutPRUpdate() {
         let now = Date(timeIntervalSince1970: 1_713_666_108)
         // Base branch advanced into a conflict: none of the other index scalars

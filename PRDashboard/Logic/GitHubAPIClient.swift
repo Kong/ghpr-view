@@ -3353,6 +3353,7 @@ final class GitHubAPIClient: ObservableObject {
                     isOutdated
                     path
                     line
+                    latestReply: comments(last: 1) { nodes { author { login } } }
                     comments(first: 5) {
                         nodes {
                             id
@@ -4007,6 +4008,7 @@ final class GitHubAPIClient: ObservableObject {
                 id
                 isResolved
                 isOutdated
+                comments { totalCount }
             }
         }
         oldestReviewThreads: reviewThreads(first: 50) {
@@ -4015,6 +4017,7 @@ final class GitHubAPIClient: ObservableObject {
                 id
                 isResolved
                 isOutdated
+                comments { totalCount }
             }
         }
         comments {
@@ -4196,14 +4199,15 @@ final class GitHubAPIClient: ObservableObject {
             let oldestNodes = node.oldestReviewThreads?.nodes ?? []
             var seenThreadIds = Set<String>()
             var sampledUnresolved = 0
-            for threadNode in newestNodes where seenThreadIds.insert(threadNode.id).inserted {
-                if !threadNode.isResolved && !threadNode.isOutdated {
-                    sampledUnresolved += 1
-                }
-            }
-            for threadNode in oldestNodes where seenThreadIds.insert(threadNode.id).inserted {
-                if !threadNode.isResolved && !threadNode.isOutdated {
-                    sampledUnresolved += 1
+            var sampledCommentTotal = 0
+            var sampledCommentCountsKnown = true
+            for thread in newestNodes + oldestNodes where seenThreadIds.insert(thread.id).inserted {
+                guard !thread.isResolved, !thread.isOutdated else { continue }
+                sampledUnresolved += 1
+                if let count = thread.comments?.totalCount {
+                    sampledCommentTotal += count
+                } else {
+                    sampledCommentCountsKnown = false
                 }
             }
             // Base-branch conflicts surface when the base branch advances, which
@@ -4223,7 +4227,9 @@ final class GitHubAPIClient: ObservableObject {
                 commentTotal: node.comments?.totalCount ?? 0,
                 reviewTotal: node.reviews?.totalCount ?? 0,
                 unresolvedReviewThreadCount: sampledUnresolved,
-                hasBaseConflicts: hasBaseConflicts
+                hasBaseConflicts: hasBaseConflicts,
+                unresolvedReviewCommentTotal: sampledUnresolved > 0 && sampledCommentCountsKnown
+                    ? sampledCommentTotal : nil
             )
             // The raw JSON decides: a key that is there with `null` is an answer, a key that is
             // missing is not, and a response that errored on the field answered nothing at all.
@@ -4656,7 +4662,8 @@ final class GitHubAPIClient: ObservableObject {
                 isOutdated: thread.isOutdated,
                 path: thread.path,
                 line: thread.line,
-                comments: comments
+                comments: comments,
+                lastCommentLogin: thread.latestReply?.login
             )
         } ?? []
 
@@ -5360,6 +5367,7 @@ final class GitHubAPIClient: ObservableObject {
                             isOutdated
                             path
                             line
+                            latestReply: comments(last: 1) { nodes { author { login } } }
                             comments(first: 5) {
                                 nodes {
                                     id
@@ -5412,6 +5420,7 @@ final class GitHubAPIClient: ObservableObject {
                 let path: String?
                 let line: Int?
                 let comments: CommentsContainer
+                let latestReply: GraphQLReviewThreadLatestReply?
             }
             struct CommentsContainer: Decodable {
                 let nodes: [CommentNode]
@@ -5449,7 +5458,8 @@ final class GitHubAPIClient: ObservableObject {
                 isOutdated: node.isOutdated,
                 path: node.path,
                 line: node.line,
-                comments: comments
+                comments: comments,
+                lastCommentLogin: node.latestReply?.login
             )
         }
 
@@ -5631,7 +5641,8 @@ final class GitHubAPIClient: ObservableObject {
                 isOutdated: thread.isOutdated,
                 path: thread.path,
                 line: thread.line,
-                comments: comments
+                comments: comments,
+                lastCommentLogin: thread.latestReply?.login
             )
         } ?? []
 
@@ -6827,6 +6838,7 @@ struct IndexSearchResponse: Decodable {
         let id: String
         let isResolved: Bool
         let isOutdated: Bool
+        let comments: TotalCountContainer?
     }
 
     struct CommitsContainer: Decodable {
@@ -6845,6 +6857,22 @@ struct IndexSearchResponse: Decodable {
 
     struct StatusCheckRollup: Decodable {
         let state: String
+    }
+}
+
+struct GraphQLReviewThreadLatestReply: Decodable {
+    struct Comment: Decodable {
+        struct Author: Decodable {
+            let login: String
+        }
+
+        let author: Author?
+    }
+
+    let nodes: [Comment]
+
+    var login: String? {
+        nodes.first.map { $0.author?.login ?? "unknown" }
     }
 }
 
@@ -6937,6 +6965,7 @@ struct GraphQLResponse: Decodable {
         let path: String?
         let line: Int?
         let comments: CommentsContainer
+        let latestReply: GraphQLReviewThreadLatestReply?
     }
 
     struct CommentsContainer: Decodable {
@@ -7121,6 +7150,7 @@ private struct CombinedGraphQLResponse: Decodable {
         let path: String?
         let line: Int?
         let comments: CommentsContainer
+        let latestReply: GraphQLReviewThreadLatestReply?
     }
 
     struct CommentsContainer: Decodable {

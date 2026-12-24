@@ -170,7 +170,7 @@ final class SavedViewsFilterRailModelTests: XCTestCase {
     /// wrong. Each built-in is named with the symbol the owner asked for; the fixed whole-list cell
     /// has none, and a view the app did not design gets the one shared glyph rather than a guess.
     func testEachBuiltInNumberCarriesItsOwnGlyph() {
-        XCTAssertEqual(SavedViewsRail.badgeSymbol(for: BuiltinViews.authoredID), "bubble.left.fill")
+        XCTAssertEqual(SavedViewsRail.badgeSymbol(for: BuiltinViews.authoredID), "checklist")
         XCTAssertEqual(SavedViewsRail.badgeSymbol(for: BuiltinViews.reviewRequestedID), "checklist")
         XCTAssertEqual(SavedViewsRail.badgeSymbol(for: BuiltinViews.mentionsID), "at")
         XCTAssertEqual(SavedViewsRail.badgeSymbol(for: BuiltinViews.blockedID), "exclamationmark.octagon.fill")

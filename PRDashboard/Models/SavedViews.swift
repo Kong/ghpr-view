@@ -1028,11 +1028,7 @@ enum SlotReadings {
 
         switch id {
         case BuiltinViews.authoredID:
-            // The same judgement the panel already uses for its unread badge: my own pull request with an
-            // unreplied, unresolved thread. Reused rather than re-derived, so the two cannot drift.
-            return certain(pullRequests.filter { pr in
-                pr.category == .authored && pr.reviewThreads.contains(where: \.isUnreadUnresolved)
-            })
+            return certain(pullRequests.filter(\.needsMyAuthoredAttention))
 
         case BuiltinViews.reviewRequestedID:
             let unresolved = pullRequests.contains {
