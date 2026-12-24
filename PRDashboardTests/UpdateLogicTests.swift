@@ -5852,11 +5852,14 @@ final class ArchivedRepoFilterTests: XCTestCase {
         )
         let emptySearch = Data(#"{"data":{"search":{"nodes":[]}}}"#.utf8)
         let emptyDetail = Data(#"{"data":{"pr_0":null}}"#.utf8)
-        let patchHeader = "diff --git a/file b/file\n--- a/file\n+++ b/file\n"
+        let patchHeader = "diff --git a/file b/file\nindex abc..def 100644\n--- a/file\n+++ b/file\n"
         let oldPatch = patchHeader + "@@ -1 +1 @@\n-before\n+reviewed\n"
         let changedPatch = patchHeader + "@@ -1 +1 @@\n-before\n+updated\n"
+        let movedPatch = oldPatch.replacingOccurrences(of: "-1 +1", with: "-5 +5")
+        let rebasedPatch = movedPatch.replacingOccurrences(of: "abc..def", with: "aaa..bbb")
         let cases: [(oldStatus: Int, currentPatch: String, expected: ReviewAttention)] = [
-            (200, oldPatch.replacingOccurrences(of: "-1 +1", with: "-5 +5"), .excluded),
+            (200, rebasedPatch, .excluded),
+            (200, movedPatch, .needed),
             (200, changedPatch, .needed),
             (404, changedPatch, .unknown)
         ]
@@ -5867,6 +5870,8 @@ final class ArchivedRepoFilterTests: XCTestCase {
                 let status: Int
                 let data: Data
                 if url.path.contains("/compare/") {
+                    XCTAssertEqual(url.host, "example.test")
+                    XCTAssertTrue(url.path.hasPrefix("/api/v3/repos/"))
                     XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "application/vnd.github.diff")
                     XCTAssertTrue(["base123...old", "base123...abc123"].contains(url.lastPathComponent))
                     let isOld = url.lastPathComponent == "base123...old"
@@ -5888,7 +5893,10 @@ final class ArchivedRepoFilterTests: XCTestCase {
             defer { MockGitHubGraphQLURLProtocol.reset() }
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [MockGitHubGraphQLURLProtocol.self]
-            let client = GitHubAPIClient(token: "fake", session: URLSession(configuration: configuration))
+            let client = GitHubAPIClient(
+                token: "fake", graphQLEndpoint: "https://example.test/api/graphql",
+                session: URLSession(configuration: configuration)
+            )
 
             let refreshed = try await client.fetchIncremental(username: "testuser")
 
@@ -5898,7 +5906,7 @@ final class ArchivedRepoFilterTests: XCTestCase {
         }
     }
 
-    func testReviewDiffIgnoresRebaseOffsetsAndDetectsChangedBytesAndBinaryBlobs() throws {
+    func testReviewDiffDetectsRelocatedEditsChangedBytesAndBinaryBlobs() throws {
         let before = """
         diff --git a/file b/file
         index 123..456 100644
@@ -5910,18 +5918,22 @@ final class ArchivedRepoFilterTests: XCTestCase {
         +after
 
         """
-        let rebased = before.replacingOccurrences(of: "123..456", with: "789..abc")
-            .replacingOccurrences(of: "-1,2 +1,2", with: "-12,2 +12,2")
+        func diff(_ value: String) throws -> GitHubAPIClient.ReviewDiff {
+            try XCTUnwrap(GitHubAPIClient.parseReviewDiff(Data(value.utf8)))
+        }
+
+        let moved = before.replacingOccurrences(of: "-1,2 +1,2", with: "-12,2 +12,2")
+        let rebased = moved.replacingOccurrences(of: "123..456", with: "789..abc")
         let updated = rebased.replacingOccurrences(of: "+after", with: "+after ")
-        let normalized = try XCTUnwrap(GitHubAPIClient.normalizedReviewDiff(Data(before.utf8)))
-        XCTAssertEqual(normalized, GitHubAPIClient.normalizedReviewDiff(Data(rebased.utf8)))
-        XCTAssertNotEqual(normalized, GitHubAPIClient.normalizedReviewDiff(Data(updated.utf8)))
-        XCTAssertNil(GitHubAPIClient.normalizedReviewDiff(Data(before.replacingOccurrences(of: "+after\n", with: "").utf8)))
+        let reviewed = try diff(before)
+        XCTAssertFalse(try reviewed.differs(from: diff(rebased)))
+        XCTAssertTrue(try reviewed.differs(from: diff(moved)), "An edit moved within the same file contents")
+        XCTAssertTrue(try reviewed.differs(from: diff(updated)))
+        XCTAssertNil(GitHubAPIClient.parseReviewDiff(Data(before.replacingOccurrences(of: "+after\n", with: "").utf8)))
 
         let binary = "diff --git a/image b/image\nindex old..new 100644\nBinary files a/image and b/image differ\n"
         let changedBinary = binary.replacingOccurrences(of: "old..new", with: "old..another")
-        XCTAssertNotEqual(GitHubAPIClient.normalizedReviewDiff(Data(binary.utf8)),
-                          GitHubAPIClient.normalizedReviewDiff(Data(changedBinary.utf8)))
+        XCTAssertTrue(try diff(binary).differs(from: diff(changedBinary)))
     }
 
     func testReviewPlaceholderDoesNotReuseCommitFromEarlierReview() throws {

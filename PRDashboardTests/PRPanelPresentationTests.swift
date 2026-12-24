@@ -107,6 +107,19 @@ final class PRPanelPresentationTests: XCTestCase {
         XCTAssertEqual(filtered.reviewAttentionCount, 2, "Search narrows rows without changing the badge")
     }
 
+    func testCIRefreshNeedsFreshReviewEvidenceOnlyWhenTheHeadChanges() {
+        var pr = makePR(1, category: .reviewRequest)
+        pr.headCommitOid = "first-head"
+        pr.reviewAttention = .needed
+
+        pr.headCommitOid = "first-head"
+        XCTAssertTrue(pr.needsMyReviewAttention)
+
+        pr.headCommitOid = "next-head"
+        XCTAssertEqual(pr.reviewAttention, .unknown)
+        XCTAssertFalse(pr.needsMyReviewAttention)
+    }
+
     func testReviewAttentionRequiresADirectRequestOrChangedRequestedWork() {
         func decision(
             requested: Bool?,

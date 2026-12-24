@@ -210,7 +210,14 @@ struct PullRequest: Identifiable, Codable, Equatable {
     let body: String?
     let conversationComments: [IssueCommentSummary]
     var lastCommitAt: Date?
-    var headCommitOid: String?
+    var headCommitOid: String? {
+        didSet {
+            // CI and hover refreshes can discover a new head without review evidence.
+            if headCommitOid != oldValue && belongsToReviews {
+                reviewAttention = .unknown
+            }
+        }
+    }
     var baseRefName: String? = nil
     var headRefName: String? = nil
     var baseNeedsUpdate: Bool? = nil

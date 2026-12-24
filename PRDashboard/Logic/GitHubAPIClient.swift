@@ -2702,14 +2702,18 @@ final class GitHubAPIClient: ObservableObject {
         }
     }
 
-    static func compareURL(owner: String, repo: String, base: String, head: String) -> URL? {
+    static func compareURL(
+        owner: String, repo: String, base: String, head: String,
+        serviceURL: URL = URL(string: "https://api.github.com")!
+    ) -> URL? {
         let comparePath = "\(base)...\(head)"
         var allowedCharacters = CharacterSet.urlPathAllowed
         allowedCharacters.remove(charactersIn: "/")
         guard let encodedComparePath = comparePath.addingPercentEncoding(withAllowedCharacters: allowedCharacters) else {
             return nil
         }
-        return URL(string: "https://api.github.com/repos/\(owner)/\(repo)/compare/\(encodedComparePath)")
+        return URL(string: "repos/\(owner)/\(repo)/compare/\(encodedComparePath)",
+                   relativeTo: serviceURL.appendingPathComponent("", isDirectory: true))?.absoluteURL
     }
 
     private func fetchReviewAttention(for indexed: [IndexedPR]) async throws -> [Int: ReviewAttention] {
@@ -2739,48 +2743,75 @@ final class GitHubAPIClient: ObservableObject {
     }
 
     private func didReviewDiffChange(_ pr: IndexedPR) async throws -> Bool? {
+        let serviceURL = monitorRESTBaseURL
         guard let base = pr.baseRefOid, let head = pr.snapshot.headOid,
               let reviewed = pr.viewerReviews?.latest?.commit?.oid,
-              let oldURL = Self.compareURL(owner: pr.repositoryOwner, repo: pr.repositoryName, base: base, head: reviewed),
-              let newURL = Self.compareURL(owner: pr.repositoryOwner, repo: pr.repositoryName, base: base, head: head)
+              let oldURL = Self.compareURL(
+                  owner: pr.repositoryOwner, repo: pr.repositoryName, base: base, head: reviewed, serviceURL: serviceURL
+              ),
+              let newURL = Self.compareURL(
+                  owner: pr.repositoryOwner, repo: pr.repositoryName, base: base, head: head, serviceURL: serviceURL
+              )
         else { return nil }
 
-        let key = "\(pr.repositoryOwner)/\(pr.repositoryName):\(base):\(reviewed):\(head)" as NSString
+        let key = "\(oldURL.absoluteString):\(head)" as NSString
         if let result = reviewDiffResults.object(forKey: key) { return result.boolValue }
 
         async let oldDiff = fetchREST(oldURL, accept: "application/vnd.github.diff")
         async let newDiff = fetchREST(newURL, accept: "application/vnd.github.diff")
         let (oldResponse, newResponse) = try await (oldDiff, newDiff)
         guard oldResponse.1.statusCode == 200, newResponse.1.statusCode == 200,
-              let oldPatch = Self.normalizedReviewDiff(oldResponse.0),
-              let newPatch = Self.normalizedReviewDiff(newResponse.0)
+              let oldPatch = Self.parseReviewDiff(oldResponse.0),
+              let newPatch = Self.parseReviewDiff(newResponse.0)
         else { return nil }
 
-        let changed = oldPatch != newPatch
+        let changed = oldPatch.differs(from: newPatch)
         reviewDiffResults.setObject(NSNumber(value: changed), forKey: key)
         return changed
     }
 
-    /// Compare GitHub's three-dot patches against one immutable base. A rebase can move hunks
-    /// and change blob IDs without changing the patch. Keep paths, modes, context and changed
-    /// bytes, and keep blob IDs when GitHub represents a binary change only by its IDs.
-    static func normalizedReviewDiff(_ data: Data) -> Data? {
-        guard !data.isEmpty else { return Data() }
+    struct ReviewDiff {
+        struct HunkLocation {
+            let oldBlob: Substring
+            let start: Int
+        }
+
+        let patch: Data
+        let locations: [HunkLocation]
+
+        func differs(from other: Self) -> Bool {
+            if patch != other.patch { return true }
+            // On the same file contents, equal-looking hunks at distinct offsets are
+            // distinct edits. A rebase onto a changed file can shift the same hunk.
+            return zip(locations, other.locations).contains { previous, current in
+                previous.oldBlob == current.oldBlob && previous.start != current.start
+            }
+        }
+    }
+
+    /// Compare GitHub's three-dot patches against one immutable base. Keep paths, modes,
+    /// context and changed bytes, and keep blob IDs for binary changes.
+    static func parseReviewDiff(_ data: Data) -> ReviewDiff? {
+        guard !data.isEmpty else { return ReviewDiff(patch: Data(), locations: []) }
         guard data.last == 0x0A, let diff = String(data: data, encoding: .utf8),
               diff.hasPrefix("diff --git ") else { return nil }
 
         var normalized: [String] = []
         var indexLine: String?
+        var oldBlob: Substring?
+        var locations: [ReviewDiff.HunkLocation] = []
         var hunk: (old: Int, new: Int)?
         for line in diff.components(separatedBy: "\n").dropLast() {
             if line.hasPrefix("@@ ") {
                 guard hunk == nil else { return nil }
                 let ranges = line.split(separator: " ", maxSplits: 4)
                 guard ranges.count >= 4, ranges[3] == "@@",
-                      let old = reviewDiffRangeLength(ranges[1], prefix: "-"),
-                      let new = reviewDiffRangeLength(ranges[2], prefix: "+")
+                      let oldBlob,
+                      let old = reviewDiffRange(ranges[1], prefix: "-"),
+                      let new = reviewDiffRange(ranges[2], prefix: "+")
                 else { return nil }
-                hunk = old == 0 && new == 0 ? nil : (old, new)
+                locations.append(.init(oldBlob: oldBlob, start: old.start))
+                hunk = old.length == 0 && new.length == 0 ? nil : (old.length, new.length)
                 normalized.append("@@")
                 continue
             }
@@ -2796,10 +2827,12 @@ final class GitHubAPIClient: ObservableObject {
                 hunk = old == 0 && new == 0 ? nil : (old, new)
             } else if line.hasPrefix("diff --git ") {
                 indexLine = nil
+                oldBlob = nil
             } else if line.hasPrefix("index ") {
                 indexLine = line
                 // The mode is meaningful even though the text blob IDs can differ after a rebase.
                 let fields = line.split(separator: " ")
+                if fields.count >= 2 { oldBlob = fields[1].prefix(while: { $0 != "." }) }
                 if fields.count == 3 { normalized.append("mode \(fields[2])") }
                 continue
             } else if line.hasPrefix("Binary files ") || line == "GIT binary patch" {
@@ -2809,17 +2842,17 @@ final class GitHubAPIClient: ObservableObject {
             normalized.append(line)
         }
         guard hunk == nil else { return nil }
-        return Data(normalized.joined(separator: "\n").utf8)
+        return ReviewDiff(patch: Data(normalized.joined(separator: "\n").utf8), locations: locations)
     }
 
-    private static func reviewDiffRangeLength(_ range: Substring, prefix: Character) -> Int? {
+    private static func reviewDiffRange(_ range: Substring, prefix: Character) -> (start: Int, length: Int)? {
         guard range.first == prefix else { return nil }
         let parts = range.dropFirst().split(separator: ",", omittingEmptySubsequences: false)
         guard parts.count == 1 || parts.count == 2,
               let start = parts.first.flatMap({ Int($0) }), start >= 0 else { return nil }
-        guard parts.count == 2 else { return 1 }
+        guard parts.count == 2 else { return (start, 1) }
         guard let length = Int(parts[1]), length >= 0 else { return nil }
-        return length
+        return (start, length)
     }
 
     /// Fetches additional CI contexts for a commit when pagination is needed
