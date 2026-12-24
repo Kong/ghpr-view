@@ -1519,6 +1519,9 @@ final class SlotReadingsTests: XCTestCase {
         category: PRCategory = .mentioned,
         unreadThread: Bool = false,
         needsReview: Bool = false,
+        state: PRState = .open,
+        hasBaseConflicts: Bool = false,
+        conversationComments: [IssueCommentSummary] = [],
         updatedAt: Date = Date(timeIntervalSince1970: 1_700_000_000)
     ) -> PullRequest {
         let threads: [ReviewThread] = unreadThread
@@ -1531,10 +1534,10 @@ final class SlotReadingsTests: XCTestCase {
             id: number, number: number, title: "PR \(number)", author: "tester", authorAvatarURL: nil,
             repositoryOwner: "owner", repositoryName: "repo",
             url: URL(string: "https://github.com/owner/repo/pull/\(number)")!,
-            state: .open, isDraft: false,
+            state: state, isDraft: false,
             createdAt: updatedAt.addingTimeInterval(-3600), updatedAt: updatedAt, mergedAt: nil,
-            body: nil, conversationComments: [], lastCommitAt: updatedAt, headCommitOid: "abc",
-            reviewThreads: threads, category: category, hasBaseConflicts: false,
+            body: nil, conversationComments: conversationComments, lastCommitAt: updatedAt, headCommitOid: "abc",
+            reviewThreads: threads, category: category, hasBaseConflicts: hasBaseConflicts,
             ciStatus: .success, checkSuccessCount: 1, checkFailureCount: 0, checkPendingCount: 0,
             githubCIState: "SUCCESS", myLastReviewState: nil, myLastReviewAt: nil,
             reviewAttention: needsReview ? .needed : .excluded,
@@ -1580,16 +1583,113 @@ final class SlotReadingsTests: XCTestCase {
         XCTAssertEqual(all?.coverage, .incomplete)
     }
 
-    func testMyPRsUsesThePanelsUnreadJudgement() {
+    func testMyPRsCountsAndFiltersDistinctAuthoredPRsThatNeedAction() {
+        var ciFailed = pr(1, category: .authored, unreadThread: true)
+        ciFailed.ciStatus = .failure
+        var readThread = pr(2, category: .authored, unreadThread: true)
+        readThread.reviewThreads[0].isRead = true
+        let conflict = pr(3, category: .authored, hasBaseConflicts: true)
+        var changesRequested = pr(4, category: .authored)
+        changesRequested.changesRequestedCount = 1
+        var assigned = pr(5, category: .assigned, unreadThread: true)
+        assigned.ciStatus = .failure
+        var pending = pr(6, category: .authored)
+        pending.ciStatus = .pending
+        let closed = pr(7, category: .authored, unreadThread: true, state: .closed)
+
         let readings = SlotReadings.readings(
             slots: bar,
-            pullRequests: [pr(1, category: .authored, unreadThread: true),
-                           pr(2, category: .authored),
-                           pr(3, category: .mentioned, unreadThread: true)],
+            pullRequests: [ciFailed, ciFailed, readThread, conflict, changesRequested, assigned, pending, closed],
             openSetComplete: true
         )
-        XCTAssertEqual(readings[BuiltinViews.authoredID]?.count, 1,
-                       "only my own pull request with an unread unresolved thread counts")
+        let myPRs = readings[BuiltinViews.authoredID]
+        let expected = Set((1...4).map { PullRequestIdentity(repository: "owner/repo", number: $0) })
+        XCTAssertEqual(myPRs?.count, 4)
+        XCTAssertEqual(myPRs?.countedIdentities, expected)
+        XCTAssertEqual(myPRs?.filterIdentities, expected)
+    }
+
+    func testMyPRsFollowsTheLatestReplyEvenWhenAThreadWasRead() {
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let firstPage = [
+            ReviewComment(id: "c1", author: "reviewer", body: "Please check", createdAt: date),
+            ReviewComment(id: "c2", author: "Tester", body: "Checked", createdAt: date.addingTimeInterval(1))
+        ]
+        var authored = pr(1, category: .authored)
+        authored.reviewThreads = [
+            ReviewThread(id: "answered", isResolved: false, isOutdated: false, path: nil, line: nil,
+                         comments: firstPage, isRead: true),
+            ReviewThread(id: "resolved", isResolved: true, isOutdated: false, path: nil, line: nil,
+                         comments: firstPage, lastCommentLogin: "reviewer"),
+            ReviewThread(id: "outdated", isResolved: false, isOutdated: true, path: nil, line: nil,
+                         comments: firstPage, lastCommentLogin: "reviewer")
+        ]
+        XCTAssertFalse(authored.needsMyAuthoredAttention, "An author's reply hands the thread back to the reviewer")
+
+        authored.reviewThreads[0].lastCommentLogin = "reviewer"
+        XCTAssertTrue(authored.needsMyAuthoredAttention, "A new reply past the fetched comment bodies restores action")
+        XCTAssertEqual(authored.unreadUnresolvedCount, 0, "Action and local read state are independent")
+
+        authored.reviewThreads[0].lastCommentLogin = "TESTER"
+        XCTAssertFalse(authored.needsMyAuthoredAttention)
+    }
+
+    func testMyPRsReadsTheLatestReplyFromGitHubWithoutReplacingTheCommentBodies() throws {
+        let json = """
+        {
+          "number": 11, "databaseId": 1101, "title": "Fix the thing",
+          "url": "https://github.com/owner/repo/pull/11", "state": "OPEN", "isDraft": false,
+          "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-02T00:00:00Z",
+          "author": {"login": "tester"}, "repository": {"owner": {"login": "owner"}, "name": "repo"},
+          "reviewThreads": {"nodes": [{
+            "id": "T1", "isResolved": false, "isOutdated": false,
+            "comments": {"nodes": [{
+              "id": "C5", "author": {"login": "tester"}, "body": "Fixed", "createdAt": "2026-12-01T12:00:00Z"
+            }]},
+            "latestReply": {"nodes": [{"author": {"login": "reviewer"}}]}
+          }]}
+        }
+        """
+        let node = try JSONDecoder.githubDecoder.decode(GraphQLResponse.PRNode.self, from: Data(json.utf8))
+        var authored = try XCTUnwrap(GitHubAPIClient.makeSearchPullRequest(
+            from: node, category: .authored, excludeFilter: ""
+        ))
+        authored.reviewThreads[0].isRead = true
+        XCTAssertEqual(authored.reviewThreads[0].latestComment?.body, "Fixed")
+        XCTAssertTrue(authored.needsMyAuthoredAttention)
+    }
+
+    func testMyPRsConversationUsesTheLatestHumanSpeaker() {
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let question = IssueCommentSummary(id: "c1", author: "reviewer", body: "Can you check?",
+                                           createdAt: date)
+        let reply = IssueCommentSummary(id: "c2", author: "tester", body: "Checked",
+                                        createdAt: date.addingTimeInterval(1))
+        let bot = IssueCommentSummary(id: "c3", author: "ci[bot]", body: "Status updated",
+                                      createdAt: date.addingTimeInterval(2))
+        XCTAssertTrue(pr(1, category: .authored, conversationComments: [question, bot]).needsMyAuthoredAttention)
+        XCTAssertFalse(pr(1, category: .authored, conversationComments: [reply, bot, question]).needsMyAuthoredAttention)
+    }
+
+    func testMyPRsKeepsConfirmedActionWhenEarlierConversationCannotBeRead() {
+        var unknown = pr(1, category: .authored)
+        unknown.earlierConversation = .unavailable
+        let pending = SlotReadings.readings(slots: bar, pullRequests: [unknown], openSetComplete: true)
+        XCTAssertNil(pending[BuiltinViews.authoredID]?.count)
+        XCTAssertEqual(pending[BuiltinViews.authoredID]?.coverage, .incomplete)
+
+        let conflict = pr(2, category: .authored, hasBaseConflicts: true)
+        let partial = SlotReadings.readings(slots: bar, pullRequests: [unknown, conflict], openSetComplete: true)
+        XCTAssertEqual(partial[BuiltinViews.authoredID]?.count, 1)
+        XCTAssertEqual(partial[BuiltinViews.authoredID]?.coverage, .incomplete)
+        XCTAssertEqual(partial[BuiltinViews.authoredID]?.filterIdentities, [
+            PullRequestIdentity(repository: "owner/repo", number: 2)
+        ])
+
+        unknown.earlierConversation = .speaker("reviewer")
+        let complete = SlotReadings.readings(slots: bar, pullRequests: [unknown, conflict], openSetComplete: true)
+        XCTAssertEqual(complete[BuiltinViews.authoredID]?.count, 2)
+        XCTAssertEqual(complete[BuiltinViews.authoredID]?.coverage, .known)
     }
 
     func testReviewsCountsAndFiltersTheSamePRsAndPreservesUnknownEvidence() {

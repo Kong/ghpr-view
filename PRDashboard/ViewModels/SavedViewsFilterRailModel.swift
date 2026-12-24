@@ -53,9 +53,7 @@ enum SavedViewsRail {
     static func badgeSymbol(for viewID: String) -> String? {
         switch viewID {
         case PinnedSlots.allID: return nil
-        // The native pair from the panel's category badges: unread is a speech bubble, attention
-        // is a checklist (`PRPanelView.swift:496`).
-        case BuiltinViews.authoredID: return "bubble.left.fill"
+        case BuiltinViews.authoredID: return "checklist"
         // The review tab's own glyph, from the panel's category badges (PR #28,
         // `PRPanelView.swift:496`): the badge says "checklist" for attention, not the tab's `eye`.
         case BuiltinViews.reviewRequestedID: return "checklist"
