@@ -3345,12 +3345,12 @@ final class UpdateLogicTests: XCTestCase {
     func testCachedPRDetailInvalidatesAfterAReplyWithoutPRUpdate() throws {
         let now = Date(timeIntervalSince1970: 1_713_666_108)
         var snapshot = makeIndexSnapshot(updatedAt: now, reviewThreadTotal: 1, unresolvedReviewThreadCount: 1)
-        let legacy = CachedPRDetail(
-            prId: 1,
-            indexSnapshot: snapshot,
-            detail: makePullRequest(id: 1, number: 1, category: .authored),
-            detailFetchedAt: now
-        )
+        var detail = makePullRequest(id: 1, number: 1, category: .authored)
+        detail.graphqlNodeId = "PR_1"
+        detail.baseRefName = "main"
+        detail.headRefName = "feature"
+        let legacy = CachedPRDetail(prId: 1, indexSnapshot: snapshot, detail: detail, detailFetchedAt: now)
+        XCTAssertFalse(legacy.isUsable(against: snapshot, now: now, ttl: PRDetailCache.ttl))
         snapshot.unresolvedReviewCommentTotal = 5
         XCTAssertFalse(legacy.isUsable(against: snapshot, now: now, ttl: PRDetailCache.ttl))
 
@@ -3361,6 +3361,60 @@ final class UpdateLogicTests: XCTestCase {
         XCTAssertTrue(cached.isUsable(against: snapshot, now: now, ttl: PRDetailCache.ttl))
         snapshot.unresolvedReviewCommentTotal = 6
         XCTAssertFalse(cached.isUsable(against: snapshot, now: now, ttl: PRDetailCache.ttl))
+    }
+
+    func testAuthoredDetailRetriesUnavailableConversationAndPreservesARecoveredSpeaker() {
+        let now = Date(timeIntervalSince1970: 1_713_666_108)
+        let snapshot = makeIndexSnapshot(updatedAt: now)
+        var detail = makePullRequest(id: 1, number: 1, category: .authored)
+        detail.graphqlNodeId = "PR_1"
+        detail.baseRefName = "main"
+        detail.headRefName = "feature"
+        detail.earlierConversation = .unavailable
+        let incomplete = CachedPRDetail(prId: 1, indexSnapshot: snapshot, detail: detail, detailFetchedAt: now)
+        XCTAssertFalse(incomplete.isUsable(against: snapshot, now: now, ttl: PRDetailCache.ttl))
+
+        detail.earlierConversation = .speaker("reviewer")
+        let recovered = CachedPRDetail(prId: 1, indexSnapshot: snapshot, detail: detail, detailFetchedAt: now)
+        XCTAssertTrue(recovered.isUsable(against: snapshot, now: now, ttl: PRDetailCache.ttl))
+        let indexed = makeIndexedPR(id: 1, number: 1, baseNeedsUpdate: nil)
+        let placeholder = indexed.placeholderPullRequest(using: recovered.detail)
+        XCTAssertEqual(placeholder.latestHumanConversationLogin, "reviewer")
+        XCTAssertTrue(placeholder.needsMyAuthoredAttention)
+    }
+
+    func testEarlierConversationFindsAHumanPastAnotherBotOnlyPage() async throws {
+        MockGitHubGraphQLURLProtocol.reset { request in
+            let query = try XCTUnwrap(Self.graphQLQuery(from: request))
+            XCTAssertTrue(query.contains("node(id: \"PR_1\")"))
+            let isFirstPage = query.contains("before: \"recent\"")
+            if !isFirstPage {
+                XCTAssertTrue(query.contains("before: \"earlier\""))
+            }
+            let data = Self.graphQLData([
+                "data": [
+                    "node": [
+                        "comments": [
+                            "nodes": [[
+                                "id": isFirstPage ? "bot-comment" : "human-comment",
+                                "author": ["login": isFirstPage ? "ci[bot]" : "reviewer"],
+                                "createdAt": isFirstPage ? "2026-12-24T02:00:00Z" : "2026-12-24T01:00:00Z"
+                            ]],
+                            "pageInfo": [
+                                "hasPreviousPage": isFirstPage,
+                                "startCursor": "earlier"
+                            ]
+                        ]
+                    ]
+                ]
+            ])
+            return (Self.httpResponse(for: request, statusCode: 200), data)
+        }
+        defer { MockGitHubGraphQLURLProtocol.reset() }
+
+        let speaker = try await makeGraphQLClient().fetchEarlierConversationFeedback(nodeID: "PR_1", before: "recent")
+        XCTAssertEqual(speaker, .speaker("reviewer"))
+        XCTAssertEqual(MockGitHubGraphQLURLProtocol.requestedQueries.count, 2)
     }
 
     func testCachedPRDetailInvalidatesWhenBaseConflictsAppearWithoutPRUpdate() {

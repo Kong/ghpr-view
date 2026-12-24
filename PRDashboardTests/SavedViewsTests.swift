@@ -1671,6 +1671,27 @@ final class SlotReadingsTests: XCTestCase {
         XCTAssertFalse(pr(1, category: .authored, conversationComments: [reply, bot, question]).needsMyAuthoredAttention)
     }
 
+    func testMyPRsKeepsConfirmedActionWhenEarlierConversationCannotBeRead() {
+        var unknown = pr(1, category: .authored)
+        unknown.earlierConversation = .unavailable
+        let pending = SlotReadings.readings(slots: bar, pullRequests: [unknown], openSetComplete: true)
+        XCTAssertNil(pending[BuiltinViews.authoredID]?.count)
+        XCTAssertEqual(pending[BuiltinViews.authoredID]?.coverage, .incomplete)
+
+        let conflict = pr(2, category: .authored, hasBaseConflicts: true)
+        let partial = SlotReadings.readings(slots: bar, pullRequests: [unknown, conflict], openSetComplete: true)
+        XCTAssertEqual(partial[BuiltinViews.authoredID]?.count, 1)
+        XCTAssertEqual(partial[BuiltinViews.authoredID]?.coverage, .incomplete)
+        XCTAssertEqual(partial[BuiltinViews.authoredID]?.filterIdentities, [
+            PullRequestIdentity(repository: "owner/repo", number: 2)
+        ])
+
+        unknown.earlierConversation = .speaker("reviewer")
+        let complete = SlotReadings.readings(slots: bar, pullRequests: [unknown, conflict], openSetComplete: true)
+        XCTAssertEqual(complete[BuiltinViews.authoredID]?.count, 2)
+        XCTAssertEqual(complete[BuiltinViews.authoredID]?.coverage, .known)
+    }
+
     func testReviewsCountsAndFiltersTheSamePRsAndPreservesUnknownEvidence() {
         var assigned = pr(3, category: .assigned, needsReview: true)
         assigned.isAlsoInReviews = true

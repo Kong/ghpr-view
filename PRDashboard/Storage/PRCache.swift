@@ -488,6 +488,12 @@ struct CachedPRDetail: Codable {
         guard ciContextParserVersion == Self.currentCIContextParserVersion else { return false }
         guard reviewAuthorPayloadVersion == Self.currentReviewAuthorPayloadVersion else { return false }
         guard indexSnapshot == snapshot else { return false }
+        if detail.category == .authored, detail.state == .open {
+            guard snapshot.reviewThreadTotal == 0 || snapshot.unresolvedReviewCommentTotal != nil else {
+                return false
+            }
+            guard !detail.earlierConversationNeedsRead else { return false }
+        }
         guard now.timeIntervalSince(detailFetchedAt) < ttl else { return false }
         guard detail.hasHoverDetailMetadata else { return false }
         return !detail.ciIsInFlight

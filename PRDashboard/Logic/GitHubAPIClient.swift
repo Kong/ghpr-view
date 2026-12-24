@@ -210,7 +210,8 @@ struct IndexedPR {
                     ? nil
                     : (githubMilestone ?? existing?.githubMilestone ?? visible?.githubMilestone)),
             milestoneEvidence: milestoneEvidence,
-            jiraProjectKey: existing?.jiraProjectKey ?? visible?.jiraProjectKey
+            jiraProjectKey: existing?.jiraProjectKey ?? visible?.jiraProjectKey,
+            earlierConversation: existing?.earlierConversation ?? visible?.earlierConversation
         )
     }
 
@@ -2258,6 +2259,7 @@ final class GitHubAPIClient: ObservableObject {
         updated.githubMilestone = old.githubMilestone
         updated.milestoneEvidence = old.milestoneEvidence
         updated.jiraProjectKey = old.jiraProjectKey
+        updated.earlierConversation = old.earlierConversation
         return updated
     }
     func validateToken() async throws -> Bool {
@@ -3300,7 +3302,8 @@ final class GitHubAPIClient: ObservableObject {
         """ : ""
         let bodySection = includeMentionBodies ? """
             body
-            comments(last: 20) {
+            comments(last: \(PullRequest.conversationCommentSampleSize)) {
+                pageInfo { hasPreviousPage startCursor }
                 nodes {
                     id
                     author {
@@ -4192,9 +4195,8 @@ final class GitHubAPIClient: ObservableObject {
             let reviewNode = !isMerged && category != .authored ? reviewNodes[databaseId] : nil
             let reviewHeadMatches = reviewNode?.commits?.nodes.first?.commit.oid == lastCommit?.oid
             let directRequest = reviewNode?.viewerReviewRequests?.includes(usernameLower)
-            // Sampled from the first 50 and last 50 threads; for PRs with
-            // more, resolution changes on the middle slice rely on the TTL
-            // to eventually refresh.
+            // The first and last 50 threads can overlap. Only full coverage provides
+            // a reply-count fingerprint that lets an authored PR reuse its detail.
             let newestNodes = node.reviewThreads?.nodes ?? []
             let oldestNodes = node.oldestReviewThreads?.nodes ?? []
             var seenThreadIds = Set<String>()
@@ -4219,17 +4221,19 @@ final class GitHubAPIClient: ObservableObject {
                 mergeable: node.mergeable,
                 mergeStateStatus: node.mergeStateStatus
             )
+            let reviewThreadTotal = node.reviewThreads?.totalCount ?? 0
+            let completeReplyCounts = reviewThreadTotal > 0
+                && seenThreadIds.count == reviewThreadTotal && sampledCommentCountsKnown
             let snapshot = IndexSnapshot(
                 updatedAt: node.updatedAt,
                 headOid: lastCommit?.oid,
                 ciRollupState: lastCommit?.statusCheckRollup?.state.uppercased(),
-                reviewThreadTotal: node.reviewThreads?.totalCount ?? 0,
+                reviewThreadTotal: reviewThreadTotal,
                 commentTotal: node.comments?.totalCount ?? 0,
                 reviewTotal: node.reviews?.totalCount ?? 0,
                 unresolvedReviewThreadCount: sampledUnresolved,
                 hasBaseConflicts: hasBaseConflicts,
-                unresolvedReviewCommentTotal: sampledUnresolved > 0 && sampledCommentCountsKnown
-                    ? sampledCommentTotal : nil
+                unresolvedReviewCommentTotal: completeReplyCounts ? sampledCommentTotal : nil
             )
             // The raw JSON decides: a key that is there with `null` is an answer, a key that is
             // missing is not, and a response that errored on the field answered nothing at all.
@@ -4959,7 +4963,7 @@ final class GitHubAPIClient: ObservableObject {
         for node in response.data.nodes {
             guard let dbId = node.databaseId,
                   let resolvedCategory = categoryByID[dbId] else { continue }
-            if let pr = makeFullPullRequest(
+            if var pr = makeFullPullRequest(
                 from: node,
                 category: resolvedCategory,
                 username: username,
@@ -4970,6 +4974,23 @@ final class GitHubAPIClient: ObservableObject {
                 milestoneEvidence: milestoneByID[dbId],
                 milestoneRejected: milestoneRejected
             ) {
+                if pr.category == .authored, pr.state == .open,
+                   pr.latestHumanConversationLogin == nil,
+                   let pageInfo = node.comments?.pageInfo {
+                    pr.earlierConversation = .noHumanComment
+                    if pageInfo.hasPreviousPage {
+                        pr.earlierConversation = .unavailable
+                        if let nodeID = pr.graphqlNodeId, let cursor = pageInfo.startCursor {
+                            do {
+                                pr.earlierConversation = try await fetchEarlierConversationFeedback(
+                                    nodeID: nodeID, before: cursor
+                                )
+                            } catch {
+                                logger.warning("Could not read earlier PR conversation for #\(pr.number): \(error.localizedDescription)")
+                            }
+                        }
+                    }
+                }
                 parsed[dbId] = pr
             }
         }
@@ -5352,6 +5373,55 @@ final class GitHubAPIClient: ObservableObject {
         let threads: [ReviewThread]
         let hasPreviousPage: Bool
         let startCursor: String?
+    }
+
+    /// The inline list keeps its latest comment bodies. Older pages only provide the latest
+    /// human speaker when the visible tail consists entirely of automated comments.
+    func fetchEarlierConversationFeedback(nodeID: String, before startCursor: String) async throws -> EarlierPRConversation {
+        struct Response: Decodable {
+            struct DataContainer: Decodable {
+                struct Node: Decodable {
+                    let comments: CombinedGraphQLResponse.IssueCommentsContainer?
+                }
+
+                let node: Node?
+            }
+
+            let data: DataContainer
+        }
+
+        var cursor = startCursor
+        var visitedCursors = Set<String>()
+        while visitedCursors.insert(cursor).inserted {
+            let query = """
+            query {
+                node(id: \(Self.graphQLStringLiteral(nodeID))) {
+                    ... on PullRequest {
+                        comments(last: 100, before: \(Self.graphQLStringLiteral(cursor))) {
+                            nodes { id author { login } createdAt }
+                            pageInfo { hasPreviousPage startCursor }
+                        }
+                    }
+                }
+            }
+            """
+            let data = try await executeGraphQL(query: query, operation: "fetchEarlierConversationFeedback")
+            let response = try JSONDecoder.githubDecoder.decode(Response.self, from: data)
+            guard let comments = response.data.node?.comments, let pageInfo = comments.pageInfo else {
+                throw APIError.invalidResponse
+            }
+            if let latest = comments.nodes.lazy
+                .filter({ !PRActivityEngine.isBotLogin($0.author?.login) })
+                .max(by: { $0.createdAt < $1.createdAt }) {
+                return .speaker(latest.author?.login ?? "unknown")
+            }
+            guard pageInfo.hasPreviousPage else { return .noHumanComment }
+            guard !comments.nodes.isEmpty, let previous = pageInfo.startCursor else {
+                throw APIError.invalidResponse
+            }
+            cursor = previous
+        }
+        throw APIError.invalidResponse
     }
 
     /// Fetches additional review threads for a PR when pagination is needed
@@ -7131,6 +7201,7 @@ private struct CombinedGraphQLResponse: Decodable {
 
     struct IssueCommentsContainer: Decodable {
         let nodes: [CommentNode]
+        let pageInfo: ReviewThreadPageInfo?
     }
 
     struct ReviewThreadsContainer: Decodable {

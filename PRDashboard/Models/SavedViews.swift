@@ -1028,7 +1028,11 @@ enum SlotReadings {
 
         switch id {
         case BuiltinViews.authoredID:
-            return certain(pullRequests.filter(\.needsMyAuthoredAttention))
+            let pendingConversation = pullRequests.contains {
+                $0.category == .authored && $0.state == .open
+                    && $0.earlierConversationNeedsRead && !$0.needsMyAuthoredAttention
+            }
+            return certain(pullRequests.filter(\.needsMyAuthoredAttention), evidenceComplete: !pendingConversation)
 
         case BuiltinViews.reviewRequestedID:
             let unresolved = pullRequests.contains {

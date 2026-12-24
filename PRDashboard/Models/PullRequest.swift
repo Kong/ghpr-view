@@ -191,7 +191,15 @@ enum MilestoneEvidence: String, Codable, Equatable {
     case unknown
 }
 
+enum EarlierPRConversation: Codable, Equatable {
+    case speaker(String)
+    case noHumanComment
+    case unavailable
+}
+
 struct PullRequest: Identifiable, Codable, Equatable {
+    static let conversationCommentSampleSize = 20
+
     let id: Int
     var graphqlNodeId: String? = nil
     let number: Int
@@ -257,6 +265,7 @@ struct PullRequest: Identifiable, Codable, Equatable {
     /// milestone", so an old cache cannot silently drop rows from a milestone view.
     var milestoneEvidence: MilestoneEvidence? = nil
     var jiraProjectKey: String? = nil
+    var earlierConversation: EarlierPRConversation? = nil
  
 
     var ciIsRunning: Bool { ciExtendedInfo?.isRunning ?? false }
@@ -298,12 +307,26 @@ struct PullRequest: Identifiable, Codable, Equatable {
             return true
         }
 
-        // The PR conversation has no per-thread resolution. Its latest human speaker
-        // determines whether the author still owes a reply.
-        let latestComment = conversationComments.lazy
-            .filter { !PRActivityEngine.isBotLogin($0.author) }
-            .max { $0.createdAt < $1.createdAt }
-        return latestComment.map { $0.author.caseInsensitiveCompare(author) != .orderedSame } ?? false
+        return latestHumanConversationLogin.map { $0.caseInsensitiveCompare(author) != .orderedSame } ?? false
+    }
+
+    // The PR conversation has no per-thread resolution. Its latest human speaker
+    // determines whether the author still owes a reply.
+    var latestHumanConversationLogin: String? {
+        if let latest = conversationComments.lazy
+            .filter({ !PRActivityEngine.isBotLogin($0.author) })
+            .max(by: { $0.createdAt < $1.createdAt }) {
+            return latest.author
+        }
+        if case .speaker(let login) = earlierConversation { return login }
+        return nil
+    }
+
+    var earlierConversationNeedsRead: Bool {
+        if earlierConversation == .unavailable { return true }
+        // Legacy cache entries with a full bot-only page have no pagination answer yet.
+        return earlierConversation == nil && conversationComments.count >= Self.conversationCommentSampleSize
+            && latestHumanConversationLogin == nil
     }
 
     var unresolvedCount: Int {
