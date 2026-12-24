@@ -893,6 +893,9 @@
       try {
         this.page = parseGitHubPage(this.window.location);
         this.importPage = parseSavedViewImportPage(this.window.location);
+        if (!this.importPage) {
+          this.document.getElementById(VIEW_IMPORT_ENTRY_ID)?.remove();
+        }
         if (!this.page) {
           this.cleanup();
           if (this.importPage) this.renderImportEntry();
@@ -995,19 +998,23 @@
     // bridge capability and no GitHub data beyond what the page URL already shows.
     renderImportEntry() {
       if (!this.importPage) return;
+      const label = this.importPage.source === "github-milestone"
+        ? "Save milestone as ghpr View"
+        : "Save search as ghpr View";
       let link = this.document.getElementById(VIEW_IMPORT_ENTRY_ID);
       if (link) {
         if (link.getAttribute("href") !== this.importPage.url) {
           link.setAttribute("href", this.importPage.url);
+        }
+        if (link.textContent !== label) {
+          link.textContent = label;
         }
         return;
       }
       link = createElement(this.document, "a", {
         id: VIEW_IMPORT_ENTRY_ID,
         className: "ghpr-view-import",
-        text: this.importPage.source === "github-milestone"
-          ? "Save milestone as ghpr View"
-          : "Save search as ghpr View",
+        text: label,
         title: "Open a prefilled Saved View in ghpr-view",
         attributes: { href: this.importPage.url, [MANAGED_ATTRIBUTE]: "view-import" }
       });

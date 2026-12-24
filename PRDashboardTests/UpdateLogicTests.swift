@@ -3227,8 +3227,9 @@ final class UpdateLogicTests: XCTestCase {
             onCheckForUpdates: {},
             onMarkAllAsRead: { markAllInvocations += 1 }
         )
-        // Layout: version, separator, Check for Updates, separator, Mark All…, separator, Quit.
-        let markAllIndex = 4
+        // Layout: version, separator, Check for Updates, separator, Command Palette…, separator,
+        // Mark All…, separator, Quit.
+        let markAllIndex = 6
 
         let unread = makePullRequest(
             id: 950,
@@ -3246,7 +3247,7 @@ final class UpdateLogicTests: XCTestCase {
             )
         )
         let enabledMenu = controller.makeContextMenu()
-        XCTAssertEqual(enabledMenu.items.count, 7, "The status menu keeps its existing items and separators")
+        XCTAssertEqual(enabledMenu.items.count, 9, "The status menu keeps its existing items and separators")
         XCTAssertTrue(
             enabledMenu.items[markAllIndex].isEnabled,
             "Authored unread threads must enable the bulk action in the status menu"

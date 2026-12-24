@@ -1259,3 +1259,42 @@ test("keeps the existing PR page free of the view import link", async () => {
   app.stop();
   window.close();
 });
+
+test("updates the view import link across search, milestone, and PR navigation", async () => {
+  const search = new URLSearchParams({ q: "is:pr is:open" }).toString();
+  const window = createWindow(`/Kong/kong/pulls?${search}`);
+  const gm = new FakeGM();
+  const app = createGhprApp({ window, document: window.document, gm });
+  await app.start();
+  await app.refresh();
+
+  let link = window.document.getElementById("ghpr-view-import-entry");
+  assert.ok(link);
+  assert.equal(link.textContent, "Save search as ghpr View");
+
+  window.history.pushState({}, "", "/Kong/kong/milestone/42");
+  await app.refresh();
+  link = window.document.getElementById("ghpr-view-import-entry");
+  assert.equal(window.document.querySelectorAll("#ghpr-view-import-entry").length, 1);
+  assert.equal(link.textContent, "Save milestone as ghpr View");
+  assert.equal(
+    link.getAttribute("href"),
+    "ghpr://view/import?source=github-milestone&repository=Kong%2Fkong&milestone=42"
+  );
+
+  window.history.pushState({}, "", "/Kong/kong/pull/1238/checks");
+  await app.refresh();
+  assert.equal(window.document.getElementById("ghpr-view-import-entry"), null);
+  assert.ok(window.document.getElementById("ghpr-header-entry"));
+
+  window.history.pushState({}, "", `/Kong/kong/pulls?${search}`);
+  await app.refresh();
+  assert.equal(window.document.querySelectorAll("#ghpr-view-import-entry").length, 1);
+
+  window.history.pushState({}, "", "/Kong/kong/actions/runs/12345");
+  await app.refresh();
+  assert.equal(window.document.getElementById("ghpr-view-import-entry"), null);
+
+  app.stop();
+  window.close();
+});

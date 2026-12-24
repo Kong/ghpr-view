@@ -381,8 +381,9 @@ final class ProfileSwitchMenuTests: XCTestCase {
         controller.profileSectionProvider = { ProfileSwitchMenu.makeContent(model: model) }
 
         let menu = controller.makeContextMenu()
-        // Layout: Kong Gateway, Team, separator, version, separator, Updates, separator, Mark All…,
-        // separator, Quit — a flat list at the top, no submenu to hover through.
+        // Layout: Kong Gateway, Team, separator, version, separator, Updates, separator,
+        // Command Palette…, separator, Mark All…, separator, Quit — a flat list at the top,
+        // no submenu to hover through.
         XCTAssertEqual(
             menu.items.prefix(3).map(\.title),
             ["Kong Gateway", "Team", ""]
@@ -398,7 +399,7 @@ final class ProfileSwitchMenuTests: XCTestCase {
         )
         controller.profileSectionProvider = { ProfileSwitchMenu.makeContent(model: single) }
         let plain = controller.makeContextMenu()
-        XCTAssertEqual(plain.items.count, 7)
+        XCTAssertEqual(plain.items.count, 9)
         XCTAssertFalse(plain.items.contains { $0.submenu != nil })
     }
 
@@ -470,7 +471,7 @@ final class ProfileSwitchMenuTests: XCTestCase {
             onMarkAllAsRead: {}
         )
         let menu = controller.makeContextMenu()
-        XCTAssertEqual(menu.items.count, 7)
+        XCTAssertEqual(menu.items.count, 9)
         XCTAssertFalse(menu.items.contains { $0.title == "Switch Profile" })
     }
 }
