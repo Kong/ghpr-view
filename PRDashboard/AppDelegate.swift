@@ -1,10 +1,12 @@
 import Cocoa
+import Carbon
 import Combine
 import CryptoKit
 import OSLog
 import SwiftUI
 
 private let rosterSyncLogger = Logger(subsystem: "com.prdashboard", category: "TeamRosterSync")
+private let viewImportLogger = Logger(subsystem: "com.prdashboard", category: "SavedViewImport")
 
 @MainActor
 class AppDelegate: NSObject, NSApplicationDelegate {
@@ -101,6 +103,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var extensionPlatformUITestWindow: NSWindow?
     private var jiraClient: JiraAPIClient?
     private var cancellables = Set<AnyCancellable>()
+    private let commandPaletteController = CommandPaletteWindowController()
+    private var commandPaletteHotKey: CommandPaletteHotKey?
+    private var pendingIncomingURLs: [URL] = []
+    private var didCompleteLaunch = false
 
 
 
@@ -120,6 +126,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         #endif
+        installIncomingURLHandler()
         NotificationCenter.default.publisher(for: ProfileStore.didMaterialiseNotification)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
@@ -349,6 +356,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onMarkAllAsRead: { [weak self] in
                 self?.prManager?.markAllAuthoredReviewCommentsRead()
+            },
+            onOpenCommandPalette: { [weak self] in
+                self?.showCommandPalette()
             }
         )
         // The status-item right-click shares the panel's list: one set of items, one active mark,
@@ -570,9 +580,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         updateManager?.start()
 
         configureExtensionPlatformUITestIfRequested(viewModel: viewModel)
+        configureCommandPalette()
+        didCompleteLaunch = true
+        flushPendingIncomingURLs()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        NSAppleEventManager.shared().removeEventHandler(
+            forEventClass: AEEventClass(kInternetEventClass),
+            andEventID: AEEventID(kAEGetURL)
+        )
+        commandPaletteHotKey?.unregister()
+        commandPaletteHotKey = nil
         PRCache.shared.waitForPendingWrites()
         #if GHPR_PROFILE
         let exported = DispatchSemaphore(value: 0)
@@ -799,6 +818,127 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // remembered; only a named request persists. With no view to show, open nothing.
         guard savedViewsContext.workspace.workspaceSelection.viewID != nil else { return }
         openSavedViewsWorkspace(viewID: nil)
+    }
+
+    // MARK: - Command Palette
+
+    private func configureCommandPalette() {
+        commandPaletteController.model.inputProvider = { [weak self] in
+            self?.savedViewsContext.paletteInput()
+                ?? SavedViewPaletteInput(views: [], evaluations: [:])
+        }
+        commandPaletteController.model.onAction = { [weak self] action in
+            self?.performCommandPaletteAction(action)
+        }
+        let hotKey = CommandPaletteHotKey()
+        _ = hotKey.register { [weak self] in
+            Task { @MainActor in self?.toggleCommandPalette() }
+        }
+        commandPaletteHotKey = hotKey
+    }
+
+    func toggleCommandPalette() {
+        if commandPaletteController.isVisible {
+            commandPaletteController.hide()
+        } else {
+            showCommandPalette()
+        }
+    }
+
+    func showCommandPalette() {
+        statusBarController?.closeMenu()
+        commandPaletteController.show()
+    }
+
+    /// Performs the palette's chosen item. Selecting a view records it for both surfaces so the
+    /// popover and the workspace show the same view; opening a row also opens its detail column.
+    private func performCommandPaletteAction(_ action: SavedViewPaletteAction) {
+        commandPaletteController.hide()
+        switch action {
+        case .selectView(let viewID):
+            savedViewsContext.selectView(viewID)
+            openSavedViewsWorkspace(viewID: viewID)
+        case .openPR(let viewID, let repository, let number):
+            savedViewsContext.selectView(viewID)
+            savedViewsContext.workspace.open(
+                SavedViewRowRef(repository: repository, number: number),
+                in: viewID
+            )
+            openSavedViewsWorkspace(viewID: viewID)
+        }
+    }
+
+    // MARK: - ghpr:// URL routing (browser view import)
+
+    private func installIncomingURLHandler() {
+        NSAppleEventManager.shared().setEventHandler(
+            self,
+            andSelector: #selector(handleGetURLEvent(_:withReplyEvent:)),
+            forEventClass: AEEventClass(kInternetEventClass),
+            andEventID: AEEventID(kAEGetURL)
+        )
+    }
+
+    @objc private func handleGetURLEvent(
+        _ event: NSAppleEventDescriptor,
+        withReplyEvent replyEvent: NSAppleEventDescriptor
+    ) {
+        guard let raw = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
+              let url = URL(string: raw) else {
+            viewImportLogger.error("Ignoring a ghpr URL event with no readable URL")
+            return
+        }
+        guard didCompleteLaunch else {
+            pendingIncomingURLs.append(url)
+            return
+        }
+        handleIncomingURL(url)
+    }
+
+    private func flushPendingIncomingURLs() {
+        let urls = pendingIncomingURLs
+        pendingIncomingURLs.removeAll()
+        for url in urls { handleIncomingURL(url) }
+    }
+
+    /// Routes an incoming `ghpr://` URL. Only `ghpr://view/import` is acted on and only when the
+    /// link passes `SavedViewImportURL.parse`; anything else is logged and ignored, with no window
+    /// opened and no write. A valid link opens a prefilled editor in the active profile; nothing
+    /// is saved until the person presses Save there.
+    @discardableResult
+    func handleIncomingURL(_ url: URL) -> Bool {
+        switch SavedViewImportURL.parse(url) {
+        case .success(let prefill):
+            guard let viewModel else {
+                viewImportLogger.error("Cannot open view import: the app is not ready")
+                return false
+            }
+            let document = profileStore.snapshot().document
+            let activeID = document.activeProfileID
+            guard document.profile(id: activeID) != nil else {
+                viewImportLogger.error("Cannot open view import: the active profile does not exist")
+                return false
+            }
+            settingsNavigation.profileExists = { [weak self] profileID in
+                guard let self else { return false }
+                return self.profileStore.snapshot().document.profile(id: profileID) != nil
+            }
+            settingsNavigation.activeProfileID = { [weak self] in
+                self?.profileStore.snapshot().document.activeProfileID
+            }
+            settingsNavigation.requestViewImport(profileID: activeID, prefill: prefill)
+            settingsNavigation.requestProfileSettingsRoute(ProfileSettingsRoute(
+                intent: .editViews,
+                profileID: activeID,
+                section: .viewsAndMenuBar,
+                recommendedPreset: nil
+            ))
+            openSettingsWindow(viewModel: viewModel, tab: .profiles)
+            return true
+        case .failure(let error):
+            viewImportLogger.error("Ignored ghpr URL: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
     }
 
     private func openActivityWindow(digestBatchID: String? = nil) {

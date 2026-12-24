@@ -123,9 +123,11 @@ final class SettingsNavigation: ObservableObject {
 
     @Published private(set) var pendingRecommendedViewsApply: RecommendedViewsApplyRequest?
     @Published private(set) var pendingProfileSettingsRoute: ProfileSettingsRouteRequest?
+    @Published private(set) var pendingViewImport: ViewImportRequest?
 
     private var nextRecommendedViewsApplySerial = 0
     private var nextProfileSettingsRouteSerial = 0
+    private var nextViewImportSerial = 0
 
     /// Whether the captured target still exists, asked at consumption time as well as capture.
     /// The app installs the live store's read; a standalone navigation assumes it does.
@@ -264,6 +266,41 @@ final class SettingsNavigation: ObservableObject {
         cancelRecommendedViewsApply(request)
     }
 
+    /// A one-shot request from a `ghpr://view/import` link to open a prefilled new-view editor in
+    /// one profile. It never writes: only Save in that editor commits anything.
+    struct ViewImportRequest: Equatable, Sendable {
+        let profileID: String
+        let serial: Int
+        let prefill: SavedViewImportPrefill
+    }
+
+    @discardableResult
+    func requestViewImport(profileID: String, prefill: SavedViewImportPrefill) -> ViewImportRequest {
+        nextViewImportSerial &+= 1
+        let request = ViewImportRequest(
+            profileID: profileID,
+            serial: nextViewImportSerial,
+            prefill: prefill
+        )
+        pendingViewImport = request
+        return request
+    }
+
+    /// Clears the request once it reached the editor it named. Only the matching request clears,
+    /// so a newer link is not cancelled by an older window.
+    func consumeViewImport(_ request: ViewImportRequest) {
+        guard pendingViewImport == request else { return }
+        pendingViewImport = nil
+    }
+
+    func cancelViewImport(_ request: ViewImportRequest) {
+        consumeViewImport(request)
+    }
+
+    func cancelPendingViewImport() {
+        pendingViewImport = nil
+    }
+
     func releaseWindowHandlers() {
         hasUnsavedProfileWork = { false }
         saveProfileWork = { true }
@@ -314,6 +351,56 @@ enum RecommendedViewsApplyHandler {
         }
         model.applyRecommendedViews(preset: request.preset)
         navigation.consumeRecommendedViewsApply(request)
+        return .applied(profileID: request.profileID)
+    }
+}
+
+/// Opens a prefilled new-view editor for a `ghpr://view/import` link.
+///
+/// The link names no profile of its own: the app captures the active profile when the link
+/// arrives and pins it here. The editor only opens when the Views draft on screen belongs to that
+/// profile; anything else ends visibly without touching either profile. Nothing is written — the
+/// person still has to commit and Save, and Cancel leaves the file untouched.
+@MainActor
+enum SavedViewsImportHandler {
+    enum Outcome: Equatable {
+        case noRequest
+        case waitingForDraft
+        case applied(profileID: String)
+        case profileMismatch(editingProfileID: String?)
+        case profileRemoved(profileID: String)
+        case editorBusy
+    }
+
+    static let mismatchMessage =
+        String(localized: "This link belongs to another profile. Open Settings for the active profile and try again; nothing was changed.")
+
+    static let removedMessage =
+        String(localized: "That profile no longer exists, so the imported view was not opened.")
+
+    static let editorBusyMessage =
+        String(localized: "Finish or cancel the view you are editing before importing another one.")
+
+    @discardableResult
+    static func handle(_ navigation: SettingsNavigation, model: SettingsViewsModel?) -> Outcome {
+        guard let request = navigation.pendingViewImport else { return .noRequest }
+        guard navigation.profileExists(request.profileID) else {
+            navigation.cancelViewImport(request)
+            model?.report(removedMessage)
+            return .profileRemoved(profileID: request.profileID)
+        }
+        guard let model else { return .waitingForDraft }
+        guard model.editingProfileID == request.profileID else {
+            model.report(mismatchMessage)
+            navigation.cancelViewImport(request)
+            return .profileMismatch(editingProfileID: model.editingProfileID)
+        }
+        guard model.beginImport(request.prefill) else {
+            model.report(editorBusyMessage)
+            navigation.cancelViewImport(request)
+            return .editorBusy
+        }
+        navigation.consumeViewImport(request)
         return .applied(profileID: request.profileID)
     }
 }
@@ -1068,6 +1155,9 @@ struct SettingsContent: View {
         .onChange(of: navigation.pendingRecommendedViewsApply) { _ in
             RecommendedViewsApplyHandler.handle(navigation, model: viewsModel)
         }
+        .onChange(of: navigation.pendingViewImport) { _ in
+            handlePendingViewImport()
+        }
         .onChange(of: navigation.pendingProfileSettingsRoute) { _ in
             handlePendingProfileSettingsRoute()
         }
@@ -1128,6 +1218,7 @@ struct SettingsContent: View {
             }
             RecommendedViewsApplyHandler.handle(navigation, model: viewsModel)
             handlePendingProfileSettingsRoute()
+            handlePendingViewImport()
         }
         .sheet(isPresented: $showPATSwitchSheet) { patSwitchSheet }
         .confirmationDialog(
@@ -1325,14 +1416,18 @@ struct SettingsContent: View {
         case .proceed:
             finishProfileSettingsRoute(request)
         case .profileUnavailable:
+            navigation.cancelPendingViewImport()
             showProfileSettingsRouteNotice(ProfileSettingsRouting.unavailableMessage(for: request.route))
         case .activeProfileChanged:
+            navigation.cancelPendingViewImport()
             showProfileSettingsRouteNotice(
                 "The requested profile is no longer active. The current draft was left unchanged."
             )
         case .saveFailed(let refused):
+            navigation.cancelPendingViewImport()
             if let refused { navigation.tab = refused }
         case .cancelled, .superseded:
+            navigation.cancelPendingViewImport()
             return
         }
     }
@@ -1405,6 +1500,7 @@ struct SettingsContent: View {
         navigation.consumeProfileSettingsRoute(request)
         profileSettings.show()
         navigation.tab = route.settingsTab
+        handlePendingViewImport()
     }
 
     private func cancelProfileSettingsRoute(
@@ -1412,9 +1508,19 @@ struct SettingsContent: View {
         notice: String
     ) {
         navigation.cancelProfileSettingsRoute(request)
+        navigation.cancelPendingViewImport()
         pendingProfileRouteConfirmation = nil
         profileRouteDraftOwner = nil
         showProfileSettingsRouteNotice(notice)
+    }
+
+    /// Applies a `ghpr://view/import` request once the Profiles route (profile selection and the
+    /// Views section) has landed. While a route is still waiting on the person, the request waits
+    /// with it instead of landing on the wrong profile's draft.
+    private func handlePendingViewImport() {
+        guard navigation.pendingViewImport != nil,
+              navigation.pendingProfileSettingsRoute == nil else { return }
+        SavedViewsImportHandler.handle(navigation, model: viewsModel)
     }
 
     private func showProfileSettingsRouteNotice(_ notice: String) {
@@ -3058,6 +3164,57 @@ final class SettingsViewsModel: ObservableObject {
 
     func beginNewView(kind: SavedViewKind = .search) {
         beginEditing(SavedViewDraft(kind: kind))
+    }
+
+    /// Opens the new-view editor prefilled from a `ghpr://view/import` link. This only fills the
+    /// draft: the person still commits and Saves it like any other new view, and Cancel writes
+    /// nothing. Returns false while another editor is open, so unsaved typing is never replaced.
+    @discardableResult
+    func beginImport(_ prefill: SavedViewImportPrefill) -> Bool {
+        guard editor == nil else { return false }
+        switch prefill {
+        case .search(let query, _):
+            var draft = SavedViewDraft(kind: .search)
+            draft.name = uniqueImportName(base: "GitHub Search")
+            draft.query = query
+            beginEditing(draft)
+            return true
+        case .milestone(let repository, let number):
+            var draft = SavedViewDraft(kind: .milestone, milestoneRepo: repository)
+            draft.name = uniqueImportName(base: "Milestone #\(number)")
+            draft.milestoneIdentifier = String(number)
+            draft.milestoneResolvedFor = SavedViewDraft.milestoneResolutionKey(
+                repo: repository,
+                identifier: String(number)
+            )
+            draft.milestoneTitle = nil
+            draft.milestoneNumber = nil
+            beginEditing(draft)
+            // The title comes from GitHub's answer, never from the link: digits alone cannot
+            // filter until the milestone has been read.
+            resolveMilestoneIfNeeded()
+            return true
+        }
+    }
+
+    /// A name whose slug is free in the saved document and the open draft. The person can rename
+    /// it before committing; this only spares them an identifier-taken refusal on Save.
+    private func uniqueImportName(base: String) -> String {
+        let taken = Set(draftIDs).union(currentDocument?.views.map(\.id) ?? [])
+        let limit = SavedViewDefinition.nameLengthRange.upperBound
+        func fits(_ name: String) -> Bool {
+            let slug = SavedViewsDraftValidator.slug(from: name)
+            return !slug.isEmpty && !taken.contains(slug) && name.count <= limit
+        }
+        if fits(base) { return base }
+        var index = 2
+        while true {
+            let suffix = " \(index)"
+            let trimmedBase = String(base.prefix(max(0, limit - suffix.count)))
+            let candidate = trimmedBase + suffix
+            if fits(candidate) { return candidate }
+            index += 1
+        }
     }
 
     func beginEdit(_ id: String) {

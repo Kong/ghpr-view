@@ -273,6 +273,11 @@
 		F12000A2 /* TeamOpsAggregatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11000A2 /* TeamOpsAggregatorTests.swift */; };
 		F12000A3 /* ProfileRefreshGateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11000A3 /* ProfileRefreshGateTests.swift */; };
 		F12000F1 /* SavedViewsRoundSourceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11000F1 /* SavedViewsRoundSourceTests.swift */; };
+		E2300001 /* SavedViewCommandPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1300001 /* SavedViewCommandPalette.swift */; };
+		E2300002 /* SavedViewImportURL.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1300002 /* SavedViewImportURL.swift */; };
+		E2300003 /* CommandPaletteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1300003 /* CommandPaletteView.swift */; };
+		E2300004 /* SavedViewCommandPaletteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1300004 /* SavedViewCommandPaletteTests.swift */; };
+		E2300005 /* SavedViewImportURLTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1300005 /* SavedViewImportURLTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -547,6 +552,11 @@
 		F11000A2 /* TeamOpsAggregatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/TeamOpsAggregatorTests.swift; sourceTree = SOURCE_ROOT; };
 		F11000A3 /* ProfileRefreshGateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/ProfileRefreshGateTests.swift; sourceTree = SOURCE_ROOT; };
 		F11000F1 /* SavedViewsRoundSourceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/SavedViewsRoundSourceTests.swift; sourceTree = SOURCE_ROOT; };
+		E1300001 /* SavedViewCommandPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewCommandPalette.swift; sourceTree = "<group>"; };
+		E1300002 /* SavedViewImportURL.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedViewImportURL.swift; sourceTree = "<group>"; };
+		E1300003 /* CommandPaletteView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandPaletteView.swift; sourceTree = "<group>"; };
+		E1300004 /* SavedViewCommandPaletteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/SavedViewCommandPaletteTests.swift; sourceTree = SOURCE_ROOT; };
+		E1300005 /* SavedViewImportURLTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/SavedViewImportURLTests.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -694,6 +704,8 @@
 				F1100001 /* SavedViewUIState.swift */,
 				F1100002 /* SavedViewCatalog.swift */,
 				F1100003 /* SavedViewQuickFilter.swift */,
+				E1300001 /* SavedViewCommandPalette.swift */,
+				E1300002 /* SavedViewImportURL.swift */,
 				F1100004 /* SavedViewPinOrder.swift */,
 				A20000D4 /* ViewBlockerRules.swift */,
 				A20000D5 /* SavedViews.swift */,
@@ -752,6 +764,7 @@
 				A2000003 /* MainView.swift */,
 				A2000004 /* PRRowView.swift */,
 				F1100011 /* SavedViewWorkspaceView.swift */,
+				E1300003 /* CommandPaletteView.swift */,
 				A2000005 /* SettingsView.swift */,
 				B2000003 /* UpdateView.swift */,
 				A2000042 /* CachedAvatarView.swift */,
@@ -1169,6 +1182,8 @@
 				F1200001 /* SavedViewUIState.swift in Sources */,
 				F1200002 /* SavedViewCatalog.swift in Sources */,
 				F1200003 /* SavedViewQuickFilter.swift in Sources */,
+				E2300001 /* SavedViewCommandPalette.swift in Sources */,
+				E2300002 /* SavedViewImportURL.swift in Sources */,
 				F1200004 /* SavedViewPinOrder.swift in Sources */,
 				F1200005 /* SavedViewRowsAdapter.swift in Sources */,
 				F1200015 /* SavedViewsWorkspaceWindow.swift in Sources */,
@@ -1268,6 +1283,7 @@
 				A1000003 /* MainView.swift in Sources */,
 				A1000004 /* PRRowView.swift in Sources */,
 				F1200011 /* SavedViewWorkspaceView.swift in Sources */,
+				E2300003 /* CommandPaletteView.swift in Sources */,
 				A1000005 /* SettingsView.swift in Sources */,
 				A1000006 /* Badge.swift in Sources */,
 				A1000030 /* PATInputView.swift in Sources */,
@@ -1336,6 +1352,8 @@
 				F12000A2 /* TeamOpsAggregatorTests.swift in Sources */,
 				F12000A3 /* ProfileRefreshGateTests.swift in Sources */,
 				F12000F1 /* SavedViewsRoundSourceTests.swift in Sources */,
+				E2300004 /* SavedViewCommandPaletteTests.swift in Sources */,
+				E2300005 /* SavedViewImportURLTests.swift in Sources */,
 				AA110006 /* PRPanelPresentationTests.swift in Sources */,
 				F1200008 /* SavedViewUIStateTests.swift in Sources */,
 				AE7200A5 /* AllSectionStateTests.swift in Sources */,

@@ -87,6 +87,27 @@ final class SavedViewsAppContext {
             pinnedReadings: menuBarSlots.pinnedViewIDs().map { lastSlotReadings[$0] }
         )
     }
+
+    /// What the Command Palette reads: this profile's views and the round already on screen.
+    /// Nothing here fetches, and an unread round contributes no rows rather than zero rows.
+    func paletteInput() -> SavedViewPaletteInput {
+        let evaluations = Dictionary(
+            (lastEvaluation?.views ?? []).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return SavedViewPaletteInput(
+            views: views,
+            evaluations: evaluations,
+            milestones: lastMilestones
+        )
+    }
+
+    /// Records one view as the active one on both surfaces, so the popover and the workspace
+    /// never disagree about which view the Command Palette just selected.
+    func selectView(_ viewID: String) {
+        controller.select(viewID, on: .menuBar)
+        controller.select(viewID, on: .workspace)
+    }
     private var loadState: SavedViewLoadState = .notYetRequested
     /// The activation rounds are judged against. The app moves this when a profile is activated; a
     /// round that carries an older generation is dropped here rather than reaching either surface.

@@ -10,6 +10,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     private let onWillClose: () -> Void
     private let onCheckForUpdates: () -> Void
     private let onMarkAllAsRead: () -> Void
+    private let onOpenCommandPalette: () -> Void
     private let defaultPopoverBehavior: NSPopover.Behavior
     private var latestPRList: PRList = .empty
     /// The profile list the status-item right-click splices in at its top. `nil` — or a provider
@@ -34,7 +35,8 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         onWillShow: @escaping () -> Void,
         onWillClose: @escaping () -> Void,
         onCheckForUpdates: @escaping () -> Void,
-        onMarkAllAsRead: @escaping () -> Void
+        onMarkAllAsRead: @escaping () -> Void,
+        onOpenCommandPalette: @escaping () -> Void = {}
     ) {
         self.statusBar = NSStatusBar.system
         self.statusItem = statusBar.statusItem(withLength: NSStatusItem.variableLength)
@@ -43,6 +45,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         self.onWillClose = onWillClose
         self.onCheckForUpdates = onCheckForUpdates
         self.onMarkAllAsRead = onMarkAllAsRead
+        self.onOpenCommandPalette = onOpenCommandPalette
         self.defaultPopoverBehavior = popover.behavior
 
         super.init()
@@ -124,6 +127,16 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
 
         menu.addItem(NSMenuItem.separator())
 
+        let commandPaletteItem = NSMenuItem(
+            title: String(localized: "Command Palette…"),
+            action: #selector(openCommandPalette),
+            keyEquivalent: ""
+        )
+        commandPaletteItem.target = self
+        menu.addItem(commandPaletteItem)
+
+        menu.addItem(NSMenuItem.separator())
+
         let markAllItem = NSMenuItem(
             title: String(localized: "Mark All PR Comments as Read"),
             action: #selector(markAllAsRead),
@@ -147,6 +160,11 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
 
     @objc private func quitApp() {
         NSApplication.shared.terminate(nil)
+    }
+
+    @objc private func openCommandPalette() {
+        closeMenu()
+        onOpenCommandPalette()
     }
 
     @objc private func checkForUpdates() {

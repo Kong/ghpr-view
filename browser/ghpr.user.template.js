@@ -5,6 +5,8 @@
 // @description  Run local ghpr Skills and render their results on GitHub pull requests.
 // @match        https://github.com/*/*/pull/*
 // @match        https://github.com/*/*/actions/runs/*
+// @match        https://github.com/*/*/pulls*
+// @match        https://github.com/*/*/milestone/*
 // @grant        GM.xmlHttpRequest
 // @grant        GM.openInTab
 // @grant        GM.registerMenuCommand
@@ -55,6 +57,7 @@
   const ROOT_ID = "ghpr-github-root";
   const HEADER_ENTRY_ID = "ghpr-header-entry";
   const OPERATION_CARD_ID = "ghpr-operation-card";
+  const VIEW_IMPORT_ENTRY_ID = "ghpr-view-import-entry";
   const STYLE_ID = "ghpr-github-styles";
   const MANAGED_ATTRIBUTE = "data-ghpr-managed";
   const POLL_ACTIVE_MS = 2000;
@@ -98,6 +101,58 @@
         repository,
         pr_number: null,
         workflow_run_id: runID
+      };
+    }
+    return null;
+  }
+
+  // GitHub PR search (/owner/repo/pulls?q=...) and Milestone (/owner/repo/milestone/N) pages have
+  // no PR subject for the bridge to read, so the userscript only offers a link into ghpr-view.
+  // Both helpers are pure so the URL round-trip can be tested without a browser.
+  function buildSavedViewImportURL({ source, repository, query, milestone }) {
+    const params = new URLSearchParams();
+    params.set("source", source);
+    if (repository) params.set("repository", repository);
+    if (query !== undefined && query !== null) params.set("query", query);
+    if (milestone !== undefined && milestone !== null) params.set("milestone", String(milestone));
+    // URLSearchParams writes spaces as "+", while the app reads query values literally; %20 keeps
+    // the search text exact (a literal "+" in the query was already encoded as %2B).
+    return `ghpr://view/import?${params.toString().replace(/\+/g, "%20")}`;
+  }
+
+  function parseSavedViewImportPage(locationLike) {
+    if (!locationLike) return null;
+    const origin = locationLike.origin;
+    if (origin && origin !== "https://github.com") return null;
+    const pathname = locationLike.pathname || "/";
+    const search = locationLike.search || "";
+    let match = pathname.match(/^\/([^/]+)\/([^/]+)\/pulls\/?$/);
+    if (match) {
+      let query = "";
+      try {
+        query = (new URLSearchParams(search).get("q") || "").trim();
+      } catch (_) {
+        query = "";
+      }
+      if (!query) return null;
+      const repository = `${decodeURIComponent(match[1])}/${decodeURIComponent(match[2])}`;
+      return {
+        source: "github-pull-search",
+        repository,
+        query,
+        url: buildSavedViewImportURL({ source: "github-pull-search", repository, query })
+      };
+    }
+    match = pathname.match(/^\/([^/]+)\/([^/]+)\/milestone\/(\d+)\/?$/);
+    if (match) {
+      const number = Number(match[3]);
+      if (!Number.isSafeInteger(number) || number <= 0 || String(number) !== match[3]) return null;
+      const repository = `${decodeURIComponent(match[1])}/${decodeURIComponent(match[2])}`;
+      return {
+        source: "github-milestone",
+        repository,
+        milestone: number,
+        url: buildSavedViewImportURL({ source: "github-milestone", repository, milestone: number })
       };
     }
     return null;
@@ -672,6 +727,15 @@
         .ghpr-action-row { align-items: stretch; flex-direction: column; }
         .ghpr-action-row .ghpr-button { min-height: 40px; width: 100%; }
       }
+      .ghpr-view-import {
+        position: fixed; right: 20px; bottom: 20px; z-index: 2147483000;
+        display: inline-flex; align-items: center;
+        border: 1px solid var(--ghpr-purple); border-radius: 999px;
+        background: var(--ghpr-panel); color: var(--ghpr-purple-strong);
+        font-size: 12px; font-weight: 650; line-height: 28px; padding: 0 14px;
+        box-shadow: 0 4px 14px rgba(27, 31, 36, .18); text-decoration: none;
+      }
+      .ghpr-view-import:hover { background: var(--ghpr-purple); color: white; }
     `;
     (document.head || document.documentElement).append(style);
   }
@@ -683,6 +747,7 @@
       this.gm = gm;
       this.bridge = new BridgeClient(gm);
       this.page = null;
+      this.importPage = null;
       this.snapshot = null;
       this.timer = null;
       this.observer = null;
@@ -723,6 +788,7 @@
         if (this.page?.type !== "pull_request") return;
         this.startPRReviewV2();
       });
+      this.gm.registerMenuCommand("Save as ghpr View", () => this.openViewImport());
       this.observeNavigation();
       await this.refresh();
       return this;
@@ -803,8 +869,10 @@
       this.navigationKey = `${this.window.location.pathname}${this.window.location.search}`;
       try {
         this.page = parseGitHubPage(this.window.location);
+        this.importPage = parseSavedViewImportPage(this.window.location);
         if (!this.page) {
           this.cleanup();
+          if (this.importPage) this.renderImportEntry();
           return;
         }
         const discovery = await this.bridge.discover();
@@ -889,13 +957,44 @@
 
     cleanup(clearSnapshot = true) {
       this.document.getElementById(HEADER_ENTRY_ID)?.remove();
+      if (!this.importPage) this.document.getElementById(VIEW_IMPORT_ENTRY_ID)?.remove();
       for (const node of this.document.querySelectorAll(`[${MANAGED_ATTRIBUTE}]`)) {
+        if (this.importPage && node.id === VIEW_IMPORT_ENTRY_ID) continue;
         node.remove();
       }
       this.cleanupSurfaceV2();
       if (clearSnapshot) this.snapshot = null;
       this.headerMenu = null;
       this.menuOpen = false;
+    }
+
+    // A floating link into ghpr-view for GitHub PR search and Milestone pages. It carries no
+    // bridge capability and no GitHub data beyond what the page URL already shows.
+    renderImportEntry() {
+      if (!this.importPage) return;
+      let link = this.document.getElementById(VIEW_IMPORT_ENTRY_ID);
+      if (link) {
+        if (link.getAttribute("href") !== this.importPage.url) {
+          link.setAttribute("href", this.importPage.url);
+        }
+        return;
+      }
+      link = createElement(this.document, "a", {
+        id: VIEW_IMPORT_ENTRY_ID,
+        className: "ghpr-view-import",
+        text: this.importPage.source === "github-milestone"
+          ? "Save milestone as ghpr View"
+          : "Save search as ghpr View",
+        title: "Open a prefilled Saved View in ghpr-view",
+        attributes: { href: this.importPage.url, [MANAGED_ATTRIBUTE]: "view-import" }
+      });
+      (this.document.body || this.document.documentElement).append(link);
+    }
+
+    openViewImport() {
+      const page = parseSavedViewImportPage(this.window.location);
+      if (!page) return;
+      this.window.location.href = page.url;
     }
     viewportBox() {
       return {
@@ -3313,6 +3412,8 @@
     GhprGitHubApp,
     createElement,
     createGMAdapter,
+    buildSavedViewImportURL,
+    parseSavedViewImportPage,
     isVersionNewer,
     isConversationSurface,
     isFilesChangedSurface,

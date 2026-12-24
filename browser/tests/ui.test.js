@@ -14,6 +14,8 @@ const {
   isConversationSurface,
   isFilesChangedSurface,
   filesChangedRevisionRef,
+  buildSavedViewImportURL,
+  parseSavedViewImportPage,
   parseGitHubPage,
   semanticTargets
 } = globalThis.GhprUserscript;
@@ -1132,6 +1134,112 @@ test("stays silent when ghpr-view is offline", async () => {
   assert.equal(window.document.getElementById("ghpr-github-root"), null);
   assert.equal(window.document.getElementById("ghpr-header-entry"), null);
   assert.equal(window.document.querySelector("[data-ghpr-managed]"), null);
+
+  app.stop();
+  window.close();
+});
+
+test("offers a prefilled ghpr view link on a GitHub PR search page", async () => {
+  const query = 'is:pr is:open label:"good first issue" author:octocat 中文 a+b & #1';
+  const search = new URLSearchParams({ q: query }).toString();
+  const window = createWindow(`/Kong/kong/pulls?${search}`);
+  const gm = new FakeGM();
+  const app = createGhprApp({ window, document: window.document, gm });
+  await app.start();
+  await app.refresh();
+
+  const links = window.document.querySelectorAll("#ghpr-view-import-entry");
+  assert.equal(links.length, 1);
+  const link = links[0];
+  assert.equal(link.textContent, "Save search as ghpr View");
+  const url = link.getAttribute("href");
+  assert.ok(url.startsWith("ghpr://view/import?source=github-pull-search&repository=Kong%2Fkong&query="));
+  const parsed = new URL(url);
+  assert.equal(parsed.searchParams.get("query"), query);
+
+  app.stop();
+  window.close();
+});
+
+test("offers a milestone-number import link on a GitHub milestone page", async () => {
+  const window = createWindow("/Kong/kong/milestone/42");
+  const gm = new FakeGM();
+  const app = createGhprApp({ window, document: window.document, gm });
+  await app.start();
+  await app.refresh();
+
+  const link = window.document.getElementById("ghpr-view-import-entry");
+  assert.ok(link);
+  assert.equal(link.textContent, "Save milestone as ghpr View");
+  assert.equal(
+    link.getAttribute("href"),
+    "ghpr://view/import?source=github-milestone&repository=Kong%2Fkong&milestone=42"
+  );
+  assert.equal(window.document.querySelectorAll("#ghpr-view-import-entry").length, 1);
+
+  app.stop();
+  window.close();
+});
+
+test("parses only supported GitHub search and milestone URLs", () => {
+  const search = parseSavedViewImportPage({
+    origin: "https://github.com",
+    pathname: "/Kong/kong/pulls",
+    search: `?${new URLSearchParams({ q: "is:pr is:open" }).toString()}`
+  });
+  assert.equal(search.source, "github-pull-search");
+  assert.equal(search.repository, "Kong/kong");
+  assert.equal(search.query, "is:pr is:open");
+  assert.equal(
+    search.url,
+    "ghpr://view/import?source=github-pull-search&repository=Kong%2Fkong&query=is%3Apr%20is%3Aopen"
+  );
+
+  assert.equal(parseSavedViewImportPage({
+    origin: "https://github.com",
+    pathname: "/Kong/kong/pulls",
+    search: ""
+  }), null, "a search page without q has nothing to prefill");
+  assert.equal(parseSavedViewImportPage({
+    origin: "https://github.com",
+    pathname: "/Kong/kong/milestone/0",
+    search: ""
+  }), null);
+  assert.equal(parseSavedViewImportPage({
+    origin: "https://github.com",
+    pathname: "/Kong/kong/milestone/01",
+    search: ""
+  }), null);
+  assert.equal(parseSavedViewImportPage({
+    origin: "https://github.com",
+    pathname: "/Kong/kong/pull/42",
+    search: ""
+  }), null);
+  assert.equal(parseSavedViewImportPage({
+    origin: "https://example.com",
+    pathname: "/Kong/kong/pulls",
+    search: "?q=is%3Apr"
+  }), null);
+});
+
+test("buildSavedViewImportURL encodes spaces as %20 and keeps literal plus signs", () => {
+  const url = buildSavedViewImportURL({
+    source: "github-pull-search",
+    repository: "Kong/kong",
+    query: "is:pr label:a+b \"x y\""
+  });
+  assert.equal(url.includes("+"), false, "no form-encoded plus signs in the query string");
+  assert.equal(new URL(url).searchParams.get("query"), "is:pr label:a+b \"x y\"");
+});
+
+test("keeps the existing PR page free of the view import link", async () => {
+  const window = createWindow("/example-org/example-repo/pull/1238/checks");
+  const gm = new FakeGM();
+  const app = createGhprApp({ window, document: window.document, gm });
+  await app.start();
+
+  assert.equal(window.document.getElementById("ghpr-view-import-entry"), null);
+  assert.ok(window.document.getElementById("ghpr-header-entry"));
 
   app.stop();
   window.close();
