@@ -2,7 +2,7 @@ name: Tract
 
 # Every pull request must add or update a tract contract under contracts/,
 # unless it carries the `skip-tract` label. Every contract under contracts/ is
-# checked with the external Tract action pinned to v1.3.2 against evidence
+# checked with the external Tract action pinned to v1.3.3 against evidence
 # recorded from real code execution.
 on:
   pull_request:
@@ -136,7 +136,7 @@ jobs:
         run: node "$RECORDER"
 
       - name: Check ${{ matrix.contract }}
-        uses: xiaocang/tract@v1.3.2
+        uses: xiaocang/tract@v1.3.3
         with:
           contract: ${{ matrix.contract }}
           evidence: build/tract/${{ matrix.stem }}.jsonl

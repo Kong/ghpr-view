@@ -1,4 +1,4 @@
-// Minimal tract-evidence/0.1 collector adapted from xiaocang/tract v1.3.2
+// Minimal tract-evidence/0.1 collector adapted from xiaocang/tract v1.3.3
 // examples/emitters/typescript/tract.ts (MIT). Set TRACT_EVIDENCE to a JSONL
 // path before calling scope(). When unset, scope() runs the callback without
 // writing evidence.

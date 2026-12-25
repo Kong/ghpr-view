@@ -83,7 +83,7 @@ jobs:
 
     - name: Check Swift tract contracts
       if: github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'skip-tract')
-      uses: ./.github/actions/tract-batch
+      uses: xiaocang/tract@v1.3.3
       with:
         contract: contracts/swift/*.tract.yaml
         evidence: build/tract-swift/evidence.jsonl
