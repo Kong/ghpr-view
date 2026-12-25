@@ -141,7 +141,7 @@ struct ReviewThreadSnapshot: Equatable, Codable, Sendable {
 }
 
 struct PRSnapshot: Equatable, Codable, Sendable {
-    var repo: String = "Kong/kong"
+    var repo: String = "SampleOrg/sampleorg"
     var number: Int = 1
     var state: PRState = .open
     var isDraft: Bool = false

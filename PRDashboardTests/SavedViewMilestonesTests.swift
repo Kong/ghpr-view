@@ -17,14 +17,14 @@ final class SavedViewMilestonesTests: XCTestCase {
         fetchedAt: Date? = Date(timeIntervalSince1970: 1_700_000_000)
     ) -> MilestoneSummary {
         MilestoneSummary(
-            repoFullName: "Kong/kong", number: 82, title: title, state: .open, dueOn: dueOn,
+            repoFullName: "SampleOrg/sampleorg", number: 82, title: title, state: .open, dueOn: dueOn,
             openCount: open, mergedCount: merged, closedUnmergedCount: closedUnmerged,
             listTruncated: listTruncated, fetchedAt: fetchedAt
         )
     }
 
     private nonisolated func milestoneView(
-        id: String = "release", repo: String = "Kong/kong", number: Int? = 82
+        id: String = "release", repo: String = "SampleOrg/sampleorg", number: Int? = 82
     ) -> SavedViewDefinition {
         SavedViewDefinition(
             id: id, name: id, kind: .milestone,
@@ -36,7 +36,7 @@ final class SavedViewMilestonesTests: XCTestCase {
 
     func testTheThreeCountsAreCarriedWithoutRecomputation() {
         let progress = SavedViewMilestoneProgress(summary: summary(merged: 3, open: 5, closedUnmerged: 1))
-        XCTAssertEqual(progress.repository, "Kong/kong")
+        XCTAssertEqual(progress.repository, "SampleOrg/sampleorg")
         XCTAssertEqual(progress.title, "1.6")
         XCTAssertEqual(progress.mergedCount, 3)
         XCTAssertEqual(progress.openCount, 5)
@@ -101,7 +101,7 @@ final class SavedViewMilestonesTests: XCTestCase {
         let read = milestoneView(id: "read")
         // A different milestone: two views on the *same* one share a reading on purpose.
         let unread = milestoneView(id: "unread", number: 99)
-        cache.store(SavedViewMilestoneProgress(summary: summary()), key: "Kong/kong#82", at: now)
+        cache.store(SavedViewMilestoneProgress(summary: summary()), key: "SampleOrg/sampleorg#82", at: now)
 
         let progress = cache.progress(for: [read, unread], now: now)
         XCTAssertEqual(Set(progress.keys), ["read"])
@@ -111,7 +111,7 @@ final class SavedViewMilestonesTests: XCTestCase {
     func testANonMilestoneViewIsNeverGivenCounters() {
         let cache = SavedViewMilestoneCache()
         let builtin = SavedViewDefinition(id: "mine", name: "mine", kind: .builtin)
-        cache.store(SavedViewMilestoneProgress(summary: summary()), key: "Kong/kong#82", at: now)
+        cache.store(SavedViewMilestoneProgress(summary: summary()), key: "SampleOrg/sampleorg#82", at: now)
         XCTAssertTrue(cache.progress(for: [builtin], now: now).isEmpty)
     }
 
@@ -120,7 +120,7 @@ final class SavedViewMilestonesTests: XCTestCase {
     func testChangingTheBindingDropsTheOldCountsAndIsReadAtOnce() {
         let cache = SavedViewMilestoneCache()
         let before = milestoneView(id: "release", number: 82)
-        cache.store(SavedViewMilestoneProgress(summary: summary()), key: "Kong/kong#82", at: now)
+        cache.store(SavedViewMilestoneProgress(summary: summary()), key: "SampleOrg/sampleorg#82", at: now)
 
         let after = milestoneView(id: "release", number: 99)
         XCTAssertTrue(cache.progress(for: [after], now: now).isEmpty,
@@ -162,7 +162,7 @@ final class SavedViewMilestonesTests: XCTestCase {
         let moved = milestoneView(id: "release", number: 99)
 
         XCTAssertTrue(runtime.milestoneCache.progress(for: [moved], now: now).isEmpty)
-        XCTAssertEqual(runtime.milestoneCache.entries["Kong/kong#82"]?.progress.mergedCount, 3,
+        XCTAssertEqual(runtime.milestoneCache.entries["SampleOrg/sampleorg#82"]?.progress.mergedCount, 3,
                        "the old reading is still filed under the old milestone")
     }
 
@@ -171,7 +171,7 @@ final class SavedViewMilestonesTests: XCTestCase {
     func testOnlyMilestoneViewsWithARepositoryAndNumberAreFetched() {
         let cache = SavedViewMilestoneCache()
         let titleOnly = milestoneView(id: "titleonly", number: nil)
-        let malformedRepo = milestoneView(id: "malformed", repo: "kong", number: 82)
+        let malformedRepo = milestoneView(id: "malformed", repo: "sampleorg", number: 82)
         let fine = milestoneView(id: "fine")
 
         let wanted = cache.definitionsNeedingRefresh([titleOnly, malformedRepo, fine], now: now)
@@ -182,7 +182,7 @@ final class SavedViewMilestonesTests: XCTestCase {
     func testAFreshReadingIsNotFetchedAgainButAnOldOneIs() async {
         let cache = SavedViewMilestoneCache()
         let view = milestoneView()
-        cache.store(SavedViewMilestoneProgress(summary: summary()), key: "Kong/kong#82", at: now)
+        cache.store(SavedViewMilestoneProgress(summary: summary()), key: "SampleOrg/sampleorg#82", at: now)
 
         XCTAssertTrue(cache.definitionsNeedingRefresh([view], now: now.addingTimeInterval(60)).isEmpty)
         XCTAssertEqual(
@@ -197,7 +197,7 @@ final class SavedViewMilestonesTests: XCTestCase {
         let runtime = SavedViewsRuntime()
         let view = milestoneView()
         await runtime.refreshMilestones([view], now: now) { repo, number in
-            XCTAssertEqual(repo, "Kong/kong")
+            XCTAssertEqual(repo, "SampleOrg/sampleorg")
             XCTAssertEqual(number, 82)
             return summary()
         }
@@ -212,12 +212,12 @@ final class SavedViewMilestonesTests: XCTestCase {
         let runtime = SavedViewsRuntime()
         let view = milestoneView()
         await runtime.refreshMilestones([view], now: now) { _, _ in summary(merged: 7, open: 3) }
-        XCTAssertEqual(runtime.milestoneCache.entries["Kong/kong#82"]?.progress.mergedCount, 7)
+        XCTAssertEqual(runtime.milestoneCache.entries["SampleOrg/sampleorg#82"]?.progress.mergedCount, 7)
 
         let later = now.addingTimeInterval(SavedViewMilestoneCache.maxAge + 1)
         await runtime.refreshMilestones([view], now: later) { _, _ in throw URLError(.timedOut) }
 
-        let entry = runtime.milestoneCache.entries["Kong/kong#82"]
+        let entry = runtime.milestoneCache.entries["SampleOrg/sampleorg#82"]
         XCTAssertEqual(entry?.progress.mergedCount, 7, "the old reading stands; it is not replaced by zeroes")
         XCTAssertEqual(entry?.fetchedAt, now, "and it keeps its own timestamp, so it is visibly older")
     }
@@ -348,7 +348,7 @@ final class SavedViewMilestonesTests: XCTestCase {
         let readAt = Date(timeIntervalSince1970: 1_700_000_000)
         let stale = SavedViewAPIMilestone(
             generatedAt: readAt.addingTimeInterval(SavedViewMilestoneCache.maxAge + 60),
-            repository: "Kong/kong", title: "1.6", dueOn: nil,
+            repository: "SampleOrg/sampleorg", title: "1.6", dueOn: nil,
             mergedCount: 3, openCount: 5, closedUnmergedCount: 1,
             fetchedAt: readAt, stale: true,
             stageCounts: [:], risks: [], blockingPrs: [], incompleteSources: []
@@ -366,7 +366,7 @@ final class SavedViewMilestonesTests: XCTestCase {
     func testOnlyAKnownMembershipMaySayThereAreNoRisks() throws {
         func render(_ membership: Bool?) throws -> String {
             let payload = SavedViewAPIMilestone(
-                generatedAt: now, repository: "Kong/kong", title: "1.6", dueOn: nil,
+                generatedAt: now, repository: "SampleOrg/sampleorg", title: "1.6", dueOn: nil,
                 mergedCount: 3, openCount: 5, closedUnmergedCount: 1,
                 fetchedAt: now, stale: false, membershipKnown: membership,
                 stageCounts: [:], risks: [], blockingPrs: [], incompleteSources: []
@@ -393,7 +393,7 @@ final class SavedViewMilestonesTests: XCTestCase {
             _ membership: Bool?, items: [SavedViewAPIItem] = [], gaps: [String] = []
         ) throws -> String {
             let payload = SavedViewAPIMilestone(
-                generatedAt: now, repository: "Kong/kong", title: "1.6", dueOn: nil,
+                generatedAt: now, repository: "SampleOrg/sampleorg", title: "1.6", dueOn: nil,
                 mergedCount: 3, openCount: 5, closedUnmergedCount: 1,
                 fetchedAt: now, stale: false, membershipKnown: membership,
                 stageCounts: [:], risks: [], blockingPrs: items, incompleteSources: gaps
@@ -427,8 +427,8 @@ final class SavedViewMilestonesTests: XCTestCase {
 
         // And with a member, the table appears.
         let item = SavedViewAPIItem(
-            repository: "Kong/kong", number: 7, title: "Fix 7", authorLogin: "alice",
-            url: URL(string: "https://github.com/Kong/kong/pull/7")!,
+            repository: "SampleOrg/sampleorg", number: 7, title: "Fix 7", authorLogin: "alice",
+            url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/7")!,
             stage: "blocked", primaryActor: "author", blockers: [], updatedAt: now
         )
         XCTAssertTrue(try render(true, items: [item]).contains("#7"), "a known member is listed")
@@ -452,7 +452,7 @@ final class SavedViewMilestonesTests: XCTestCase {
         let readAt = Date(timeIntervalSince1970: 1_700_000_000)
         let fresh = SavedViewAPIMilestone(
             generatedAt: readAt.addingTimeInterval(60),
-            repository: "Kong/kong", title: "1.6", dueOn: nil,
+            repository: "SampleOrg/sampleorg", title: "1.6", dueOn: nil,
             mergedCount: 3, openCount: 5, closedUnmergedCount: 1,
             fetchedAt: readAt, stale: false,
             stageCounts: [:], risks: [], blockingPrs: [], incompleteSources: []
@@ -478,7 +478,7 @@ final class MilestoneSuggestionsTests: XCTestCase {
 
     private func row(
         number: Int,
-        repository: String = "Kong/kong",
+        repository: String = "SampleOrg/sampleorg",
         section: LocalPRSection = .authored,
         milestoneTitle: String?,
         milestoneKnown: Bool? = true
@@ -525,12 +525,12 @@ final class MilestoneSuggestionsTests: XCTestCase {
     func testOnlyTheNamedRepositorysTitlesAreOffered() {
         let subject = snapshot(authored: [
             row(number: 1, milestoneTitle: "v2.4"),
-            row(number: 2, repository: "Kong/other", milestoneTitle: "v9.9")
+            row(number: 2, repository: "SampleOrg/other", milestoneTitle: "v9.9")
         ])
-        XCTAssertEqual(MilestoneSuggestions.titles(in: subject, repository: "kong/KONG"), ["v2.4"],
+        XCTAssertEqual(MilestoneSuggestions.titles(in: subject, repository: "sampleorg/SAMPLEORG"), ["v2.4"],
                        "the repository is matched the way filtering compares it, case-insensitively")
-        XCTAssertEqual(MilestoneSuggestions.titles(in: subject, repository: "Kong/other"), ["v9.9"])
-        XCTAssertEqual(MilestoneSuggestions.titles(in: subject, repository: "Kong/absent"), [])
+        XCTAssertEqual(MilestoneSuggestions.titles(in: subject, repository: "SampleOrg/other"), ["v9.9"])
+        XCTAssertEqual(MilestoneSuggestions.titles(in: subject, repository: "SampleOrg/absent"), [])
         XCTAssertEqual(MilestoneSuggestions.titles(in: subject, repository: "  "), [],
                        "an empty repository field has nothing to offer")
     }
@@ -541,7 +541,7 @@ final class MilestoneSuggestionsTests: XCTestCase {
             row(number: 2, milestoneTitle: "V2.4"),
             row(number: 3, milestoneTitle: "v2.4")
         ])
-        XCTAssertEqual(MilestoneSuggestions.titles(in: subject, repository: "Kong/kong"), ["V2.4", "v2.5"],
+        XCTAssertEqual(MilestoneSuggestions.titles(in: subject, repository: "SampleOrg/sampleorg"), ["V2.4", "v2.5"],
                        "one suggestion per milestone, keeping the spelling first seen, in a stable order")
     }
 
@@ -551,13 +551,13 @@ final class MilestoneSuggestionsTests: XCTestCase {
             row(number: 2, milestoneTitle: "kept-for-display", milestoneKnown: nil),
             row(number: 3, milestoneTitle: "stale-after-a-rejection", milestoneKnown: false)
         ])
-        XCTAssertEqual(MilestoneSuggestions.titles(in: subject, repository: "Kong/kong"), ["v2.4"],
+        XCTAssertEqual(MilestoneSuggestions.titles(in: subject, repository: "SampleOrg/sampleorg"), ["v2.4"],
                        "a title kept for display is not something the collection answered")
     }
 
     func testACollectedMergedPullRequestContributesItsTitle() {
-        let subject = snapshot(merged: [row(number: 7, section: .merged, milestoneTitle: "aigw-2.4.1")])
-        XCTAssertEqual(MilestoneSuggestions.titles(in: subject, repository: "Kong/kong"), ["aigw-2.4.1"],
+        let subject = snapshot(merged: [row(number: 7, section: .merged, milestoneTitle: "api-2.4.1")])
+        XCTAssertEqual(MilestoneSuggestions.titles(in: subject, repository: "SampleOrg/sampleorg"), ["api-2.4.1"],
                        "the pool is every collected section, so a milestone only a merged PR carried is still offered")
     }
 }

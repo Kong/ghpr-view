@@ -58,7 +58,7 @@ final class ProfilesServiceTests: XCTestCase {
             activeProfileID: active,
             profiles: [
                 Profile(id: "personal-default", name: "Personal", kind: .personal),
-                Profile(id: "team-kong", name: "Kong", kind: .team, teamContext: TeamContext(
+                Profile(id: "team-sampleorg", name: "SampleOrg", kind: .team, teamContext: TeamContext(
                     memberSource: .manual,
                     members: [TeamMemberEntry(login: "alice"), TeamMemberEntry(login: "bob")]
                 ))
@@ -78,7 +78,7 @@ final class ProfilesServiceTests: XCTestCase {
         XCTAssertEqual(payload.revision, revision)
         XCTAssertEqual(payload.activeProfileID, "personal-default")
         XCTAssertFalse(payload.isReadOnly)
-        XCTAssertEqual(payload.profiles.map(\.id), ["personal-default", "team-kong"])
+        XCTAssertEqual(payload.profiles.map(\.id), ["personal-default", "team-sampleorg"])
 
         // Both spellings of "no moment known" pass through unchanged: a document seeded without a
         // creation time keeps `nil` (it must not be replaced by the epoch just because the store
@@ -109,18 +109,18 @@ final class ProfilesServiceTests: XCTestCase {
         let revision = try seed(document(), store: store)
 
         let used = respond(
-            LocalAPIRequest(command: .profileUse, profileID: "team-kong", expectedRevision: revision),
+            LocalAPIRequest(command: .profileUse, profileID: "team-sampleorg", expectedRevision: revision),
             store: store
         )
         XCTAssertTrue(used.ok, used.error?.message ?? "")
         let switched = try XCTUnwrap(used.profiles)
-        XCTAssertEqual(switched.activeProfileID, "team-kong")
+        XCTAssertEqual(switched.activeProfileID, "team-sampleorg")
         XCTAssertNotEqual(switched.revision, revision, "a real switch changes the bytes, so the revision moves")
 
         // The visibility rule the CLI and MCP depend on: the next read, with no profile named,
         // follows the new active profile rather than the one cached before the switch.
         let reread = respond(LocalAPIRequest(command: .profilesList), store: store)
-        XCTAssertEqual(try XCTUnwrap(reread.profiles).activeProfileID, "team-kong")
+        XCTAssertEqual(try XCTUnwrap(reread.profiles).activeProfileID, "team-sampleorg")
         XCTAssertEqual(try XCTUnwrap(reread.profiles).revision, switched.revision)
     }
 
@@ -192,13 +192,13 @@ final class ProfilesServiceTests: XCTestCase {
         var reported: [String] = []
 
         let response = respondReportingSwitches(
-            LocalAPIRequest(command: .profileUse, profileID: "team-kong", expectedRevision: revision),
+            LocalAPIRequest(command: .profileUse, profileID: "team-sampleorg", expectedRevision: revision),
             store: store,
             into: { reported.append($0) }
         )
 
         XCTAssertTrue(response.ok)
-        XCTAssertEqual(reported, ["team-kong"])
+        XCTAssertEqual(reported, ["team-sampleorg"])
     }
 
     /// Jonathan's rule: a same-ID no-op keeps the generation, so it must not look like a switch.
@@ -230,7 +230,7 @@ final class ProfilesServiceTests: XCTestCase {
         let response = respondReportingSwitches(
             LocalAPIRequest(
                 command: .profileUse,
-                profileID: "team-kong",
+                profileID: "team-sampleorg",
                 expectedRevision: revision &+ 1
             ),
             store: store,
@@ -247,7 +247,7 @@ final class ProfilesServiceTests: XCTestCase {
         let revision = try seed(document(), store: store)
 
         let response = respond(
-            LocalAPIRequest(command: .profileUse, profileID: "team-kong"),
+            LocalAPIRequest(command: .profileUse, profileID: "team-sampleorg"),
             store: store
         )
         XCTAssertFalse(response.ok)
@@ -287,7 +287,7 @@ final class ProfilesServiceTests: XCTestCase {
 
         // Named: that profile answers, and the active profile does not move.
         guard case .views(let named, _, _) = ProfilesService.scopedViews(
-            LocalAPIRequest(command: .viewsList, profileID: "team-kong"), store: store
+            LocalAPIRequest(command: .viewsList, profileID: "team-sampleorg"), store: store
         ) else {
             return XCTFail("a named profile should answer")
         }
@@ -325,7 +325,7 @@ final class ProfilesServiceTests: XCTestCase {
 
         // Named B: B's rules, even though A is active and the two disagree.
         guard case .views(_, let namedRules, _) = ProfilesService.scopedViews(
-            LocalAPIRequest(command: .viewsList, profileID: "team-kong"), store: store
+            LocalAPIRequest(command: .viewsList, profileID: "team-sampleorg"), store: store
         ) else {
             return XCTFail("a named profile should answer")
         }
@@ -364,7 +364,7 @@ final class ProfilesServiceTests: XCTestCase {
         let store = store()
         let revision = try seed(document(), store: store)
         let response = ProfilesService.respond(
-            to: LocalAPIRequest(command: .teamBottlenecks, profileID: "team-kong"),
+            to: LocalAPIRequest(command: .teamBottlenecks, profileID: "team-sampleorg"),
             command: .teamBottlenecks,
             store: store,
             prs: { self.collection(openSetComplete: true) },
@@ -372,7 +372,7 @@ final class ProfilesServiceTests: XCTestCase {
         )
         XCTAssertTrue(response.ok, response.error?.message ?? "")
         let team = try XCTUnwrap(response.team)
-        XCTAssertEqual(team.profileID, "team-kong")
+        XCTAssertEqual(team.profileID, "team-sampleorg")
         XCTAssertEqual(team.revision, revision)
         // No PRs in this pass: the cards say zero, and the median review wait says it has no
         // samples rather than inventing 0h.
@@ -389,7 +389,7 @@ final class ProfilesServiceTests: XCTestCase {
         _ = try seed(document(), store: store)
 
         let response = ProfilesService.respond(
-            to: LocalAPIRequest(command: .teamLoad, profileID: "team-kong"),
+            to: LocalAPIRequest(command: .teamLoad, profileID: "team-sampleorg"),
             command: .teamLoad,
             store: store,
             prs: { self.collection(openSetComplete: false) },
@@ -408,10 +408,10 @@ final class ProfilesServiceTests: XCTestCase {
         _ = try seed(document(), store: store)
 
         let response = ProfilesService.respond(
-            to: LocalAPIRequest(command: .teamLoad, profileID: "team-kong"),
+            to: LocalAPIRequest(command: .teamLoad, profileID: "team-sampleorg"),
             command: .teamLoad,
             store: store,
-            prs: { self.collection([PRSnapshot(repo: "kong/kong", number: 1)], openSetComplete: false) },
+            prs: { self.collection([PRSnapshot(repo: "sampleorg/sampleorg", number: 1)], openSetComplete: false) },
             now: now
         )
 
@@ -426,12 +426,12 @@ final class ProfilesServiceTests: XCTestCase {
     /// failure has something to fall back to.
     private func syncedTeamDocument(cache: GitHubTeamCache) -> ProfilesDocument {
         ProfilesDocument(
-            activeProfileID: "team-kong",
+            activeProfileID: "team-sampleorg",
             profiles: [
                 Profile(id: "personal-default", name: "Personal", kind: .personal),
                 Profile(
-                    id: "team-kong",
-                    name: "Kong",
+                    id: "team-sampleorg",
+                    name: "SampleOrg",
                     kind: .team,
                     teamContext: TeamContext(
                         memberSource: .githubTeam,
@@ -445,7 +445,7 @@ final class ProfilesServiceTests: XCTestCase {
 
     private func teamMarkdown(_ store: ProfileStore) throws -> String {
         let response = ProfilesService.respond(
-            to: LocalAPIRequest(command: .teamLoad, profileID: "team-kong"),
+            to: LocalAPIRequest(command: .teamLoad, profileID: "team-sampleorg"),
             command: .teamLoad,
             store: store,
             prs: { self.collection(openSetComplete: true) },
@@ -461,7 +461,7 @@ final class ProfilesServiceTests: XCTestCase {
     func testTeamOpsShowsSuccessThenAFailureFallsBackThenASuccessRestores() throws {
         let store = store()
         _ = try seed(syncedTeamDocument(cache: GitHubTeamCache(
-            org: "kong", slug: "gateway", lastSyncedAt: now, logins: ["alice", "bob"]
+            org: "sampleorg", slug: "gateway", lastSyncedAt: now, logins: ["alice", "bob"]
         )), store: store)
 
         let synced = try teamMarkdown(store)
@@ -469,16 +469,16 @@ final class ProfilesServiceTests: XCTestCase {
         XCTAssertFalse(synced.contains("@carol"), "a successful cache wins over the hand-written list")
 
         _ = try TeamMemberSync.recordFailure(
-            reason: "403 Forbidden", org: "kong", slug: "gateway", at: now,
-            store: store, profileID: "team-kong"
+            reason: "403 Forbidden", org: "sampleorg", slug: "gateway", at: now,
+            store: store, profileID: "team-sampleorg"
         )
         let failed = try teamMarkdown(store)
         XCTAssertTrue(failed.contains("@carol"), "an explicit failure falls back to the hand-written roster")
         XCTAssertFalse(failed.contains("@alice"), "and never presents the stale cache as current")
 
         _ = try TeamMemberSync.record(
-            logins: ["dave"], org: "kong", slug: "gateway", at: now.addingTimeInterval(60),
-            store: store, profileID: "team-kong"
+            logins: ["dave"], org: "sampleorg", slug: "gateway", at: now.addingTimeInterval(60),
+            store: store, profileID: "team-sampleorg"
         )
         let recovered = try teamMarkdown(store)
         XCTAssertTrue(recovered.contains("@dave"), "a success restores the remote roster")
@@ -490,17 +490,17 @@ final class ProfilesServiceTests: XCTestCase {
     func testMemberCountAlsoFollowsTheCommittedFailure() throws {
         let store = store()
         _ = try seed(syncedTeamDocument(cache: GitHubTeamCache(
-            org: "kong", slug: "gateway", lastSyncedAt: now, logins: ["alice", "bob"]
+            org: "sampleorg", slug: "gateway", lastSyncedAt: now, logins: ["alice", "bob"]
         )), store: store)
         XCTAssertEqual(try XCTUnwrap(respond(LocalAPIRequest(command: .profilesList), store: store).profiles)
-            .profiles.first { $0.id == "team-kong" }?.memberCount, 2)
+            .profiles.first { $0.id == "team-sampleorg" }?.memberCount, 2)
 
         _ = try TeamMemberSync.recordFailure(
-            reason: "403 Forbidden", org: "kong", slug: "gateway", at: now,
-            store: store, profileID: "team-kong"
+            reason: "403 Forbidden", org: "sampleorg", slug: "gateway", at: now,
+            store: store, profileID: "team-sampleorg"
         )
         XCTAssertEqual(try XCTUnwrap(respond(LocalAPIRequest(command: .profilesList), store: store).profiles)
-            .profiles.first { $0.id == "team-kong" }?.memberCount, 1, "the hand-written fallback")
+            .profiles.first { $0.id == "team-sampleorg" }?.memberCount, 1, "the hand-written fallback")
     }
 
     func testAnUnknownProfileIsReportedAsNotFound() throws {
@@ -524,7 +524,7 @@ final class ProfilesServiceTests: XCTestCase {
         try Data(newer.utf8).write(to: url)
 
         let response = respond(
-            LocalAPIRequest(command: .profileUse, profileID: "team-kong", expectedRevision: 0),
+            LocalAPIRequest(command: .profileUse, profileID: "team-sampleorg", expectedRevision: 0),
             store: store
         )
         XCTAssertFalse(response.ok)
@@ -588,7 +588,7 @@ final class ProfilesServiceTests: XCTestCase {
         XCTAssertEqual(payload.activeProfileID, "personal-default")
         XCTAssertEqual(
             payload.profiles.map(\.id),
-            ["personal-default", "team-kong", "side-project"]
+            ["personal-default", "team-sampleorg", "side-project"]
         )
     }
 
@@ -603,7 +603,7 @@ final class ProfilesServiceTests: XCTestCase {
         let response = respond(
             LocalAPIRequest(
                 command: .profileUpdate,
-                profileID: "team-kong",
+                profileID: "team-sampleorg",
                 expectedRevision: revision,
                 profileAccent: "#0f0"
             ),
@@ -611,8 +611,8 @@ final class ProfilesServiceTests: XCTestCase {
         )
 
         XCTAssertTrue(response.ok, response.error?.message ?? "")
-        let edited = try XCTUnwrap(store.snapshot().document.profile(id: "team-kong"))
-        XCTAssertEqual(edited.name, "Kong")
+        let edited = try XCTUnwrap(store.snapshot().document.profile(id: "team-sampleorg"))
+        XCTAssertEqual(edited.name, "SampleOrg")
         XCTAssertEqual(edited.accent, "#0f0")
         XCTAssertEqual(edited.kind, .team, "an edit cannot change the kind")
         XCTAssertEqual(edited.teamContext, seeded.profiles[1].teamContext, "nor the roster")
@@ -620,7 +620,7 @@ final class ProfilesServiceTests: XCTestCase {
         let refused = respond(
             LocalAPIRequest(
                 command: .profileUpdate,
-                profileID: "team-kong",
+                profileID: "team-sampleorg",
                 expectedRevision: store.revision(),
                 profileNotificationMode: "loud"
             ),
@@ -678,7 +678,7 @@ final class ProfilesServiceTests: XCTestCase {
         _ = try seed(seeded, store: store)
 
         let exported = respond(
-            LocalAPIRequest(command: .profileExport, profileID: "team-kong"),
+            LocalAPIRequest(command: .profileExport, profileID: "team-sampleorg"),
             store: store
         )
         XCTAssertTrue(exported.ok, exported.error?.message ?? "")
@@ -689,8 +689,8 @@ final class ProfilesServiceTests: XCTestCase {
             store: store
         )
         XCTAssertTrue(imported.ok, imported.error?.message ?? "")
-        XCTAssertEqual(imported.importedProfileID, "team-kong-imported")
-        let landed = try XCTUnwrap(store.snapshot().document.profile(id: "team-kong-imported"))
+        XCTAssertEqual(imported.importedProfileID, "team-sampleorg-imported")
+        let landed = try XCTUnwrap(store.snapshot().document.profile(id: "team-sampleorg-imported"))
         XCTAssertEqual(landed.notificationMode, .focusMute, "an imported profile starts muted")
         XCTAssertEqual(landed.badgePolicy?.includeViewIds, [], "and contributes no badge")
         XCTAssertEqual(landed.teamContext, team.teamContext)
@@ -717,7 +717,7 @@ final class ProfilesServiceTests: XCTestCase {
         let store = store()
         _ = try seed(document(), store: store)
         let exported = respond(
-            LocalAPIRequest(command: .profileExport, profileID: "team-kong"),
+            LocalAPIRequest(command: .profileExport, profileID: "team-sampleorg"),
             store: store
         )
         let package = try XCTUnwrap(exported.package)
@@ -741,7 +741,7 @@ final class ProfilesServiceTests: XCTestCase {
         XCTAssertFalse(stale.ok)
         XCTAssertEqual(stale.error?.code, LocalAPIErrorCode.profileRevisionConflict.rawValue)
         XCTAssertEqual(stale.error?.details?.revision, before.revision)
-        XCTAssertEqual(store.snapshot().document.profiles.map(\.id), ["personal-default", "team-kong"])
+        XCTAssertEqual(store.snapshot().document.profiles.map(\.id), ["personal-default", "team-sampleorg"])
         XCTAssertEqual(
             try Data(contentsOf: directory.appendingPathComponent(ProfilesDocument.fileName)),
             bytesBefore
@@ -761,7 +761,7 @@ final class ProfilesServiceTests: XCTestCase {
             onProfilesWritten: { adopted.append($0.revision) }
         )
         XCTAssertTrue(accepted.ok, accepted.error?.message ?? "")
-        XCTAssertEqual(accepted.importedProfileID, "team-kong-imported")
+        XCTAssertEqual(accepted.importedProfileID, "team-sampleorg-imported")
         XCTAssertEqual(adopted, [try XCTUnwrap(accepted.profiles).revision])
         XCTAssertEqual(adopted.first, store.revision())
     }
@@ -769,10 +769,10 @@ final class ProfilesServiceTests: XCTestCase {
     func testApplyRequiresAPinnedRevisionATargetAndAPackage() throws {
         let store = store()
         let revision = try seed(document(), store: store)
-        let text = try packageText(for: try XCTUnwrap(store.snapshot().document.profile(id: "team-kong")))
+        let text = try packageText(for: try XCTUnwrap(store.snapshot().document.profile(id: "team-sampleorg")))
 
         let noRevision = respond(
-            LocalAPIRequest(command: .profileApply, profileID: "team-kong", package: text),
+            LocalAPIRequest(command: .profileApply, profileID: "team-sampleorg", package: text),
             store: store
         )
         XCTAssertFalse(noRevision.ok)
@@ -788,7 +788,7 @@ final class ProfilesServiceTests: XCTestCase {
         let noPackage = respond(
             LocalAPIRequest(
                 command: .profileApply,
-                profileID: "team-kong",
+                profileID: "team-sampleorg",
                 expectedRevision: revision
             ),
             store: store
@@ -804,8 +804,8 @@ final class ProfilesServiceTests: XCTestCase {
         let store = store()
         _ = try seed(document(), store: store)
         let before = store.snapshot()
-        var edited = try XCTUnwrap(before.document.profile(id: "team-kong"))
-        edited.name = "Kong Platform"
+        var edited = try XCTUnwrap(before.document.profile(id: "team-sampleorg"))
+        edited.name = "SampleOrg Platform"
         edited.views = [SavedViewDefinition(id: "review-queue", name: "Review queue", kind: .search)]
         edited.defaultBlockerRules.staleHours = 6
         let text = try packageText(for: edited)
@@ -814,7 +814,7 @@ final class ProfilesServiceTests: XCTestCase {
         let dry = ProfilesService.respond(
             to: LocalAPIRequest(
                 command: .profileApply,
-                profileID: "team-kong",
+                profileID: "team-sampleorg",
                 expectedRevision: before.revision,
                 package: text,
                 dryRun: true
@@ -829,12 +829,12 @@ final class ProfilesServiceTests: XCTestCase {
         XCTAssertEqual(dry.changed, true)
         XCTAssertEqual(dry.profiles?.revision, before.revision)
         XCTAssertTrue(adopted.isEmpty, "a dry run must not refresh anything")
-        XCTAssertEqual(store.snapshot().document.profile(id: "team-kong")?.name, "Kong")
+        XCTAssertEqual(store.snapshot().document.profile(id: "team-sampleorg")?.name, "SampleOrg")
 
         let write = ProfilesService.respond(
             to: LocalAPIRequest(
                 command: .profileApply,
-                profileID: "team-kong",
+                profileID: "team-sampleorg",
                 expectedRevision: before.revision,
                 package: text
             ),
@@ -850,8 +850,8 @@ final class ProfilesServiceTests: XCTestCase {
         XCTAssertNotEqual(written.revision, before.revision)
         XCTAssertEqual(written.activeProfileID, "personal-default", "apply does not switch")
         XCTAssertEqual(adopted, [written.revision])
-        let landed = try XCTUnwrap(store.snapshot().document.profile(id: "team-kong"))
-        XCTAssertEqual(landed.name, "Kong Platform")
+        let landed = try XCTUnwrap(store.snapshot().document.profile(id: "team-sampleorg"))
+        XCTAssertEqual(landed.name, "SampleOrg Platform")
         XCTAssertEqual(landed.views, edited.views)
         XCTAssertEqual(landed.defaultBlockerRules.staleHours, 6)
         XCTAssertEqual(landed.teamContext, edited.teamContext)
@@ -861,7 +861,7 @@ final class ProfilesServiceTests: XCTestCase {
         let again = ProfilesService.respond(
             to: LocalAPIRequest(
                 command: .profileApply,
-                profileID: "team-kong",
+                profileID: "team-sampleorg",
                 expectedRevision: written.revision,
                 package: text
             ),
@@ -880,14 +880,14 @@ final class ProfilesServiceTests: XCTestCase {
     func testApplyWithAStaleRevisionIsAConflictAndNeverCallsBack() throws {
         let store = store()
         let revision = try seed(document(), store: store)
-        let text = try packageText(for: try XCTUnwrap(store.snapshot().document.profile(id: "team-kong")))
+        let text = try packageText(for: try XCTUnwrap(store.snapshot().document.profile(id: "team-sampleorg")))
         let bytesBefore = try Data(contentsOf: directory.appendingPathComponent(ProfilesDocument.fileName))
         var adopted: [UInt64] = []
 
         let stale = ProfilesService.respond(
             to: LocalAPIRequest(
                 command: .profileApply,
-                profileID: "team-kong",
+                profileID: "team-sampleorg",
                 expectedRevision: revision &+ 1,
                 package: text
             ),

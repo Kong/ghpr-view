@@ -18,11 +18,11 @@ final class SavedViewsEndToEndTests: XCTestCase {
 
     private func pr(_ number: Int, stage: String, blockers: [SavedViewAPIBlocker]) -> SavedViewEvaluationPR {
         SavedViewEvaluationPR(
-            repository: "Kong/kong",
+            repository: "SampleOrg/sampleorg",
             number: number,
             title: "Fix \(number)",
             authorLogin: "alice",
-            url: URL(string: "https://github.com/Kong/kong/pull/\(number)")!,
+            url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/\(number)")!,
             stageRaw: stage,
             actorRaw: "me",
             blockers: blockers,
@@ -49,7 +49,7 @@ final class SavedViewsEndToEndTests: XCTestCase {
                     ],
                     membershipKnown: true,
                     progress: SavedViewMilestoneProgress(
-                        repository: "Kong/kong", title: "3.10.0", dueOn: nil,
+                        repository: "SampleOrg/sampleorg", title: "3.10.0", dueOn: nil,
                         mergedCount: 17, openCount: 3, closedUnmergedCount: nil
                     ),
                     incompleteSources: ["ci", "reviewThreads"]
@@ -329,7 +329,7 @@ final class SavedViewsEndToEndTests: XCTestCase {
 
             let query = runCLI(["view", "release-3-10"], socket: socket)
             XCTAssertEqual(query.status, 0, query.stderr)
-            XCTAssertTrue(query.stdout.contains("Kong/kong#1"), query.stdout)
+            XCTAssertTrue(query.stdout.contains("SampleOrg/sampleorg#1"), query.stdout)
 
             let digest = runCLI(["digest", "release-3-10"], socket: socket)
             XCTAssertEqual(digest.status, 0, digest.stderr)
@@ -353,8 +353,8 @@ final class SavedViewsEndToEndTests: XCTestCase {
                 arguments: #"{"view_id":"release-3-10","limit":20}"#,
                 socket: socket
             )
-            XCTAssertTrue(mcpQuery.contains("Kong/kong#1"), mcpQuery)
-            XCTAssertTrue(mcpQuery.contains("Kong/kong#7"), mcpQuery)
+            XCTAssertTrue(mcpQuery.contains("SampleOrg/sampleorg#1"), mcpQuery)
+            XCTAssertTrue(mcpQuery.contains("SampleOrg/sampleorg#7"), mcpQuery)
         }
     }
 

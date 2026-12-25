@@ -18,7 +18,7 @@ final class ProfileSwitchMenuTests: XCTestCase {
 
     private func twoProfiles() -> [Profile] {
         [
-            Profile(id: "profile-a", name: "Kong Gateway", kind: .personal),
+            Profile(id: "profile-a", name: "Demo Gateway", kind: .personal),
             Profile(id: "profile-b", name: "Team", kind: .team, accent: "green")
         ]
     }
@@ -30,7 +30,7 @@ final class ProfileSwitchMenuTests: XCTestCase {
         XCTAssertEqual(
             model.switchItems,
             [
-                ProfileSwitchItem(id: "profile-a", name: "Kong Gateway", isActive: false),
+                ProfileSwitchItem(id: "profile-a", name: "Demo Gateway", isActive: false),
                 ProfileSwitchItem(id: "profile-b", name: "Team", isActive: true)
             ]
         )
@@ -56,7 +56,7 @@ final class ProfileSwitchMenuTests: XCTestCase {
         let model = makeModel(profiles: twoProfiles(), active: "profile-b")
         let menu = try XCTUnwrap(ProfileSwitchMenu.makeMenu(model: model))
 
-        XCTAssertEqual(menu.items.map(\.title), ["Kong Gateway", "Team"])
+        XCTAssertEqual(menu.items.map(\.title), ["Demo Gateway", "Team"])
         XCTAssertEqual(menu.items.map(\.state), [.off, .on])
         XCTAssertEqual(menu.items.map { $0.representedObject as? String }, ["profile-a", "profile-b"])
     }
@@ -231,9 +231,9 @@ final class ProfileSwitchMenuTests: XCTestCase {
         XCTAssertEqual(
             ProfileAccentBarView.captionTarget(
                 hoveredSegment: 1,
-                names: ["Kong Gateway", "Team"],
+                names: ["Demo Gateway", "Team"],
                 muted: [false, true],
-                activeName: "Kong Gateway",
+                activeName: "Demo Gateway",
                 activeMuted: false
             ),
             .init(name: "Team", isMuted: true),
@@ -242,23 +242,23 @@ final class ProfileSwitchMenuTests: XCTestCase {
         XCTAssertEqual(
             ProfileAccentBarView.captionTarget(
                 hoveredSegment: nil,
-                names: ["Kong Gateway", "Team"],
+                names: ["Demo Gateway", "Team"],
                 muted: [false, true],
-                activeName: "Kong Gateway",
+                activeName: "Demo Gateway",
                 activeMuted: false
             ),
-            .init(name: "Kong Gateway", isMuted: false),
+            .init(name: "Demo Gateway", isMuted: false),
             "in the hot zone but off a slice: the active profile's caption"
         )
         XCTAssertEqual(
             ProfileAccentBarView.captionTarget(
                 hoveredSegment: 9,
-                names: ["Kong Gateway", "Team"],
+                names: ["Demo Gateway", "Team"],
                 muted: [false, true],
-                activeName: "Kong Gateway",
+                activeName: "Demo Gateway",
                 activeMuted: true
             ),
-            .init(name: "Kong Gateway", isMuted: true),
+            .init(name: "Demo Gateway", isMuted: true),
             "an index past the list falls back rather than reading out of bounds"
         )
     }
@@ -381,12 +381,12 @@ final class ProfileSwitchMenuTests: XCTestCase {
         controller.profileSectionProvider = { ProfileSwitchMenu.makeContent(model: model) }
 
         let menu = controller.makeContextMenu()
-        // Layout: Kong Gateway, Team, separator, version, separator, Updates, separator,
+        // Layout: Demo Gateway, Team, separator, version, separator, Updates, separator,
         // Command Palette…, separator, Mark All…, separator, Quit — a flat list at the top,
         // no submenu to hover through.
         XCTAssertEqual(
             menu.items.prefix(3).map(\.title),
-            ["Kong Gateway", "Team", ""]
+            ["Demo Gateway", "Team", ""]
         )
         XCTAssertEqual(menu.items[0].state, .on)
         XCTAssertEqual(menu.items[1].state, .off)
@@ -410,7 +410,7 @@ final class ProfileSwitchMenuTests: XCTestCase {
         let panelMenu = try XCTUnwrap(
             ProfileSwitchMenu.makeMenu(model: model, onManageProfiles: { opened += 1 })
         )
-        XCTAssertEqual(panelMenu.items.map(\.title), ["Kong Gateway", "Team", "", "Manage Profiles…"])
+        XCTAssertEqual(panelMenu.items.map(\.title), ["Demo Gateway", "Team", "", "Manage Profiles…"])
         panelMenu.performActionForItem(at: 3)
         XCTAssertEqual(opened, 1)
 

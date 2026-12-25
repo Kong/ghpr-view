@@ -106,7 +106,7 @@ final class SavedViewSummaryRendererTests: XCTestCase {
             kind: .milestone,
             generatedAt: date("2026-12-09T02:00:00Z"),
             progress: SavedViewMilestoneProgress(
-                repository: "Kong/kong",
+                repository: "SampleOrg/sampleorg",
                 title: "3.10.0",
                 dueOn: date("2026-12-12T00:00:00Z"),
                 mergedCount: 17,
@@ -114,33 +114,33 @@ final class SavedViewSummaryRendererTests: XCTestCase {
                 closedUnmergedCount: 2
             ),
             prs: [
-                pr("Kong/kong", 14201, title: "Fix proxy cache race", stage: .blocked, blockers: [
+                pr("SampleOrg/sampleorg", 14201, title: "Fix proxy cache race", stage: .blocked, blockers: [
                     blocker(.ciFailed, severity: 90, count: 3, since: date("2026-12-07T01:00:00Z")),
                     blocker(.unresolvedThreads, severity: 80, count: 2, since: date("2026-12-08T02:00:00Z"))
                 ]),
-                pr("Kong/kong", 14218, title: "Upgrade OpenResty patch", author: "bob", stage: .blocked, blockers: [
+                pr("SampleOrg/sampleorg", 14218, title: "Upgrade OpenResty patch", author: "bob", stage: .blocked, blockers: [
                     blocker(.mergeConflict, severity: 70, since: date("2026-12-08T20:00:00Z"))
                 ]),
-                pr("Kong/kong", 14205, title: "Docs", stage: .ready),
-                pr("Kong/kong", 14220, title: "Admin API", stage: .inReview)
+                pr("SampleOrg/sampleorg", 14205, title: "Docs", stage: .ready),
+                pr("SampleOrg/sampleorg", 14220, title: "Admin API", stage: .inReview)
             ]
         )
 
         XCTAssertEqual(
             SavedViewSummaryRenderer.render(input, options: options()),
             """
-            ## Kong/kong 3.10.0 — Release blockers
+            ## SampleOrg/sampleorg 3.10.0 — Release blockers
             17/25 Merged (68%) · due 2026-12-12 · 2 blocked · 1 ready to merge
 
             ### Blocked (2)
-            - [Kong/kong#14201](https://github.com/Kong/kong/pull/14201) Fix proxy cache race · @alice · `ci_failed:3` · `unresolved_threads:2` · 2d
-            - [Kong/kong#14218](https://github.com/Kong/kong/pull/14218) Upgrade OpenResty patch · @bob · `merge_conflict` · 6h
+            - [SampleOrg/sampleorg#14201](https://github.com/SampleOrg/sampleorg/pull/14201) Fix proxy cache race · @alice · `ci_failed:3` · `unresolved_threads:2` · 2d
+            - [SampleOrg/sampleorg#14218](https://github.com/SampleOrg/sampleorg/pull/14218) Upgrade OpenResty patch · @bob · `merge_conflict` · 6h
 
             ### Ready to merge (1)
-            - [Kong/kong#14205](https://github.com/Kong/kong/pull/14205) Docs · @alice
+            - [SampleOrg/sampleorg#14205](https://github.com/SampleOrg/sampleorg/pull/14205) Docs · @alice
 
             ### In review (1)
-            - [Kong/kong#14220](https://github.com/Kong/kong/pull/14220) Admin API · @alice
+            - [SampleOrg/sampleorg#14220](https://github.com/SampleOrg/sampleorg/pull/14220) Admin API · @alice
             """
         )
     }
@@ -152,7 +152,7 @@ final class SavedViewSummaryRendererTests: XCTestCase {
             kind: .search,
             generatedAt: date("2026-12-09T02:00:00Z"),
             prs: [
-                pr("Kong/kong", 1, stage: .blocked, blockers: [
+                pr("SampleOrg/sampleorg", 1, stage: .blocked, blockers: [
                     blocker(.ciFailed, severity: 90),
                     blocker(.ciPending, blocking: false, severity: 20),
                     blocker(.awaitingReview, blocking: false, severity: 10)
@@ -169,7 +169,7 @@ final class SavedViewSummaryRendererTests: XCTestCase {
         let input = SavedViewSummaryInput(
             viewID: "v", viewName: "Mine", kind: .search,
             generatedAt: date("2026-12-09T02:00:00Z"),
-            prs: [pr("Kong/kong", 1, stage: .closed), pr("Kong/kong", 2, stage: .ready)]
+            prs: [pr("SampleOrg/sampleorg", 1, stage: .closed), pr("SampleOrg/sampleorg", 2, stage: .ready)]
         )
         let markdown = SavedViewSummaryRenderer.render(input, options: options())
         XCTAssertFalse(markdown.contains("#1]"))
@@ -180,7 +180,7 @@ final class SavedViewSummaryRendererTests: XCTestCase {
         let input = SavedViewSummaryInput(
             viewID: "v", viewName: "Mine", kind: .search,
             generatedAt: date("2026-12-09T02:00:00Z"),
-            prs: [pr("Kong/kong", 3, stage: .merged, mergedAt: date("2026-12-08T20:00:00Z"))]
+            prs: [pr("SampleOrg/sampleorg", 3, stage: .merged, mergedAt: date("2026-12-08T20:00:00Z"))]
         )
         XCTAssertFalse(SavedViewSummaryRenderer.render(input, options: options()).contains("#3]"))
         let withMerged = SavedViewSummaryRenderer.render(input, options: options(includeMerged: true))
@@ -208,7 +208,7 @@ final class SavedViewSummaryRendererTests: XCTestCase {
         let input = SavedViewSummaryInput(
             viewID: "v", viewName: "Mine", kind: .search,
             generatedAt: date("2026-12-09T02:00:00Z"),
-            prs: [pr("Kong/kong", 1, stage: .ready)],
+            prs: [pr("SampleOrg/sampleorg", 1, stage: .ready)],
             // Deliberately unsorted, and a Set: the note must still come out in allCases order.
             incompleteSources: [.reviewThreads, .ci, .header]
         )
@@ -221,14 +221,14 @@ final class SavedViewSummaryRendererTests: XCTestCase {
             viewID: "v", viewName: "Mine", kind: .search,
             generatedAt: date("2026-12-09T02:00:00Z"),
             prs: [
-                pr("Kong/zeta", 7, stage: .blocked, blockers: [blocker(.ciFailed)]),
-                pr("Kong/alpha", 100, stage: .blocked, blockers: [blocker(.ciFailed)]),
-                pr("Kong/alpha", 99, stage: .blocked, blockers: [blocker(.ciFailed)]),
-                pr("Kong/alpha", 7, stage: .blocked, blockers: [blocker(.ciFailed)])
+                pr("SampleOrg/zeta", 7, stage: .blocked, blockers: [blocker(.ciFailed)]),
+                pr("SampleOrg/alpha", 100, stage: .blocked, blockers: [blocker(.ciFailed)]),
+                pr("SampleOrg/alpha", 99, stage: .blocked, blockers: [blocker(.ciFailed)]),
+                pr("SampleOrg/alpha", 7, stage: .blocked, blockers: [blocker(.ciFailed)])
             ]
         )
         let markdown = SavedViewSummaryRenderer.render(input, options: options())
-        let order = ["Kong/alpha#7", "Kong/alpha#99", "Kong/alpha#100", "Kong/zeta#7"]
+        let order = ["SampleOrg/alpha#7", "SampleOrg/alpha#99", "SampleOrg/alpha#100", "SampleOrg/zeta#7"]
         let positions = order.map { markdown.range(of: $0)!.lowerBound }
         XCTAssertEqual(positions, positions.sorted())
     }
@@ -238,8 +238,8 @@ final class SavedViewSummaryRendererTests: XCTestCase {
         let input = SavedViewSummaryInput(
             viewID: "v", viewName: "Mine", kind: .search,
             generatedAt: date("2026-12-09T02:00:00Z"),
-            prs: [pr("Kong/kong", 1, title: "line one\nline two", stage: .ready),
-                  pr("Kong/kong", 2, title: long, stage: .ready)]
+            prs: [pr("SampleOrg/sampleorg", 1, title: "line one\nline two", stage: .ready),
+                  pr("SampleOrg/sampleorg", 2, title: long, stage: .ready)]
         )
         let markdown = SavedViewSummaryRenderer.render(input, options: options())
         XCTAssertTrue(markdown.contains("line one line two"))
@@ -254,9 +254,9 @@ final class SavedViewSummaryRendererTests: XCTestCase {
             viewID: "v", viewName: "Milestone", kind: .milestone,
             generatedAt: date("2026-12-09T02:00:00Z"),
             progress: SavedViewMilestoneProgress(
-                repository: "Kong/kong", title: "3.11.0", mergedCount: 0, openCount: 0, closedUnmergedCount: 4
+                repository: "SampleOrg/sampleorg", title: "3.11.0", mergedCount: 0, openCount: 0, closedUnmergedCount: 4
             ),
-            prs: [pr("Kong/kong", 1, stage: .ready)]
+            prs: [pr("SampleOrg/sampleorg", 1, stage: .ready)]
         )
         let markdown = SavedViewSummaryRenderer.render(input, options: options())
         XCTAssertTrue(markdown.contains("0 merged"))
@@ -268,9 +268,9 @@ final class SavedViewSummaryRendererTests: XCTestCase {
             viewID: "v", viewName: "Milestone", kind: .milestone,
             generatedAt: date("2026-12-09T02:00:00Z"),
             progress: SavedViewMilestoneProgress(
-                repository: "Kong/kong", title: "3.10.0", mergedCount: 3, openCount: 1, closedUnmergedCount: 96
+                repository: "SampleOrg/sampleorg", title: "3.10.0", mergedCount: 3, openCount: 1, closedUnmergedCount: 96
             ),
-            prs: [pr("Kong/kong", 1, stage: .ready)]
+            prs: [pr("SampleOrg/sampleorg", 1, stage: .ready)]
         )
         // 96 abandoned PRs must not drag the number down, and truncating the list must not move it.
         let markdown = SavedViewSummaryRenderer.render(input, options: options(limit: 1))
@@ -283,9 +283,9 @@ final class SavedViewSummaryRendererTests: XCTestCase {
             viewID: "v", viewName: "Milestone", kind: .milestone,
             generatedAt: date("2026-12-09T02:00:00Z"),
             progress: SavedViewMilestoneProgress(
-                repository: "Kong/kong", title: "3.12.0", mergedCount: 2, openCount: 1
+                repository: "SampleOrg/sampleorg", title: "3.12.0", mergedCount: 2, openCount: 1
             ),
-            prs: [pr("Kong/kong", 1, stage: .ready)]
+            prs: [pr("SampleOrg/sampleorg", 1, stage: .ready)]
         )
         let markdown = SavedViewSummaryRenderer.render(input, options: options())
         XCTAssertTrue(markdown.contains("2/3 Merged (67%)"), markdown)
@@ -294,7 +294,7 @@ final class SavedViewSummaryRendererTests: XCTestCase {
     // MARK: - Truncation
 
     func testTruncationDistinguishesShownFromMatched() {
-        let prs = (1...7).map { pr("Kong/kong", $0, stage: $0 <= 5 ? .blocked : .ready, blockers: $0 <= 5 ? [blocker(.ciFailed)] : []) }
+        let prs = (1...7).map { pr("SampleOrg/sampleorg", $0, stage: $0 <= 5 ? .blocked : .ready, blockers: $0 <= 5 ? [blocker(.ciFailed)] : []) }
         let input = SavedViewSummaryInput(
             viewID: "v", viewName: "Mine", kind: .search,
             generatedAt: date("2026-12-09T02:00:00Z"),
@@ -309,7 +309,7 @@ final class SavedViewSummaryRendererTests: XCTestCase {
     }
 
     func testALimitLargerThanTheViewChangesNothing() {
-        let prs = [pr("Kong/kong", 1, stage: .blocked, blockers: [blocker(.ciFailed)])]
+        let prs = [pr("SampleOrg/sampleorg", 1, stage: .blocked, blockers: [blocker(.ciFailed)])]
         let input = SavedViewSummaryInput(
             viewID: "v", viewName: "Mine", kind: .search,
             generatedAt: date("2026-12-09T02:00:00Z"), prs: prs
@@ -329,13 +329,13 @@ final class SavedViewSummaryRendererTests: XCTestCase {
             kind: .search,
             generatedAt: date("2026-12-09T02:00:00Z"),
             prs: [
-                pr("Kong/kong", 1, title: "Needs my review", stage: .inReview, actor: .me,
+                pr("SampleOrg/sampleorg", 1, title: "Needs my review", stage: .inReview, actor: .me,
                    blockers: [blocker(.awaitingReview, blocking: false, severity: 10)]),
-                pr("Kong/kong", 2, title: "Waiting on author", stage: .inReview, actor: .author),
-                pr("Kong/kong", 3, title: "Ready", stage: .ready),
-                pr("Kong/kong", 4, title: "Unknown turn", stage: .inReview, actor: .none),
-                pr("Kong/kong", 5, title: "My draft", stage: .draft, actor: .me),
-                pr("Kong/kong", 6, title: "Stale draft", stage: .draft, actor: .none)
+                pr("SampleOrg/sampleorg", 2, title: "Waiting on author", stage: .inReview, actor: .author),
+                pr("SampleOrg/sampleorg", 3, title: "Ready", stage: .ready),
+                pr("SampleOrg/sampleorg", 4, title: "Unknown turn", stage: .inReview, actor: .none),
+                pr("SampleOrg/sampleorg", 5, title: "My draft", stage: .draft, actor: .me),
+                pr("SampleOrg/sampleorg", 6, title: "Stale draft", stage: .draft, actor: .none)
             ]
         )
         let markdown = SavedViewSummaryRenderer.render(input, options: options(.standup))
@@ -345,20 +345,20 @@ final class SavedViewSummaryRendererTests: XCTestCase {
             ## My plate — Standup 2026-12-09
 
             ### Waiting on me (2)
-            - [Kong/kong#1](https://github.com/Kong/kong/pull/1) Needs my review · @alice
-            - [Kong/kong#5](https://github.com/Kong/kong/pull/5) My draft · @alice
+            - [SampleOrg/sampleorg#1](https://github.com/SampleOrg/sampleorg/pull/1) Needs my review · @alice
+            - [SampleOrg/sampleorg#5](https://github.com/SampleOrg/sampleorg/pull/5) My draft · @alice
 
             ### Waiting on others (1)
-            - [Kong/kong#2](https://github.com/Kong/kong/pull/2) Waiting on author · @alice
+            - [SampleOrg/sampleorg#2](https://github.com/SampleOrg/sampleorg/pull/2) Waiting on author · @alice
 
             ### Ready to merge (1)
-            - [Kong/kong#3](https://github.com/Kong/kong/pull/3) Ready · @alice
+            - [SampleOrg/sampleorg#3](https://github.com/SampleOrg/sampleorg/pull/3) Ready · @alice
 
             ### In review (1)
-            - [Kong/kong#4](https://github.com/Kong/kong/pull/4) Unknown turn · @alice
+            - [SampleOrg/sampleorg#4](https://github.com/SampleOrg/sampleorg/pull/4) Unknown turn · @alice
 
             ### Draft (1)
-            - [Kong/kong#6](https://github.com/Kong/kong/pull/6) Stale draft · @alice
+            - [SampleOrg/sampleorg#6](https://github.com/SampleOrg/sampleorg/pull/6) Stale draft · @alice
             """
         )
     }
@@ -368,10 +368,10 @@ final class SavedViewSummaryRendererTests: XCTestCase {
             viewID: "standup", viewName: "My plate", kind: .search,
             generatedAt: date("2026-12-09T02:00:00Z"),
             prs: [
-                pr("Kong/kong", 1, title: "Fresh", stage: .merged, mergedAt: date("2026-12-09T00:00:00Z")),
-                pr("Kong/kong", 2, title: "Old", stage: .merged, mergedAt: date("2026-12-05T00:00:00Z")),
-                pr("Kong/kong", 3, title: "Unknown merge time", stage: .merged),
-                pr("Kong/kong", 4, title: "Future merge time", stage: .merged, mergedAt: date("2026-12-10T00:00:00Z"))
+                pr("SampleOrg/sampleorg", 1, title: "Fresh", stage: .merged, mergedAt: date("2026-12-09T00:00:00Z")),
+                pr("SampleOrg/sampleorg", 2, title: "Old", stage: .merged, mergedAt: date("2026-12-05T00:00:00Z")),
+                pr("SampleOrg/sampleorg", 3, title: "Unknown merge time", stage: .merged),
+                pr("SampleOrg/sampleorg", 4, title: "Future merge time", stage: .merged, mergedAt: date("2026-12-10T00:00:00Z"))
             ]
         )
         let markdown = SavedViewSummaryRenderer.render(input, options: options(.standup, includeMerged: true))
@@ -385,7 +385,7 @@ final class SavedViewSummaryRendererTests: XCTestCase {
         let input = SavedViewSummaryInput(
             viewID: "standup", viewName: "My plate", kind: .search,
             generatedAt: date("2026-12-09T02:00:00Z"),
-            prs: [pr("Kong/kong", 1, title: "Abandoned", stage: .closed, actor: .none)]
+            prs: [pr("SampleOrg/sampleorg", 1, title: "Abandoned", stage: .closed, actor: .none)]
         )
         let markdown = SavedViewSummaryRenderer.render(input, options: options(.standup))
         XCTAssertFalse(markdown.contains("Abandoned"))
@@ -397,7 +397,7 @@ final class SavedViewSummaryRendererTests: XCTestCase {
             viewID: "v", viewName: "Mine", kind: .search,
             generatedAt: date("2026-12-09T02:00:00Z"),
             prs: (1...12).map {
-                pr("Kong/\($0 % 3)", $0, stage: $0 % 2 == 0 ? .blocked : .inReview,
+                pr("SampleOrg/\($0 % 3)", $0, stage: $0 % 2 == 0 ? .blocked : .inReview,
                    actor: $0 % 4 == 0 ? .me : .author,
                    blockers: $0 % 2 == 0 ? [blocker(.ciFailed, count: $0)] : [])
             },
@@ -414,8 +414,8 @@ final class SavedViewSummaryRendererTests: XCTestCase {
             viewID: "v", viewName: "Mine", kind: .search,
             generatedAt: date("2026-12-09T02:00:00Z"),
             prs: [
-                pr("Kong/kong", 1, stage: .blocked, blockers: [blocker(.ciFailed)]),
-                pr("Kong/kong", 2, stage: .ready)
+                pr("SampleOrg/sampleorg", 1, stage: .blocked, blockers: [blocker(.ciFailed)]),
+                pr("SampleOrg/sampleorg", 2, stage: .ready)
             ]
         )
         let markdown = SavedViewSummaryRenderer.render(input, options: options())
@@ -426,7 +426,7 @@ final class SavedViewSummaryRendererTests: XCTestCase {
         let input = SavedViewSummaryInput(
             viewID: "standup", viewName: "My plate", kind: .search,
             generatedAt: date("2026-12-09T02:00:00Z"),
-            prs: [pr("Kong/kong", 1, title: "Nobody knows", stage: .blocked, actor: .none)]
+            prs: [pr("SampleOrg/sampleorg", 1, title: "Nobody knows", stage: .blocked, actor: .none)]
         )
         let markdown = SavedViewSummaryRenderer.render(input, options: options(.standup))
         XCTAssertTrue(markdown.contains("### Blocked (1)"), markdown)
@@ -438,9 +438,9 @@ final class SavedViewSummaryRendererTests: XCTestCase {
             viewID: "v", viewName: "Milestone", kind: .milestone,
             generatedAt: date("2026-12-09T02:00:00Z"),
             progress: SavedViewMilestoneProgress(
-                repository: "Kong/kong", title: "3.10.0", mergedCount: 4, openCount: nil
+                repository: "SampleOrg/sampleorg", title: "3.10.0", mergedCount: 4, openCount: nil
             ),
-            prs: [pr("Kong/kong", 1, stage: .ready)]
+            prs: [pr("SampleOrg/sampleorg", 1, stage: .ready)]
         )
         let mergedLine = SavedViewSummaryRenderer.render(onlyMerged, options: options())
         XCTAssertTrue(mergedLine.contains("4 merged"), mergedLine)
@@ -450,9 +450,9 @@ final class SavedViewSummaryRendererTests: XCTestCase {
             viewID: "v", viewName: "Milestone", kind: .milestone,
             generatedAt: date("2026-12-09T02:00:00Z"),
             progress: SavedViewMilestoneProgress(
-                repository: "Kong/kong", title: "3.10.0", mergedCount: nil, openCount: 6
+                repository: "SampleOrg/sampleorg", title: "3.10.0", mergedCount: nil, openCount: 6
             ),
-            prs: [pr("Kong/kong", 1, stage: .ready)]
+            prs: [pr("SampleOrg/sampleorg", 1, stage: .ready)]
         )
         let openLine = SavedViewSummaryRenderer.render(onlyOpen, options: options())
         XCTAssertTrue(openLine.contains("6 open"), openLine)
@@ -463,7 +463,7 @@ final class SavedViewSummaryRendererTests: XCTestCase {
         let input = SavedViewSummaryInput(
             viewID: "v", viewName: "Mine", kind: .search,
             generatedAt: date("2026-12-09T02:00:00Z"),
-            prs: [pr("Kong/kong", 1, stage: .merged, mergedAt: date("2026-12-09T00:00:00Z"))]
+            prs: [pr("SampleOrg/sampleorg", 1, stage: .merged, mergedAt: date("2026-12-09T00:00:00Z"))]
         )
         XCTAssertTrue(
             SavedViewSummaryRenderer.render(input, options: options())
@@ -489,7 +489,7 @@ final class SavedViewSummaryRendererTests: XCTestCase {
 
     func testReleaseGivesAnUnknownStageItsOwnHeadingInsteadOfDroppingIt() {
         let md = SavedViewSummaryRenderer.render(
-            makeInput(prs: [prRaw("Kong/kong", 1, title: "Reopened by hand", stage: "reopened", actor: "author")]),
+            makeInput(prs: [prRaw("SampleOrg/sampleorg", 1, title: "Reopened by hand", stage: "reopened", actor: "author")]),
             options: .init(template: .release)
         )
         XCTAssertTrue(md.contains("### Other (1)"), md)
@@ -499,18 +499,18 @@ final class SavedViewSummaryRendererTests: XCTestCase {
 
     func testStandupPutsAnUnknownStageWithAKnownOwnerInThatOwnersGroupExactlyOnce() {
         let md = SavedViewSummaryRenderer.render(
-            makeInput(prs: [prRaw("Kong/kong", 1, title: "Reopened by hand", stage: "reopened", actor: "me")]),
+            makeInput(prs: [prRaw("SampleOrg/sampleorg", 1, title: "Reopened by hand", stage: "reopened", actor: "me")]),
             options: .init(template: .standup)
         )
         XCTAssertTrue(md.contains("### Waiting on me (1)"), md)
         XCTAssertTrue(md.contains("stage reopened"), md)
         XCTAssertFalse(md.contains("### Other"), "a known owner must not also appear under Other")
-        XCTAssertEqual(md.components(separatedBy: "Kong/kong#1").count - 1, 1, md)
+        XCTAssertEqual(md.components(separatedBy: "SampleOrg/sampleorg#1").count - 1, 1, md)
     }
 
     func testStandupGivesAnUnknownStageAndUnknownOwnerItsOwnHeading() {
         let md = SavedViewSummaryRenderer.render(
-            makeInput(prs: [prRaw("Kong/kong", 2, title: "Nobody knows", stage: "reopened", actor: "nobody")]),
+            makeInput(prs: [prRaw("SampleOrg/sampleorg", 2, title: "Nobody knows", stage: "reopened", actor: "nobody")]),
             options: .init(template: .standup)
         )
         XCTAssertTrue(md.contains("### Other (1)"), md)
@@ -522,7 +522,7 @@ final class SavedViewSummaryRendererTests: XCTestCase {
     func testAnUnknownBlockerKindIsShownAsItself() {
         let blocker = SavedViewSummaryBlocker(kind: "flaky_quota", isBlocking: true, severity: 90)
         let md = SavedViewSummaryRenderer.render(
-            makeInput(prs: [prRaw("Kong/kong", 3, stage: "blocked", actor: "me", blockers: [blocker])]),
+            makeInput(prs: [prRaw("SampleOrg/sampleorg", 3, stage: "blocked", actor: "me", blockers: [blocker])]),
             options: .init(template: .release)
         )
         XCTAssertTrue(md.contains("`flaky_quota`"), md)
@@ -533,14 +533,14 @@ final class SavedViewSummaryRendererTests: XCTestCase {
         // `none` is a value this build knows: the PR has no owner, which is different from a turn
         // whose name we cannot read. Only the latter prints `owner …`.
         let known = SavedViewSummaryRenderer.render(
-            makeInput(prs: [prRaw("Kong/kong", 4, stage: "reopened", actor: "none")]),
+            makeInput(prs: [prRaw("SampleOrg/sampleorg", 4, stage: "reopened", actor: "none")]),
             options: .init(template: .standup)
         )
         XCTAssertTrue(known.contains("### Other (1)"), known)
         XCTAssertFalse(known.contains("owner none"), known)
 
         let unknown = SavedViewSummaryRenderer.render(
-            makeInput(prs: [prRaw("Kong/kong", 5, stage: "reopened", actor: "nobody")]),
+            makeInput(prs: [prRaw("SampleOrg/sampleorg", 5, stage: "reopened", actor: "nobody")]),
             options: .init(template: .standup)
         )
         XCTAssertTrue(unknown.contains("owner nobody"), unknown)

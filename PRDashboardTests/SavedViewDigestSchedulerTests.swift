@@ -811,15 +811,15 @@ final class SavedViewDigestSchedulerTests: XCTestCase {
                 "v",
                 triggers: [.ciFailed, .mergeConflict],
                 [
-                    pr("Kong/kong#100", [blocker(.ciFailed)]),
-                    pr("Kong/kong#99", [blocker(.mergeConflict)]),
-                    pr("Kong/kong#7", [blocker(.ciFailed)])
+                    pr("SampleOrg/sampleorg#100", [blocker(.ciFailed)]),
+                    pr("SampleOrg/sampleorg#99", [blocker(.mergeConflict)]),
+                    pr("SampleOrg/sampleorg#7", [blocker(.ciFailed)])
                 ]
             )
         ]
         var state = SavedViewDigestState()
         let entries = try! XCTUnwrap(deliver(from: t0, views: views, state: &state)?.batch.entries)
-        XCTAssertEqual(entries.map(\.prID), ["Kong/kong#7", "Kong/kong#99", "Kong/kong#100"], "numbers, not strings")
+        XCTAssertEqual(entries.map(\.prID), ["SampleOrg/sampleorg#7", "SampleOrg/sampleorg#99", "SampleOrg/sampleorg#100"], "numbers, not strings")
         XCTAssertEqual(entries.last?.reasons.map(\.kind), [.ciFailed])
     }
 

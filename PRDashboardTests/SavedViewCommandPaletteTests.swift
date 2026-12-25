@@ -81,13 +81,13 @@ final class SavedViewCommandPaletteTests: XCTestCase {
 
     private func milestoneRow(_ number: Int, blocked: Bool) -> MilestoneRowViewData {
         MilestoneRowViewData(
-            identity: "kong/kong#\(number)",
-            repository: "Kong/kong",
+            identity: "sampleorg/sampleorg#\(number)",
+            repository: "SampleOrg/sampleorg",
             number: number,
             snapshot: LocalPRSnapshot(
-                id: number, section: .authored, repository: "Kong/kong", number: number,
+                id: number, section: .authored, repository: "SampleOrg/sampleorg", number: number,
                 title: "PR \(number)", author: "alice",
-                url: "https://github.com/Kong/kong/pull/\(number)", state: "OPEN",
+                url: "https://github.com/SampleOrg/sampleorg/pull/\(number)", state: "OPEN",
                 isDraft: false, isPinned: false, hasBaseConflicts: false, unresolvedCount: 0,
                 ciStatus: nil, checkSuccessCount: 0, checkFailureCount: 0, checkPendingCount: 0,
                 ciIsRunning: false, approvalCount: 0, changesRequestedCount: 0,
@@ -160,10 +160,10 @@ final class SavedViewCommandPaletteTests: XCTestCase {
             id: "release-310",
             name: "Release 3.10",
             kind: .milestone,
-            milestone: MilestoneBinding(repo: "Kong/kong", title: "3.10", number: 42, includeMerged: true, additionalQuery: nil)
+            milestone: MilestoneBinding(repo: "SampleOrg/sampleorg", title: "3.10", number: 42, includeMerged: true, additionalQuery: nil)
         )
         let progress = SavedViewMilestoneProgress(
-            repository: "Kong/kong",
+            repository: "SampleOrg/sampleorg",
             title: "3.10",
             mergedCount: 5,
             openCount: 5
@@ -173,8 +173,8 @@ final class SavedViewCommandPaletteTests: XCTestCase {
             name: "Release 3.10",
             kind: "milestone",
             prs: [
-                pr("Kong/kong", 1, blockers: [blocker("ci_failed")]),
-                pr("Kong/kong", 2),
+                pr("SampleOrg/sampleorg", 1, blockers: [blocker("ci_failed")]),
+                pr("SampleOrg/sampleorg", 2),
             ],
             progress: progress
         )
@@ -187,7 +187,7 @@ final class SavedViewCommandPaletteTests: XCTestCase {
         XCTAssertEqual(result.entries.count, 1)
         let entry = result.entries[0]
         XCTAssertEqual(entry.title, "3.10")
-        XCTAssertEqual(entry.subtitle, "Kong/kong #42")
+        XCTAssertEqual(entry.subtitle, "SampleOrg/sampleorg #42")
         XCTAssertEqual(entry.detail, "50% · 5 merged / 10 total · 1 blocked")
         XCTAssertEqual(entry.action, .selectView(viewID: "release-310"))
     }
@@ -197,10 +197,10 @@ final class SavedViewCommandPaletteTests: XCTestCase {
             id: "release-310",
             name: "Release 3.10",
             kind: .milestone,
-            milestone: MilestoneBinding(repo: "Kong/kong", title: "3.10", number: 42, includeMerged: true, additionalQuery: nil)
+            milestone: MilestoneBinding(repo: "SampleOrg/sampleorg", title: "3.10", number: 42, includeMerged: true, additionalQuery: nil)
         )
         let progress = SavedViewMilestoneProgress(
-            repository: "Kong/kong",
+            repository: "SampleOrg/sampleorg",
             title: "3.10",
             mergedCount: nil,
             openCount: 7
@@ -208,7 +208,7 @@ final class SavedViewCommandPaletteTests: XCTestCase {
         let evaluation = evaluation(
             id: "release-310",
             kind: "milestone",
-            prs: [pr("Kong/kong", 1, blockers: [blocker("ci_failed")])],
+            prs: [pr("SampleOrg/sampleorg", 1, blockers: [blocker("ci_failed")])],
             membershipKnown: false,
             progress: progress
         )
@@ -219,7 +219,7 @@ final class SavedViewCommandPaletteTests: XCTestCase {
 
     func testZeroDenominatorHasNoProgressToShow() {
         let progress = SavedViewMilestoneProgress(
-            repository: "Kong/kong",
+            repository: "SampleOrg/sampleorg",
             title: "Empty",
             mergedCount: 0,
             openCount: 0
@@ -229,8 +229,8 @@ final class SavedViewCommandPaletteTests: XCTestCase {
 
     func testUnboundMilestoneSectionSelectsTheAggregateView() {
         let section = MilestoneSectionViewData(
-            id: "kong/kong#7",
-            repository: "Kong/kong",
+            id: "sampleorg/sampleorg#7",
+            repository: "SampleOrg/sampleorg",
             title: "3.10",
             dueOn: nil,
             openCount: 3,
@@ -245,19 +245,19 @@ final class SavedViewCommandPaletteTests: XCTestCase {
         )
         let result = SavedViewCommandPalette.resolve("ms 3.10", input: input)
         XCTAssertEqual(result.entries.count, 1)
-        XCTAssertEqual(result.entries[0].subtitle, "Kong/kong #7")
+        XCTAssertEqual(result.entries[0].subtitle, "SampleOrg/sampleorg #7")
         XCTAssertEqual(result.entries[0].detail, "Progress unknown · 0 blocked")
         XCTAssertEqual(
             result.entries[0].action,
-            .openMilestoneSection(sectionID: "kong/kong#7", title: "3.10"),
+            .openMilestoneSection(sectionID: "sampleorg/sampleorg#7", title: "3.10"),
             "a cached section carries the section it matched, so the aggregate can land narrowed to it"
         )
     }
 
     func testCachedMilestoneSectionShowsProgressAndBlockedFromTheReadingAndRows() {
         let section = MilestoneSectionViewData(
-            id: "Kong/kong#7",
-            repository: "Kong/kong",
+            id: "SampleOrg/sampleorg#7",
+            repository: "SampleOrg/sampleorg",
             title: "3.10",
             dueOn: nil,
             openCount: 2,
@@ -270,20 +270,20 @@ final class SavedViewCommandPaletteTests: XCTestCase {
             evaluations: [:],
             milestones: MilestoneViewData(sections: [section], unplacedRowCount: 0, droppedTrackedMilestones: 0, excludedClosedMilestones: 0),
             milestoneProgress: [
-                "kong/kong#7": SavedViewMilestoneProgress(
-                    repository: "Kong/kong", title: "3.10", mergedCount: 5, openCount: 5
+                "sampleorg/sampleorg#7": SavedViewMilestoneProgress(
+                    repository: "SampleOrg/sampleorg", title: "3.10", mergedCount: 5, openCount: 5
                 ),
             ]
         )
         let entry = SavedViewCommandPalette.resolve("ms 3.10", input: input).entries[0]
         XCTAssertEqual(entry.detail, "50% · 5 merged / 10 total · 1 blocked")
-        XCTAssertEqual(entry.action, .openMilestoneSection(sectionID: "Kong/kong#7", title: "3.10"))
+        XCTAssertEqual(entry.action, .openMilestoneSection(sectionID: "SampleOrg/sampleorg#7", title: "3.10"))
     }
 
     func testCachedMilestoneSectionSaysUnknownWhenTheRoundOrReadingIsMissing() {
         let section = MilestoneSectionViewData(
-            id: "kong/kong#7",
-            repository: "Kong/kong",
+            id: "sampleorg/sampleorg#7",
+            repository: "SampleOrg/sampleorg",
             title: "3.10",
             dueOn: nil,
             openCount: 2,
@@ -292,7 +292,7 @@ final class SavedViewCommandPaletteTests: XCTestCase {
             isTracked: false
         )
         let partialReading = SavedViewMilestoneProgress(
-            repository: "Kong/kong", title: "3.10", mergedCount: nil, openCount: 7
+            repository: "SampleOrg/sampleorg", title: "3.10", mergedCount: nil, openCount: 7
         )
         let input = SavedViewPaletteInput(
             views: [milestonesView()],
@@ -303,7 +303,7 @@ final class SavedViewCommandPaletteTests: XCTestCase {
                 droppedTrackedMilestones: 0,
                 excludedClosedMilestones: 0
             ),
-            milestoneProgress: ["kong/kong#7": partialReading]
+            milestoneProgress: ["sampleorg/sampleorg#7": partialReading]
         )
         let entry = SavedViewCommandPalette.resolve("ms 3.10", input: input).entries[0]
         XCTAssertEqual(entry.detail, "Progress unknown · Blocked unknown")
@@ -320,8 +320,8 @@ final class SavedViewCommandPaletteTests: XCTestCase {
 
     func testCachedMilestoneSectionReadingIsMatchedByRepositoryAndNumber() {
         let section = MilestoneSectionViewData(
-            id: "kong/kong#7",
-            repository: "Kong/kong",
+            id: "sampleorg/sampleorg#7",
+            repository: "SampleOrg/sampleorg",
             title: "3.10",
             dueOn: nil,
             openCount: 0,
@@ -344,8 +344,8 @@ final class SavedViewCommandPaletteTests: XCTestCase {
 
     func testCachedMilestoneSectionIsNotOfferedWhenTheAggregateViewIsHidden() {
         let section = MilestoneSectionViewData(
-            id: "kong/kong#7",
-            repository: "Kong/kong",
+            id: "sampleorg/sampleorg#7",
+            repository: "SampleOrg/sampleorg",
             title: "3.10",
             dueOn: nil,
             openCount: 0,
@@ -365,8 +365,8 @@ final class SavedViewCommandPaletteTests: XCTestCase {
 
     func testTitleOnlySectionAndRealNumberedSectionCoexistWithoutSharingProgress() {
         let titleOnly = MilestoneSectionViewData(
-            id: "milestone:kong/kong#title:sprint #7",
-            repository: "Kong/kong",
+            id: "milestone:sampleorg/sampleorg#title:sprint #7",
+            repository: "SampleOrg/sampleorg",
             title: "Sprint #7",
             dueOn: nil,
             openCount: 0,
@@ -375,8 +375,8 @@ final class SavedViewCommandPaletteTests: XCTestCase {
             isTracked: false
         )
         let numbered = MilestoneSectionViewData(
-            id: "milestone:kong/kong#7",
-            repository: "Kong/kong",
+            id: "milestone:sampleorg/sampleorg#7",
+            repository: "SampleOrg/sampleorg",
             title: "3.10",
             dueOn: nil,
             openCount: 2,
@@ -389,21 +389,21 @@ final class SavedViewCommandPaletteTests: XCTestCase {
             evaluations: [:],
             milestones: MilestoneViewData(sections: [titleOnly, numbered], unplacedRowCount: 0, droppedTrackedMilestones: 0, excludedClosedMilestones: 0),
             milestoneProgress: [
-                "kong/kong#7": SavedViewMilestoneProgress(
-                    repository: "Kong/kong", title: "Other", mergedCount: 5, openCount: 5
+                "sampleorg/sampleorg#7": SavedViewMilestoneProgress(
+                    repository: "SampleOrg/sampleorg", title: "Other", mergedCount: 5, openCount: 5
                 ),
             ]
         )
         let entries = SavedViewCommandPalette.resolve("ms", input: input).entries
-        XCTAssertEqual(entries.map(\.subtitle), ["Kong/kong", "Kong/kong #7"], "the two sections both appear and stay distinct")
+        XCTAssertEqual(entries.map(\.subtitle), ["SampleOrg/sampleorg", "SampleOrg/sampleorg #7"], "the two sections both appear and stay distinct")
         XCTAssertEqual(entries[0].detail, "Progress unknown · 0 blocked",
                        "the #7 inside a title is not the milestone number and must not borrow #7's progress")
         XCTAssertEqual(entries[1].detail, "50% · 5 merged / 10 total · 0 blocked")
         XCTAssertEqual(
             entries.map(\.action),
             [
-                .openMilestoneSection(sectionID: "milestone:kong/kong#title:sprint #7", title: "Sprint #7"),
-                .openMilestoneSection(sectionID: "milestone:kong/kong#7", title: "3.10"),
+                .openMilestoneSection(sectionID: "milestone:sampleorg/sampleorg#title:sprint #7", title: "Sprint #7"),
+                .openMilestoneSection(sectionID: "milestone:sampleorg/sampleorg#7", title: "3.10"),
             ]
         )
     }
@@ -413,11 +413,11 @@ final class SavedViewCommandPaletteTests: XCTestCase {
             id: "release-310",
             name: "Release 3.10",
             kind: .milestone,
-            milestone: MilestoneBinding(repo: "Kong/kong", title: "3.10", number: 7, includeMerged: true, additionalQuery: nil)
+            milestone: MilestoneBinding(repo: "SampleOrg/sampleorg", title: "3.10", number: 7, includeMerged: true, additionalQuery: nil)
         )
         let section = MilestoneSectionViewData(
-            id: "kong/kong#7",
-            repository: "Kong/kong",
+            id: "sampleorg/sampleorg#7",
+            repository: "SampleOrg/sampleorg",
             title: "3.10",
             dueOn: nil,
             openCount: 3,
@@ -442,19 +442,19 @@ final class SavedViewCommandPaletteTests: XCTestCase {
             view(id: "first", name: "First"),
             view(id: "second", name: "Second"),
         ]
-        let shared = pr("Kong/kong", 42, blockers: [blocker("ci_failed")])
+        let shared = pr("SampleOrg/sampleorg", 42, blockers: [blocker("ci_failed")])
         let input = SavedViewPaletteInput(
             views: views,
             evaluations: [
                 "first": evaluation(id: "first", prs: [shared]),
-                "second": evaluation(id: "second", prs: [shared, pr("Kong/kong", 43, title: "Other")]),
+                "second": evaluation(id: "second", prs: [shared, pr("SampleOrg/sampleorg", 43, title: "Other")]),
             ]
         )
         let result = SavedViewCommandPalette.resolve("ci:fail", input: input)
         XCTAssertEqual(result.mode, .cacheFilter)
         XCTAssertEqual(result.entries.count, 1)
-        XCTAssertEqual(result.entries[0].subtitle, "Kong/kong#42")
-        XCTAssertEqual(result.entries[0].action, .openPR(viewID: "first", repository: "Kong/kong", number: 42))
+        XCTAssertEqual(result.entries[0].subtitle, "SampleOrg/sampleorg#42")
+        XCTAssertEqual(result.entries[0].action, .openPR(viewID: "first", repository: "SampleOrg/sampleorg", number: 42))
         XCTAssertEqual(result.entries[0].detail, "@alice · blocked: ci_failed")
     }
 
@@ -462,43 +462,43 @@ final class SavedViewCommandPaletteTests: XCTestCase {
         let input = SavedViewPaletteInput(
             views: [view(id: "v", name: "V")],
             evaluations: ["v": evaluation(id: "v", prs: [
-                pr("Kong/kong", 1, title: "fix: auth timeout", author: "alice", stage: "blocked", blockers: [blocker("ci_failed")]),
-                pr("Kong/kong", 2, title: "docs only", author: "bob", stage: "ready", blockers: [], ciStatus: "SUCCESS"),
-                pr("Kong/kong", 3, title: "fix: auth timeout", author: "bob", stage: "blocked", blockers: [blocker("ci_pending", blocking: false)]),
+                pr("SampleOrg/sampleorg", 1, title: "fix: auth timeout", author: "alice", stage: "blocked", blockers: [blocker("ci_failed")]),
+                pr("SampleOrg/sampleorg", 2, title: "docs only", author: "bob", stage: "ready", blockers: [], ciStatus: "SUCCESS"),
+                pr("SampleOrg/sampleorg", 3, title: "fix: auth timeout", author: "bob", stage: "blocked", blockers: [blocker("ci_pending", blocking: false)]),
             ])]
         )
 
         XCTAssertEqual(
             SavedViewCommandPalette.resolve("@alice", input: input).entries.map(\.subtitle),
-            ["Kong/kong#1"]
+            ["SampleOrg/sampleorg#1"]
         )
         XCTAssertEqual(
             SavedViewCommandPalette.resolve("stage:blocked blocked", input: input).entries.map(\.subtitle),
-            ["Kong/kong#1"]
+            ["SampleOrg/sampleorg#1"]
         )
         XCTAssertEqual(
             SavedViewCommandPalette.resolve("ci:pending", input: input).entries.map(\.subtitle),
-            ["Kong/kong#3"]
+            ["SampleOrg/sampleorg#3"]
         )
         XCTAssertEqual(
             SavedViewCommandPalette.resolve("ci:pass", input: input).entries.map(\.subtitle),
-            ["Kong/kong#2"],
+            ["SampleOrg/sampleorg#2"],
             "#1's ci_failed and #3's ci_pending are not a pass; #2's own rollup is success"
         )
         XCTAssertEqual(
             SavedViewCommandPalette.resolve("\"auth timeout\" @bob", input: input).entries.map(\.subtitle),
-            ["Kong/kong#3"]
+            ["SampleOrg/sampleorg#3"]
         )
         XCTAssertEqual(
             SavedViewCommandPalette.resolve("2", input: input).entries.map(\.subtitle),
-            ["Kong/kong#2"]
+            ["SampleOrg/sampleorg#2"]
         )
     }
 
     func testCacheFilterSkipsViewsWhoseMembershipIsUnknownAndSaysWhenNothingIsCached() {
         let input = SavedViewPaletteInput(
             views: [view(id: "v", name: "V")],
-            evaluations: ["v": evaluation(id: "v", prs: [pr("Kong/kong", 1)], membershipKnown: false)]
+            evaluations: ["v": evaluation(id: "v", prs: [pr("SampleOrg/sampleorg", 1)], membershipKnown: false)]
         )
         let result = SavedViewCommandPalette.resolve("@alice", input: input)
         XCTAssertTrue(result.entries.isEmpty)
@@ -528,8 +528,8 @@ final class SavedViewCommandPaletteTests: XCTestCase {
     /// the match comes first, then the first matching owner wins.
     func testCrossViewDedupeKeepsTheFirstViewThatActuallyMatches() {
         let views = [view(id: "first", name: "First"), view(id: "second", name: "Second")]
-        let ready = pr("Kong/kong", 42, stage: "ready", blockers: [])
-        let blocked = pr("Kong/kong", 42, stage: "blocked", blockers: [blocker("ci_failed")])
+        let ready = pr("SampleOrg/sampleorg", 42, stage: "ready", blockers: [])
+        let blocked = pr("SampleOrg/sampleorg", 42, stage: "blocked", blockers: [blocker("ci_failed")])
         let input = SavedViewPaletteInput(
             views: views,
             evaluations: [
@@ -539,10 +539,10 @@ final class SavedViewCommandPaletteTests: XCTestCase {
         )
 
         let result = SavedViewCommandPalette.resolve("blocked", input: input)
-        XCTAssertEqual(result.entries.map(\.subtitle), ["Kong/kong#42"])
+        XCTAssertEqual(result.entries.map(\.subtitle), ["SampleOrg/sampleorg#42"])
         XCTAssertEqual(
             result.entries.first?.action,
-            .openPR(viewID: "second", repository: "Kong/kong", number: 42),
+            .openPR(viewID: "second", repository: "SampleOrg/sampleorg", number: 42),
             "the first view does not match; the second view owns the hit"
         )
         XCTAssertEqual(result.entries.first?.detail, "@alice · blocked: ci_failed")
@@ -556,15 +556,15 @@ final class SavedViewCommandPaletteTests: XCTestCase {
             ]
         ))
         XCTAssertEqual(both.entries.count, 1)
-        XCTAssertEqual(both.entries.first?.action, .openPR(viewID: "first", repository: "Kong/kong", number: 42))
+        XCTAssertEqual(both.entries.first?.action, .openPR(viewID: "first", repository: "SampleOrg/sampleorg", number: 42))
     }
 
     /// The workspace opens a detail from the view's filtered rows, so the palette must not offer
     /// a row that the owning view's stored quick filter hides.
     func testCacheFilterAppliesEachViewsStoredQuickFilterBeforeChoosingAnOwner() {
         let views = [view(id: "first", name: "First"), view(id: "second", name: "Second")]
-        let target = pr("Kong/kong", 42, title: "Fix auth timeout")
-        let other = pr("Kong/kong", 43, title: "Other work")
+        let target = pr("SampleOrg/sampleorg", 42, title: "Fix auth timeout")
+        let other = pr("SampleOrg/sampleorg", 43, title: "Other work")
         let filterHidingTarget = SavedViewQuickFilter(text: "zzz-no-match")
         let input = SavedViewPaletteInput(
             views: views,
@@ -576,10 +576,10 @@ final class SavedViewCommandPaletteTests: XCTestCase {
         )
 
         let result = SavedViewCommandPalette.resolve("auth", input: input)
-        XCTAssertEqual(result.entries.map(\.subtitle), ["Kong/kong#42"])
+        XCTAssertEqual(result.entries.map(\.subtitle), ["SampleOrg/sampleorg#42"])
         XCTAssertEqual(
             result.entries.first?.action,
-            .openPR(viewID: "second", repository: "Kong/kong", number: 42),
+            .openPR(viewID: "second", repository: "SampleOrg/sampleorg", number: 42),
             "the filtered-out view does not offer the row; the second view does"
         )
 
@@ -601,37 +601,37 @@ final class SavedViewCommandPaletteTests: XCTestCase {
         // One screen with an unread-CI gap still shows a row whose own rollup was read: no
         // checks, unknown, success and a pending row all coexist.
         let mixed = evaluation(id: "v", prs: [
-            pr("Kong/kong", 1, blockers: []),
-            pr("Kong/kong", 2, blockers: [blocker("ci_failed")], ciStatus: "FAILURE"),
-            pr("Kong/kong", 3, blockers: [blocker("ci_optional_failed", blocking: false)], ciStatus: "SUCCESS"),
-            pr("Kong/kong", 4, blockers: [blocker("ci_pending", blocking: false)], ciStatus: "PENDING"),
-            pr("Kong/kong", 5, blockers: [blocker("mergeability_pending", blocking: false)], ciStatus: "SUCCESS"),
-            pr("Kong/kong", 6, blockers: [], ciStatus: "UNKNOWN"),
-            pr("Kong/kong", 7, blockers: [], ciStatus: "SUCCESS"),
+            pr("SampleOrg/sampleorg", 1, blockers: []),
+            pr("SampleOrg/sampleorg", 2, blockers: [blocker("ci_failed")], ciStatus: "FAILURE"),
+            pr("SampleOrg/sampleorg", 3, blockers: [blocker("ci_optional_failed", blocking: false)], ciStatus: "SUCCESS"),
+            pr("SampleOrg/sampleorg", 4, blockers: [blocker("ci_pending", blocking: false)], ciStatus: "PENDING"),
+            pr("SampleOrg/sampleorg", 5, blockers: [blocker("mergeability_pending", blocking: false)], ciStatus: "SUCCESS"),
+            pr("SampleOrg/sampleorg", 6, blockers: [], ciStatus: "UNKNOWN"),
+            pr("SampleOrg/sampleorg", 7, blockers: [], ciStatus: "SUCCESS"),
         ], incompleteSources: ["ci"])
         let input = SavedViewPaletteInput(views: views, evaluations: ["v": mixed])
 
         XCTAssertEqual(
             SavedViewCommandPalette.resolve("ci:pass", input: input).entries.map(\.subtitle),
-            ["Kong/kong#3", "Kong/kong#5", "Kong/kong#7"],
+            ["SampleOrg/sampleorg#3", "SampleOrg/sampleorg#5", "SampleOrg/sampleorg#7"],
             "only rows whose own rollup is success pass; no checks and unknown do not, and the view-level gap does not hide #7"
         )
         XCTAssertEqual(
             SavedViewCommandPalette.resolve("ci:pending", input: input).entries.map(\.subtitle),
-            ["Kong/kong#4"],
+            ["SampleOrg/sampleorg#4"],
             "mergeability pending must not be reported as a CI pending"
         )
 
         let complete = evaluation(id: "v", prs: [
-            pr("Kong/kong", 1, blockers: []),
-            pr("Kong/kong", 2, blockers: [], ciStatus: "SUCCESS"),
+            pr("SampleOrg/sampleorg", 1, blockers: []),
+            pr("SampleOrg/sampleorg", 2, blockers: [], ciStatus: "SUCCESS"),
         ])
         XCTAssertEqual(
             SavedViewCommandPalette.resolve(
                 "ci:pass",
                 input: SavedViewPaletteInput(views: views, evaluations: ["v": complete])
             ).entries.map(\.subtitle),
-            ["Kong/kong#2"],
+            ["SampleOrg/sampleorg#2"],
             "a row read with no checks is not a pass"
         )
     }

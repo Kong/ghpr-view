@@ -25,14 +25,14 @@ final class InputDirectoryTests: XCTestCase {
     }
 
     func testASuccessfulReadIsRememberedForItsAccount() async {
-        let directory = directory(organizations: { ["Kong", "acme"] })
+        let directory = directory(organizations: { ["SampleOrg", "acme"] })
 
         guard case .success(let names) = await directory.organizations() else {
             return XCTFail("the reader answered")
         }
 
-        XCTAssertEqual(names, ["Kong", "acme"])
-        XCTAssertEqual(directory.current.organizations, ["Kong", "acme"])
+        XCTAssertEqual(names, ["SampleOrg", "acme"])
+        XCTAssertEqual(directory.current.organizations, ["SampleOrg", "acme"])
         XCTAssertTrue(directory.current.organizationsLoaded)
     }
 
@@ -40,7 +40,7 @@ final class InputDirectoryTests: XCTestCase {
         var fails = false
         let directory = directory(organizations: {
             if fails { throw InputDirectoryFailure("the network is down") }
-            return ["Kong"]
+            return ["SampleOrg"]
         })
         _ = await directory.organizations()
 
@@ -49,7 +49,7 @@ final class InputDirectoryTests: XCTestCase {
             return XCTFail("the second read failed")
         }
 
-        XCTAssertEqual(directory.current.organizations, ["Kong"],
+        XCTAssertEqual(directory.current.organizations, ["SampleOrg"],
                        "a failure costs the suggestion list nothing: the last good answer stays")
         XCTAssertTrue(directory.current.organizationsLoaded)
     }
@@ -69,7 +69,7 @@ final class InputDirectoryTests: XCTestCase {
         let read = Task { await directory.organizations() }
         while pending == nil { await Task.yield() }
         scope = "account-b"
-        pending?.resume(returning: ["Kong"])
+        pending?.resume(returning: ["SampleOrg"])
         pending = nil
 
         guard case .failure(let failure) = await read.value else {
@@ -83,11 +83,11 @@ final class InputDirectoryTests: XCTestCase {
     func testTheNewAccountGetsItsOwnCache() async {
         var scope = "account-a"
         let directory = directory(
-            organizations: { scope == "account-a" ? ["Kong"] : ["acme"] },
+            organizations: { scope == "account-a" ? ["SampleOrg"] : ["acme"] },
             scope: { scope }
         )
         _ = await directory.organizations()
-        XCTAssertEqual(directory.current.organizations, ["Kong"])
+        XCTAssertEqual(directory.current.organizations, ["SampleOrg"])
 
         scope = "account-b"
         guard case .success(let names) = await directory.organizations() else {
@@ -104,14 +104,14 @@ final class InputDirectoryTests: XCTestCase {
     func testWhatIsShownFollowsTheLiveAccount() async {
         var scope = "account-a"
         let directory = directory(
-            organizations: { ["Kong"] },
+            organizations: { ["SampleOrg"] },
             teams: { _ in ["gateway-core"] },
             scope: { scope }
         )
         _ = await directory.organizations()
-        _ = await directory.teams(in: "Kong")
-        XCTAssertEqual(directory.current.organizations, ["Kong"])
-        XCTAssertEqual(directory.current.teams["kong"], ["gateway-core"])
+        _ = await directory.teams(in: "SampleOrg")
+        XCTAssertEqual(directory.current.organizations, ["SampleOrg"])
+        XCTAssertEqual(directory.current.teams["sampleorg"], ["gateway-core"])
 
         scope = "account-b"
 
@@ -126,16 +126,16 @@ final class InputDirectoryTests: XCTestCase {
         var asked: [String] = []
         let directory = directory(teams: { org in
             asked.append(org)
-            return org.lowercased() == "kong" ? ["gateway-core", "insomnia"] : []
+            return org.lowercased() == "sampleorg" ? ["gateway-core", "client"] : []
         })
 
-        guard case .success(let slugs) = await directory.teams(in: "Kong") else {
+        guard case .success(let slugs) = await directory.teams(in: "SampleOrg") else {
             return XCTFail("the reader answered")
         }
 
-        XCTAssertEqual(slugs, ["gateway-core", "insomnia"])
-        XCTAssertEqual(asked, ["Kong"], "the field's spelling is what is asked for")
-        XCTAssertEqual(directory.current.teams["kong"], ["gateway-core", "insomnia"],
+        XCTAssertEqual(slugs, ["gateway-core", "client"])
+        XCTAssertEqual(asked, ["SampleOrg"], "the field's spelling is what is asked for")
+        XCTAssertEqual(directory.current.teams["sampleorg"], ["gateway-core", "client"],
                        "the answer is remembered under one normalized organization")
     }
 
@@ -161,25 +161,25 @@ final class InputDirectoryTests: XCTestCase {
             return []
         })
 
-        guard case .failure = await directory.openMilestones(in: "kong") else {
+        guard case .failure = await directory.openMilestones(in: "sampleorg") else {
             return XCTFail("a bare owner names no repository")
         }
         XCTAssertFalse(asked)
 
-        guard case .success = await directory.openMilestones(in: "Kong/kong") else {
+        guard case .success = await directory.openMilestones(in: "SampleOrg/sampleorg") else {
             return XCTFail("a full owner/name is a repository")
         }
         XCTAssertTrue(asked)
-        XCTAssertEqual(directory.current.milestones["kong/kong"], [])
+        XCTAssertEqual(directory.current.milestones["sampleorg/sampleorg"], [])
     }
 
     func testDuplicatesAreTrimmedCaseInsensitivelyKeepingTheFirstSpelling() async {
-        let directory = directory(organizations: { [" Kong ", "kong", "acme", ""] })
+        let directory = directory(organizations: { [" SampleOrg ", "sampleorg", "acme", ""] })
 
         guard case .success(let names) = await directory.organizations() else {
             return XCTFail("the reader answered")
         }
 
-        XCTAssertEqual(names, ["Kong", "acme"])
+        XCTAssertEqual(names, ["SampleOrg", "acme"])
     }
 }

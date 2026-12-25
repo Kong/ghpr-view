@@ -313,7 +313,7 @@ final class ProfileSettingsPageTests: XCTestCase {
             memberSource: .githubTeam,
             members: [TeamMemberEntry(login: "backup")],
             githubTeam: GitHubTeamCache(
-                org: "kong",
+                org: "sampleorg",
                 slug: "gateway",
                 lastSyncedAt: now,
                 logins: ["cached"],
@@ -643,11 +643,11 @@ final class ProfileSettingsPageTests: XCTestCase {
         )
         legacy.refreshPolicy = ViewRefreshPolicy(mode: .background, intervalSeconds: 30, maxItems: 500)
         let document = ProfilesDocument(
-            activeProfileID: "team-kong",
+            activeProfileID: "team-sampleorg",
             profiles: [
                 Profile(
-                    id: "team-kong",
-                    name: "Kong",
+                    id: "team-sampleorg",
+                    name: "SampleOrg",
                     kind: .team,
                     views: [legacy],
                     teamContext: TeamContext(
@@ -661,7 +661,7 @@ final class ProfileSettingsPageTests: XCTestCase {
         let snapshot = store.snapshot()
         XCTAssertNil(snapshot.problem)
         XCTAssertEqual(snapshot.document.schemaVersion, 2)
-        XCTAssertEqual(snapshot.document.profile(id: "team-kong")?.views.first?.refreshPolicy, legacy.refreshPolicy)
+        XCTAssertEqual(snapshot.document.profile(id: "team-sampleorg")?.views.first?.refreshPolicy, legacy.refreshPolicy)
         return legacy
     }
 
@@ -669,16 +669,16 @@ final class ProfileSettingsPageTests: XCTestCase {
         let store = store()
         let legacy = try writeLegacyRefreshPolicyFixture(to: store)
         let model = ProfilesSettingsWorkspaceModel(store: store)
-        XCTAssertEqual(model.selectedProfileID, "team-kong")
+        XCTAssertEqual(model.selectedProfileID, "team-sampleorg")
 
         model.updateDraft { draft in
-            draft.basics.name = "Kong Renamed"
+            draft.basics.name = "SampleOrg Renamed"
             draft.team?.context.members.append(TeamMemberEntry(login: "bob"))
         }
         XCTAssertTrue(model.save())
 
-        let saved = try XCTUnwrap(store.snapshot().document.profile(id: "team-kong"))
-        XCTAssertEqual(saved.name, "Kong Renamed")
+        let saved = try XCTUnwrap(store.snapshot().document.profile(id: "team-sampleorg"))
+        XCTAssertEqual(saved.name, "SampleOrg Renamed")
         XCTAssertEqual(saved.teamContext?.members.map(\.login), ["alice", "bob"])
         XCTAssertEqual(saved.views.first { $0.id == legacy.id }?.refreshPolicy, legacy.refreshPolicy)
     }
@@ -686,7 +686,7 @@ final class ProfileSettingsPageTests: XCTestCase {
     func testWindowSaveContinuesPastUntouchedLegacyRefreshPolicy() throws {
         let store = store()
         let legacy = try writeLegacyRefreshPolicyFixture(to: store)
-        let views = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
+        let views = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-sampleorg" }))
         let team = SettingsTeamMembersModel(store: store, now: { self.now })
         team.reload()
 
@@ -694,7 +694,7 @@ final class ProfileSettingsPageTests: XCTestCase {
         XCTAssertTrue(team.addMember("bob"))
         XCTAssertNil(SettingsWindowSave(views: views, team: team).run())
 
-        let saved = try XCTUnwrap(store.snapshot().document.profile(id: "team-kong"))
+        let saved = try XCTUnwrap(store.snapshot().document.profile(id: "team-sampleorg"))
         XCTAssertEqual(saved.teamContext?.members.map(\.login), ["alice", "bob"])
         XCTAssertEqual(saved.views.first { $0.id == legacy.id }?.refreshPolicy, legacy.refreshPolicy)
     }
@@ -702,7 +702,7 @@ final class ProfileSettingsPageTests: XCTestCase {
     func testViewsEditorSavesOtherFieldsWithUntouchedLegacyRefreshPolicy() throws {
         let store = store()
         let legacy = try writeLegacyRefreshPolicyFixture(to: store)
-        let views = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
+        let views = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-sampleorg" }))
 
         views.beginEdit(legacy.id)
         views.editor?.name = "Renamed Legacy"
@@ -711,7 +711,7 @@ final class ProfileSettingsPageTests: XCTestCase {
         XCTAssertTrue(views.saveNow())
 
         let saved = try XCTUnwrap(
-            store.snapshot().document.profile(id: "team-kong")?.views.first { $0.id == legacy.id }
+            store.snapshot().document.profile(id: "team-sampleorg")?.views.first { $0.id == legacy.id }
         )
         XCTAssertEqual(saved.name, "Renamed Legacy")
         XCTAssertEqual(saved.refreshPolicy, legacy.refreshPolicy)
@@ -952,7 +952,7 @@ final class ProfileSettingsPageTests: XCTestCase {
         guard let index = document.profiles.firstIndex(where: { $0.id == id }) else { return }
         var context = document.profiles[index].teamContext ?? TeamContext(memberSource: .githubTeam)
         context.memberSource = .githubTeam
-        context.githubTeam = GitHubTeamCache(org: "Kong", slug: "gateway")
+        context.githubTeam = GitHubTeamCache(org: "SampleOrg", slug: "gateway")
         document.profiles[index].teamContext = context
         _ = try store.applyProfiles(document, expectedRevision: created.revision)
     }
@@ -1006,7 +1006,7 @@ final class ProfileSettingsPageTests: XCTestCase {
         await model.syncTeamRoster()
 
         XCTAssertEqual(requests, [
-            TeamRosterRequest(profileID: "team", org: "Kong", slug: "gateway", revision: revisionBefore)
+            TeamRosterRequest(profileID: "team", org: "SampleOrg", slug: "gateway", revision: revisionBefore)
         ])
         let draft = try XCTUnwrap(model.draft)
         XCTAssertEqual(draft.basics.name, "Typed Name", "sync must not replace typed edits")

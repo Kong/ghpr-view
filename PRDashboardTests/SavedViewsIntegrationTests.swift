@@ -11,7 +11,7 @@ final class SavedViewsIntegrationTests: XCTestCase {
 
     private func pr(
         _ number: Int,
-        repository: String = "Kong/kong",
+        repository: String = "SampleOrg/sampleorg",
         stage: String = "blocked",
         actor: String = "me",
         blockers: [SavedViewAPIBlocker] = [SavedViewAPIBlocker(
@@ -116,8 +116,8 @@ final class SavedViewsIntegrationTests: XCTestCase {
         )
         XCTAssertEqual(list.viewQuery?.matchedCount, 2)
         let markdown = try XCTUnwrap(digest.digest?.markdown)
-        XCTAssertTrue(markdown.contains("Kong/kong#1"), markdown)
-        XCTAssertTrue(markdown.contains("Kong/kong#2"), markdown)
+        XCTAssertTrue(markdown.contains("SampleOrg/sampleorg#1"), markdown)
+        XCTAssertTrue(markdown.contains("SampleOrg/sampleorg#2"), markdown)
     }
 
     // MARK: - Counters and limits
@@ -155,7 +155,7 @@ final class SavedViewsIntegrationTests: XCTestCase {
 
         let response = subject.respond(
             to: LocalAPIRequest(
-                command: .viewQuery, repository: "Kong/kong", number: 7,
+                command: .viewQuery, repository: "SampleOrg/sampleorg", number: 7,
                 viewID: "v", detailLevel: "full", limit: 1
             ),
             command: .viewQuery
@@ -185,7 +185,7 @@ final class SavedViewsIntegrationTests: XCTestCase {
         // #3 exists in the view but the filter keeps only blocked PRs, so it is not in this answer.
         let response = subject.respond(
             to: LocalAPIRequest(
-                command: .viewQuery, repository: "Kong/kong", number: 3,
+                command: .viewQuery, repository: "SampleOrg/sampleorg", number: 3,
                 viewID: "v", filters: ["ci_failed"], detailLevel: "full", limit: 1
             ),
             command: .viewQuery
@@ -198,7 +198,7 @@ final class SavedViewsIntegrationTests: XCTestCase {
         let subject = service([view(prs: [pr(7)])])
         let response = subject.respond(
             to: LocalAPIRequest(
-                command: .viewQuery, repository: "Kong/kong", number: 7,
+                command: .viewQuery, repository: "SampleOrg/sampleorg", number: 7,
                 viewID: "v", detailLevel: "full", limit: 1
             ),
             command: .viewQuery
@@ -215,7 +215,7 @@ final class SavedViewsIntegrationTests: XCTestCase {
         let subject = service([view(prs: [pr(1), pr(9)])])
         let response = subject.respond(
             to: LocalAPIRequest(
-                command: .viewQuery, repository: "Kong/kong", number: 7,
+                command: .viewQuery, repository: "SampleOrg/sampleorg", number: 7,
                 viewID: "v", detailLevel: "full", limit: 1
             ),
             command: .viewQuery
@@ -230,7 +230,7 @@ final class SavedViewsIntegrationTests: XCTestCase {
         let subject = service([view(prs: [pr(1)], incomplete: ["ci", "reviewThreads"])])
         let response = subject.respond(
             to: LocalAPIRequest(
-                command: .viewQuery, repository: "Kong/kong", number: 7,
+                command: .viewQuery, repository: "SampleOrg/sampleorg", number: 7,
                 viewID: "v", detailLevel: "full", limit: 1
             ),
             command: .viewQuery
@@ -261,7 +261,7 @@ final class SavedViewsIntegrationTests: XCTestCase {
 
     func testMilestoneCountersThatWereNotReadStayUnknown() throws {
         let progress = SavedViewMilestoneProgress(
-            repository: "Kong/kong", title: "3.10.0", dueOn: nil,
+            repository: "SampleOrg/sampleorg", title: "3.10.0", dueOn: nil,
             mergedCount: 17, openCount: nil, closedUnmergedCount: nil
         )
         let subject = service([view("m", name: "Release", kind: "milestone", prs: [pr(1)], progress: progress)])
@@ -277,7 +277,7 @@ final class SavedViewsIntegrationTests: XCTestCase {
 
     func testTheMilestoneListHonoursTheLimitWithoutMovingTheNumbers() throws {
         let progress = SavedViewMilestoneProgress(
-            repository: "Kong/kong", title: "3.10.0", dueOn: nil,
+            repository: "SampleOrg/sampleorg", title: "3.10.0", dueOn: nil,
             mergedCount: 17, openCount: 3, closedUnmergedCount: nil
         )
         let subject = service([view(
@@ -554,7 +554,7 @@ final class SavedViewsIntegrationTests: XCTestCase {
             "get_milestone_status requires 'view_id', or 'repo' with 'milestone_title'."
         )
         XCTAssertThrowsError(try SavedViewMCPDispatch.request(
-            tool: "get_milestone_status", arguments: ["repo": .string("Kong/kong")]
+            tool: "get_milestone_status", arguments: ["repo": .string("SampleOrg/sampleorg")]
         )) { error in
             XCTAssertEqual(error as? SavedViewMCPError, .missingMilestoneTarget("get_milestone_status"))
         }

@@ -33,12 +33,12 @@ final class SavedViewImportURLTests: XCTestCase {
         let query = #"is:pr is:open label:"good first issue" author:octocat a+b & #1 中文"#
         let url = SavedViewImportURL.makeURL(
             source: .githubPullSearch,
-            repository: "Kong/kong",
+            repository: "SampleOrg/sampleorg",
             query: query
         )!
         XCTAssertEqual(
             SavedViewImportURL.parse(url),
-            .success(.search(query: query, repository: "Kong/kong"))
+            .success(.search(query: query, repository: "SampleOrg/sampleorg"))
         )
         XCTAssertEqual(url.scheme, "ghpr")
         XCTAssertEqual(url.host, "view")
@@ -56,12 +56,12 @@ final class SavedViewImportURLTests: XCTestCase {
 
     func testParsesMilestoneNumber() {
         XCTAssertEqual(
-            parse("ghpr://view/import?source=github-milestone&repository=Kong%2Fkong&milestone=42"),
-            .success(.milestone(repository: "Kong/kong", number: 42))
+            parse("ghpr://view/import?source=github-milestone&repository=SampleOrg%2Fsampleorg&milestone=42"),
+            .success(.milestone(repository: "SampleOrg/sampleorg", number: 42))
         )
         XCTAssertEqual(
-            parse("GHPR://VIEW/IMPORT?SOURCE=github-milestone&repository=Kong/kong&milestone=42"),
-            .success(.milestone(repository: "Kong/kong", number: 42)),
+            parse("GHPR://VIEW/IMPORT?SOURCE=github-milestone&repository=SampleOrg/sampleorg&milestone=42"),
+            .success(.milestone(repository: "SampleOrg/sampleorg", number: 42)),
             "scheme, host and path are compared case-insensitively"
         )
     }
@@ -72,7 +72,7 @@ final class SavedViewImportURLTests: XCTestCase {
             .failure(.unsupportedScheme)
         )
         XCTAssertEqual(
-            parse("ghpr://show?repository=Kong/kong&number=1"),
+            parse("ghpr://show?repository=SampleOrg/sampleorg&number=1"),
             .failure(.unsupportedRoute)
         )
         XCTAssertEqual(
@@ -132,15 +132,15 @@ final class SavedViewImportURLTests: XCTestCase {
             .failure(.missingParameter("repository"))
         )
         XCTAssertEqual(
-            parse("ghpr://view/import?source=github-milestone&repository=Kong/kong"),
+            parse("ghpr://view/import?source=github-milestone&repository=SampleOrg/sampleorg"),
             .failure(.missingParameter("milestone"))
         )
         for bad in ["0", "01", "-1", "1.5", "abc", "99999999999999999999999"] {
-            let result = parse("ghpr://view/import?source=github-milestone&repository=Kong/kong&milestone=\(bad)")
+            let result = parse("ghpr://view/import?source=github-milestone&repository=SampleOrg/sampleorg&milestone=\(bad)")
             XCTAssertNotNil(result.failure, "milestone=\(bad) must be rejected")
         }
         XCTAssertEqual(
-            parse("ghpr://view/import?source=github-milestone&repository=Kong/kong&milestone=42&query=is%3Apr"),
+            parse("ghpr://view/import?source=github-milestone&repository=SampleOrg/sampleorg&milestone=42&query=is%3Apr"),
             .failure(.invalidParameter("query"))
         )
         XCTAssertEqual(
@@ -157,8 +157,8 @@ final class SavedViewImportURLTests: XCTestCase {
 
     func testSearchQueryKeepsThePageRepositoryScope() {
         XCTAssertEqual(
-            SavedViewImportURL.searchQuery("is:open label:bug", repository: "Kong/ghpr-view"),
-            "repo:Kong/ghpr-view is:open label:bug"
+            SavedViewImportURL.searchQuery("is:open label:bug", repository: "SampleOrg/sample-dashboard"),
+            "repo:SampleOrg/sample-dashboard is:open label:bug"
         )
         XCTAssertEqual(
             SavedViewImportURL.searchQuery("is:open", repository: nil),
@@ -166,29 +166,29 @@ final class SavedViewImportURLTests: XCTestCase {
             "a link without a repository has no page scope to keep"
         )
         XCTAssertEqual(
-            SavedViewImportURL.searchQuery(#"is:pr label:"good first issue""#, repository: "Kong/kong"),
-            #"repo:Kong/kong is:pr label:"good first issue""#
+            SavedViewImportURL.searchQuery(#"is:pr label:"good first issue""#, repository: "SampleOrg/sampleorg"),
+            #"repo:SampleOrg/sampleorg is:pr label:"good first issue""#
         )
     }
 
     func testSearchQueryLeavesAnExplicitRepositoryQualifierAlone() {
         XCTAssertEqual(
-            SavedViewImportURL.searchQuery("is:open repo:Kong/kong", repository: "Kong/ghpr-view"),
-            "is:open repo:Kong/kong",
+            SavedViewImportURL.searchQuery("is:open repo:SampleOrg/sampleorg", repository: "SampleOrg/sample-dashboard"),
+            "is:open repo:SampleOrg/sampleorg",
             "GitHub ORs several repo: qualifiers, so adding one would widen the view past the page"
         )
         XCTAssertEqual(
-            SavedViewImportURL.searchQuery(#"REPO:"Kong/kong" is:open"#, repository: "Kong/ghpr-view"),
-            #"REPO:"Kong/kong" is:open"#
+            SavedViewImportURL.searchQuery(#"REPO:"SampleOrg/sampleorg" is:open"#, repository: "SampleOrg/sample-dashboard"),
+            #"REPO:"SampleOrg/sampleorg" is:open"#
         )
         XCTAssertEqual(
-            SavedViewImportURL.searchQuery(#"is:open "repo:not-a-qualifier""#, repository: "Kong/kong"),
-            #"repo:Kong/kong is:open "repo:not-a-qualifier""#,
+            SavedViewImportURL.searchQuery(#"is:open "repo:not-a-qualifier""#, repository: "SampleOrg/sampleorg"),
+            #"repo:SampleOrg/sampleorg is:open "repo:not-a-qualifier""#,
             "a quoted phrase is text, not a repository qualifier"
         )
         XCTAssertEqual(
-            SavedViewImportURL.searchQuery("is:open -repo:Kong/kong", repository: "Kong/ghpr-view"),
-            "repo:Kong/ghpr-view is:open -repo:Kong/kong",
+            SavedViewImportURL.searchQuery("is:open -repo:SampleOrg/sampleorg", repository: "SampleOrg/sample-dashboard"),
+            "repo:SampleOrg/sample-dashboard is:open -repo:SampleOrg/sampleorg",
             "excluding a repository does not scope the search to the page's repository"
         )
     }
@@ -242,7 +242,7 @@ final class SavedViewImportURLTests: XCTestCase {
         )
         let second = navigation.requestViewImport(
             profileID: "p1",
-            prefill: .milestone(repository: "Kong/kong", number: 42)
+            prefill: .milestone(repository: "SampleOrg/sampleorg", number: 42)
         )
         XCTAssertEqual(navigation.pendingViewImport, second)
         navigation.consumeViewImport(first)
@@ -258,14 +258,14 @@ final class SavedViewImportURLTests: XCTestCase {
         let query = #"is:pr is:open label:"good first issue""#
         navigation.requestViewImport(
             profileID: "p1",
-            prefill: .search(query: query, repository: "Kong/kong")
+            prefill: .search(query: query, repository: "SampleOrg/sampleorg")
         )
 
         let outcome = SavedViewsImportHandler.handle(navigation, model: model)
         XCTAssertEqual(outcome, .applied(profileID: "p1"))
         XCTAssertNil(navigation.pendingViewImport)
         XCTAssertEqual(model.editor?.kind, .search)
-        XCTAssertEqual(model.editor?.query, "repo:Kong/kong \(query)", "the page's repository scope comes along")
+        XCTAssertEqual(model.editor?.query, "repo:SampleOrg/sampleorg \(query)", "the page's repository scope comes along")
         XCTAssertEqual(model.editor?.name, "GitHub Search")
         XCTAssertTrue(customViews(in: store).isEmpty, "opening the editor must not write")
 
@@ -281,7 +281,7 @@ final class SavedViewImportURLTests: XCTestCase {
         navigation.tab = .general
         let request = navigation.requestViewImport(
             profileID: "p1",
-            prefill: .search(query: "is:open", repository: "Kong/kong")
+            prefill: .search(query: "is:open", repository: "SampleOrg/sampleorg")
         )
 
         let outcome = SavedViewsImportHandler.handle(navigation, model: model, tab: navigation.tab)
@@ -296,7 +296,7 @@ final class SavedViewImportURLTests: XCTestCase {
             SavedViewsImportHandler.handle(navigation, model: model, tab: navigation.tab),
             .applied(profileID: "p1")
         )
-        XCTAssertEqual(model.editor?.query, "repo:Kong/kong is:open")
+        XCTAssertEqual(model.editor?.query, "repo:SampleOrg/sampleorg is:open")
     }
 
     func testSearchPrefillSavesOnlyAfterCommitAndSave() throws {
@@ -306,7 +306,7 @@ final class SavedViewImportURLTests: XCTestCase {
         let query = "is:pr is:open review-requested:@me"
         navigation.requestViewImport(
             profileID: "p1",
-            prefill: .search(query: query, repository: "Kong/kong")
+            prefill: .search(query: query, repository: "SampleOrg/sampleorg")
         )
         XCTAssertEqual(SavedViewsImportHandler.handle(navigation, model: model), .applied(profileID: "p1"))
 
@@ -318,7 +318,7 @@ final class SavedViewImportURLTests: XCTestCase {
         let written = customViews(in: store)
         XCTAssertEqual(written.count, 1)
         XCTAssertEqual(written.first?.kind, .search)
-        XCTAssertEqual(written.first?.source.query, "repo:Kong/kong \(query)")
+        XCTAssertEqual(written.first?.source.query, "repo:SampleOrg/sampleorg \(query)")
         XCTAssertEqual(written.first?.name, "GitHub Search")
         XCTAssertEqual(written.first?.notifications.mode, .off, "a new view never starts notifying")
     }
@@ -329,10 +329,10 @@ final class SavedViewImportURLTests: XCTestCase {
         let model = viewsModel(store: store)
         navigation.requestViewImport(
             profileID: "p1",
-            prefill: .search(query: "is:open repo:Kong/kong", repository: "Kong/ghpr-view")
+            prefill: .search(query: "is:open repo:SampleOrg/sampleorg", repository: "SampleOrg/sample-dashboard")
         )
         XCTAssertEqual(SavedViewsImportHandler.handle(navigation, model: model), .applied(profileID: "p1"))
-        XCTAssertEqual(model.editor?.query, "is:open repo:Kong/kong")
+        XCTAssertEqual(model.editor?.query, "is:open repo:SampleOrg/sampleorg")
     }
 
     func testSearchPrefillWithoutRepositoryLeavesTheQueryAsTyped() throws {
@@ -357,11 +357,11 @@ final class SavedViewImportURLTests: XCTestCase {
         })
         navigation.requestViewImport(
             profileID: "p1",
-            prefill: .milestone(repository: "Kong/kong", number: 42)
+            prefill: .milestone(repository: "SampleOrg/sampleorg", number: 42)
         )
         XCTAssertEqual(SavedViewsImportHandler.handle(navigation, model: model), .applied(profileID: "p1"))
         XCTAssertEqual(model.editor?.kind, .milestone)
-        XCTAssertEqual(model.editor?.milestoneRepo, "Kong/kong")
+        XCTAssertEqual(model.editor?.milestoneRepo, "SampleOrg/sampleorg")
         XCTAssertEqual(model.editor?.milestoneIdentifier, "42")
         XCTAssertEqual(model.editor?.name, "Milestone #42")
 
@@ -370,7 +370,7 @@ final class SavedViewImportURLTests: XCTestCase {
         }
         XCTAssertEqual(model.editor?.milestoneTitle, "3.10")
         XCTAssertEqual(model.editor?.milestoneNumber, 42)
-        XCTAssertEqual(requested.first?.0, "Kong/kong")
+        XCTAssertEqual(requested.first?.0, "SampleOrg/sampleorg")
         XCTAssertEqual(requested.first?.1, 42)
         XCTAssertTrue(customViews(in: store).isEmpty, "resolution must not write")
 
@@ -379,7 +379,7 @@ final class SavedViewImportURLTests: XCTestCase {
         let written = customViews(in: store)
         XCTAssertEqual(written.count, 1)
         XCTAssertEqual(written.first?.kind, .milestone)
-        XCTAssertEqual(written.first?.source.milestone?.repo, "Kong/kong")
+        XCTAssertEqual(written.first?.source.milestone?.repo, "SampleOrg/sampleorg")
         XCTAssertEqual(written.first?.source.milestone?.title, "3.10")
         XCTAssertEqual(written.first?.source.milestone?.number, 42)
     }
@@ -463,7 +463,7 @@ final class SavedViewImportURLTests: XCTestCase {
         let store = try seedStore()
         let navigation = navigation(for: store)
         let url = try XCTUnwrap(SavedViewImportURL.makeURL(
-            source: .githubPullSearch, repository: "Kong/kong", query: "is:open"
+            source: .githubPullSearch, repository: "SampleOrg/sampleorg", query: "is:open"
         ))
 
         let outcome = SavedViewImportRouting.request(url, navigation: navigation, snapshot: store.snapshot())
@@ -475,7 +475,7 @@ final class SavedViewImportURLTests: XCTestCase {
         XCTAssertEqual(route.route.profileID, "p1")
         XCTAssertEqual(route.route.section, .viewsAndMenuBar)
         XCTAssertEqual(viewImport.profileID, "p1")
-        XCTAssertEqual(viewImport.prefill, .search(query: "is:open", repository: "Kong/kong"))
+        XCTAssertEqual(viewImport.prefill, .search(query: "is:open", repository: "SampleOrg/sampleorg"))
         XCTAssertEqual(viewImport.routeSerial, route.serial, "the import belongs to the route it travelled with")
         XCTAssertEqual(navigation.pendingProfileSettingsRoute, route)
         XCTAssertEqual(navigation.pendingViewImport, viewImport)

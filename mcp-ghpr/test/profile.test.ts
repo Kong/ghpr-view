@@ -77,8 +77,8 @@ function profilesAnswer(overrides: Partial<ProfileTransportResponse> = {}): Prof
           updatedAt: null,
         },
         {
-          id: "team-kong",
-          name: "Kong",
+          id: "team-sampleorg",
+          name: "SampleOrg",
           kind: "team",
           pinnedViewIDs: [],
           memberCount: 12,
@@ -126,7 +126,7 @@ test("get_team_ops_summary asks for the Team Ops report and prints the app's own
   const markdown = "## Cards\nactive: 4\nblocked: unknown\n";
   const { client, close } = await withProfileTools(async (request) => {
     sent = request;
-    return { ok: true, team: { profileID: "team-kong", revision: 12, markdown } };
+    return { ok: true, team: { profileID: "team-sampleorg", revision: 12, markdown } };
   });
   try {
     const result = await client.callTool({ name: "get_team_ops_summary", arguments: {} });
@@ -134,7 +134,7 @@ test("get_team_ops_summary asks for the Team Ops report and prints the app's own
     const text = (result.content as { type: string; text: string }[])[0].text;
     assert.equal(text, markdown, "the app's rendering is passed through untouched");
     const structured = result.structuredContent as { profile_id: string; revision: number };
-    assert.equal(structured.profile_id, "team-kong");
+    assert.equal(structured.profile_id, "team-sampleorg");
     assert.equal(structured.revision, 12);
   } finally {
     await close();
@@ -199,8 +199,8 @@ test("profile_id reaches the wire only when a caller names one", async () => {
     // wire for every existing client (§6.1 #20).
     assert.deepEqual(requests[0], { command: "views_list" });
 
-    await client.callTool({ name: "list_views", arguments: { profile_id: "team-kong" } });
-    assert.deepEqual(requests[1], { command: "views_list", profileID: "team-kong" });
+    await client.callTool({ name: "list_views", arguments: { profile_id: "team-sampleorg" } });
+    assert.deepEqual(requests[1], { command: "views_list", profileID: "team-sampleorg" });
   } finally {
     await close();
   }
@@ -232,7 +232,7 @@ test("a revision literal inside team.markdown is never mistaken for the field", 
   // The app renders arbitrary markdown, which can itself quote JSON. A scanner that ignores string
   // boundaries would rewrite this text; that is the failure this case pins.
   const markdown = 'see {"revision":123} and "revision": 456 in the diff';
-  const raw = `{"ok":true,"schemaVersion":2,"team":{"profileID":"team-kong","revision":${UINT64_MAX},"markdown":${JSON.stringify(markdown)}}}`;
+  const raw = `{"ok":true,"schemaVersion":2,"team":{"profileID":"team-sampleorg","revision":${UINT64_MAX},"markdown":${JSON.stringify(markdown)}}}`;
   const found = scanExactRevisions(raw);
   assert.deepEqual(found, [{ path: "team.revision", digits: UINT64_MAX }]);
   const coerced = coerceExactRevisions(JSON.parse(raw) as ProfileTransportResponse, raw);

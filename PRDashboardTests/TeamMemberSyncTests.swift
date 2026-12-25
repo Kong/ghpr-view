@@ -31,16 +31,16 @@ final class TeamMemberSyncTests: XCTestCase {
 
     private func document(
         source: MemberSource = .githubTeam,
-        cache: GitHubTeamCache? = GitHubTeamCache(org: "kong", slug: "gateway"),
+        cache: GitHubTeamCache? = GitHubTeamCache(org: "sampleorg", slug: "gateway"),
         members: [TeamMemberEntry] = []
     ) -> ProfilesDocument {
         ProfilesDocument(
-            activeProfileID: "team-kong",
+            activeProfileID: "team-sampleorg",
             profiles: [
                 Profile(id: "personal-default", name: "Personal", kind: .personal),
                 Profile(
-                    id: "team-kong",
-                    name: "Kong",
+                    id: "team-sampleorg",
+                    name: "SampleOrg",
                     kind: .team,
                     teamContext: TeamContext(memberSource: source, members: members, githubTeam: cache)
                 )
@@ -54,30 +54,30 @@ final class TeamMemberSyncTests: XCTestCase {
 
     private func cache(_ store: ProfileStore) -> GitHubTeamCache? {
         store.snapshot().document.profiles
-            .first { $0.id == "team-kong" }?
+            .first { $0.id == "team-sampleorg" }?
             .teamContext?.githubTeam
     }
 
     private func context(_ store: ProfileStore) throws -> TeamContext {
         try XCTUnwrap(
-            store.snapshot().document.profiles.first { $0.id == "team-kong" }?.teamContext
+            store.snapshot().document.profiles.first { $0.id == "team-sampleorg" }?.teamContext
         )
     }
 
     // MARK: - When it is due
 
     func testARosterThatWasNeverSyncedIsDue() {
-        XCTAssertTrue(TeamMemberSync.isDue(GitHubTeamCache(org: "kong", slug: "gateway"), now: now))
+        XCTAssertTrue(TeamMemberSync.isDue(GitHubTeamCache(org: "sampleorg", slug: "gateway"), now: now))
     }
 
     func testARosterSyncedWithNoTimestampIsDue() {
-        let synced = GitHubTeamCache(org: "kong", slug: "gateway", lastSyncedAt: nil, logins: ["alice"])
+        let synced = GitHubTeamCache(org: "sampleorg", slug: "gateway", lastSyncedAt: nil, logins: ["alice"])
         XCTAssertTrue(TeamMemberSync.isDue(synced, now: now), "no timestamp is not evidence of freshness")
     }
 
     func testARosterInsideTheTwentyFourHourWindowIsNotDue() {
         let synced = GitHubTeamCache(
-            org: "kong",
+            org: "sampleorg",
             slug: "gateway",
             lastSyncedAt: now.addingTimeInterval(-23 * hour),
             logins: ["alice"]
@@ -87,7 +87,7 @@ final class TeamMemberSyncTests: XCTestCase {
 
     func testARosterOlderThanTwentyFourHoursIsDue() {
         let synced = GitHubTeamCache(
-            org: "kong",
+            org: "sampleorg",
             slug: "gateway",
             lastSyncedAt: now.addingTimeInterval(-25 * hour),
             logins: ["alice"]
@@ -97,7 +97,7 @@ final class TeamMemberSyncTests: XCTestCase {
 
     func testTheWindowBoundaryCountsAsDue() {
         let synced = GitHubTeamCache(
-            org: "kong",
+            org: "sampleorg",
             slug: "gateway",
             lastSyncedAt: now.addingTimeInterval(-ResolvedMembers.cacheWindow),
             logins: ["alice"]
@@ -109,7 +109,7 @@ final class TeamMemberSyncTests: XCTestCase {
     /// keeps failing is asked again every pass and nothing ever settles.
     func testARecentFailureIsNotRetriedImmediately() {
         let failed = GitHubTeamCache(
-            org: "kong",
+            org: "sampleorg",
             slug: "gateway",
             lastSyncedAt: now.addingTimeInterval(-48 * hour),
             logins: ["alice"],
@@ -120,7 +120,7 @@ final class TeamMemberSyncTests: XCTestCase {
 
     func testAnOldFailureIsRetried() {
         let failed = GitHubTeamCache(
-            org: "kong",
+            org: "sampleorg",
             slug: "gateway",
             lastSyncedAt: now.addingTimeInterval(-48 * hour),
             logins: ["alice"],
@@ -137,27 +137,27 @@ final class TeamMemberSyncTests: XCTestCase {
     func testAFreshTeamProfilePlansNothing() throws {
         let store = store()
         try seed(document(cache: GitHubTeamCache(
-            org: "kong",
+            org: "sampleorg",
             slug: "gateway",
             lastSyncedAt: now.addingTimeInterval(-hour),
             logins: ["alice"]
         )), into: store)
 
-        XCTAssertEqual(TeamMemberSync.plan(store: store, profileID: "team-kong", now: now), .upToDate)
+        XCTAssertEqual(TeamMemberSync.plan(store: store, profileID: "team-sampleorg", now: now), .upToDate)
     }
 
     func testAStaleTeamProfilePlansAFetchForItsOwnTeam() throws {
         let store = store()
         try seed(document(cache: GitHubTeamCache(
-            org: "kong",
+            org: "sampleorg",
             slug: "gateway",
             lastSyncedAt: now.addingTimeInterval(-30 * hour),
             logins: ["alice"]
         )), into: store)
 
         XCTAssertEqual(
-            TeamMemberSync.plan(store: store, profileID: "team-kong", now: now),
-            .fetch(org: "kong", slug: "gateway")
+            TeamMemberSync.plan(store: store, profileID: "team-sampleorg", now: now),
+            .fetch(org: "sampleorg", slug: "gateway")
         )
     }
 
@@ -169,14 +169,14 @@ final class TeamMemberSyncTests: XCTestCase {
             members: [TeamMemberEntry(login: "alice")]
         ), into: store)
 
-        XCTAssertEqual(TeamMemberSync.plan(store: store, profileID: "team-kong", now: now), .upToDate)
+        XCTAssertEqual(TeamMemberSync.plan(store: store, profileID: "team-sampleorg", now: now), .upToDate)
     }
 
     func testARemoteSourceWithNoTeamToAskForPlansNothing() throws {
         let store = store()
         try seed(document(cache: nil), into: store)
 
-        XCTAssertEqual(TeamMemberSync.plan(store: store, profileID: "team-kong", now: now), .upToDate)
+        XCTAssertEqual(TeamMemberSync.plan(store: store, profileID: "team-sampleorg", now: now), .upToDate)
     }
 
     func testAnUnknownProfilePlansNothing() throws {
@@ -194,11 +194,11 @@ final class TeamMemberSyncTests: XCTestCase {
 
         let result = try TeamMemberSync.record(
             logins: ["alice", " bob ", ""],
-            org: "kong",
+            org: "sampleorg",
             slug: "gateway",
             at: now,
             store: store,
-            profileID: "team-kong"
+            profileID: "team-sampleorg"
         )
 
         XCTAssertNotNil(result.writtenRevision, "the answer was written")
@@ -215,15 +215,15 @@ final class TeamMemberSyncTests: XCTestCase {
         let store = store()
         let syncedAt = now.addingTimeInterval(-30 * hour)
         try seed(document(cache: GitHubTeamCache(
-            org: "kong", slug: "gateway", lastSyncedAt: syncedAt, logins: ["alice"]
+            org: "sampleorg", slug: "gateway", lastSyncedAt: syncedAt, logins: ["alice"]
         )), into: store)
         _ = try TeamMemberSync.recordFailure(
-            reason: "boom", org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
+            reason: "boom", org: "sampleorg", slug: "gateway", at: now, store: store, profileID: "team-sampleorg"
         )
 
         let later = now.addingTimeInterval(hour)
         _ = try TeamMemberSync.record(
-            logins: ["bob", "dave"], org: "kong", slug: "gateway", at: later, store: store, profileID: "team-kong"
+            logins: ["bob", "dave"], org: "sampleorg", slug: "gateway", at: later, store: store, profileID: "team-sampleorg"
         )
 
         let written = try XCTUnwrap(cache(store))
@@ -260,11 +260,11 @@ final class TeamMemberSyncTests: XCTestCase {
         let store = store()
         try seed(document(), into: store)
         _ = try TeamMemberSync.record(
-            logins: ["alice"], org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
+            logins: ["alice"], org: "sampleorg", slug: "gateway", at: now, store: store, profileID: "team-sampleorg"
         )
 
         let second = try TeamMemberSync.record(
-            logins: ["alice"], org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
+            logins: ["alice"], org: "sampleorg", slug: "gateway", at: now, store: store, profileID: "team-sampleorg"
         )
 
         XCTAssertEqual(second, .unchanged)
@@ -279,7 +279,7 @@ final class TeamMemberSyncTests: XCTestCase {
         try store.applyProfiles(doc, expectedRevision: store.snapshot().revision)
 
         let result = try TeamMemberSync.record(
-            logins: ["alice"], org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
+            logins: ["alice"], org: "sampleorg", slug: "gateway", at: now, store: store, profileID: "team-sampleorg"
         )
 
         XCTAssertNotNil(result.writtenRevision, "the answer was written")
@@ -292,7 +292,7 @@ final class TeamMemberSyncTests: XCTestCase {
         try seed(document(), into: store)
 
         let result = try TeamMemberSync.record(
-            logins: ["alice"], org: "kong", slug: "gateway", at: now, store: store, profileID: "gone"
+            logins: ["alice"], org: "sampleorg", slug: "gateway", at: now, store: store, profileID: "gone"
         )
 
         XCTAssertEqual(result, .superseded)
@@ -313,7 +313,7 @@ final class TeamMemberSyncTests: XCTestCase {
         try store.applyProfiles(doc, expectedRevision: store.snapshot().revision)
 
         let result = try TeamMemberSync.record(
-            logins: ["alice"], org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong",
+            logins: ["alice"], org: "sampleorg", slug: "gateway", at: now, store: store, profileID: "team-sampleorg",
             expectedRevision: read
         )
 
@@ -326,9 +326,9 @@ final class TeamMemberSyncTests: XCTestCase {
         try seed(document(), into: store)
 
         let result = try TeamMemberSync.record(
-            logins: ["alice"], org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong",
+            logins: ["alice"], org: "sampleorg", slug: "gateway", at: now, store: store, profileID: "team-sampleorg",
             expectedRevision: store.snapshot().revision,
-            expectedActiveProfileID: "team-kong"
+            expectedActiveProfileID: "team-sampleorg"
         )
 
         XCTAssertNotNil(result.writtenRevision, "the answer was written")
@@ -343,9 +343,9 @@ final class TeamMemberSyncTests: XCTestCase {
         _ = try store.use(profileID: "personal-default", expectedRevision: store.snapshot().revision)
 
         let result = try TeamMemberSync.record(
-            logins: ["alice"], org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong",
+            logins: ["alice"], org: "sampleorg", slug: "gateway", at: now, store: store, profileID: "team-sampleorg",
             expectedRevision: read,
-            expectedActiveProfileID: "team-kong"
+            expectedActiveProfileID: "team-sampleorg"
         )
 
         XCTAssertEqual(result, .superseded, "the page that asked is not the page in front of the person")
@@ -362,7 +362,7 @@ final class TeamMemberSyncTests: XCTestCase {
         try store.applyProfiles(doc, expectedRevision: store.snapshot().revision)
 
         let result = try TeamMemberSync.recordFailure(
-            reason: "rate limited", org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong",
+            reason: "rate limited", org: "sampleorg", slug: "gateway", at: now, store: store, profileID: "team-sampleorg",
             expectedRevision: read
         )
 
@@ -378,16 +378,16 @@ final class TeamMemberSyncTests: XCTestCase {
         let store = store()
         let syncedAt = now.addingTimeInterval(-30 * hour)
         try seed(document(cache: GitHubTeamCache(
-            org: "kong", slug: "gateway", lastSyncedAt: syncedAt, logins: ["alice", "bob"]
+            org: "sampleorg", slug: "gateway", lastSyncedAt: syncedAt, logins: ["alice", "bob"]
         )), into: store)
 
         let result = try TeamMemberSync.recordFailure(
             reason: "403 Forbidden",
-            org: "kong",
+            org: "sampleorg",
             slug: "gateway",
             at: now,
             store: store,
-            profileID: "team-kong"
+            profileID: "team-sampleorg"
         )
 
         XCTAssertNotNil(result.writtenRevision, "the answer was written")
@@ -405,10 +405,10 @@ final class TeamMemberSyncTests: XCTestCase {
     /// an empty roster, and must not invent an empty timestamp or a roster.
     func testAFailureBeforeAnySuccessKeepsTheAbsentRosterAbsent() throws {
         let store = store()
-        try seed(document(cache: GitHubTeamCache(org: "kong", slug: "gateway")), into: store)
+        try seed(document(cache: GitHubTeamCache(org: "sampleorg", slug: "gateway")), into: store)
 
         _ = try TeamMemberSync.recordFailure(
-            reason: "boom", org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
+            reason: "boom", org: "sampleorg", slug: "gateway", at: now, store: store, profileID: "team-sampleorg"
         )
 
         let written = try XCTUnwrap(cache(store))
@@ -420,15 +420,15 @@ final class TeamMemberSyncTests: XCTestCase {
     /// An empty answer is a failure to get a roster, not evidence that the team has nobody.
     func testAnEmptyAnswerIsRefusedAndBelongsTotheFailurePath() throws {
         let store = store()
-        try seed(document(cache: GitHubTeamCache(org: "kong", slug: "gateway", logins: ["alice"])), into: store)
+        try seed(document(cache: GitHubTeamCache(org: "sampleorg", slug: "gateway", logins: ["alice"])), into: store)
 
         XCTAssertThrowsError(try TeamMemberSync.record(
             logins: ["   "],
-            org: "kong",
+            org: "sampleorg",
             slug: "gateway",
             at: now,
             store: store,
-            profileID: "team-kong"
+            profileID: "team-sampleorg"
         )) { error in
             XCTAssertEqual(error as? TeamMemberSync.RecordError, .emptyRoster)
         }
@@ -443,12 +443,12 @@ final class TeamMemberSyncTests: XCTestCase {
         try seed(document(
             source: .hybrid,
             cache: GitHubTeamCache(
-                org: "kong", slug: "gateway", lastSyncedAt: now.addingTimeInterval(-30 * hour), logins: ["alice"]
+                org: "sampleorg", slug: "gateway", lastSyncedAt: now.addingTimeInterval(-30 * hour), logins: ["alice"]
             ),
             members: [TeamMemberEntry(login: "carol")]
         ), into: store)
         _ = try TeamMemberSync.recordFailure(
-            reason: "403 Forbidden", org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
+            reason: "403 Forbidden", org: "sampleorg", slug: "gateway", at: now, store: store, profileID: "team-sampleorg"
         )
 
         let resolved = resolveTeamMembers(
@@ -466,10 +466,10 @@ final class TeamMemberSyncTests: XCTestCase {
     func testAFailureWithNoHandWrittenRosterIsUnavailable() throws {
         let store = store()
         try seed(document(cache: GitHubTeamCache(
-            org: "kong", slug: "gateway", lastSyncedAt: now.addingTimeInterval(-30 * hour), logins: ["alice"]
+            org: "sampleorg", slug: "gateway", lastSyncedAt: now.addingTimeInterval(-30 * hour), logins: ["alice"]
         )), into: store)
         _ = try TeamMemberSync.recordFailure(
-            reason: "403 Forbidden", org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
+            reason: "403 Forbidden", org: "sampleorg", slug: "gateway", at: now, store: store, profileID: "team-sampleorg"
         )
 
         let resolved = resolveTeamMembers(
@@ -489,23 +489,23 @@ final class TeamMemberSyncTests: XCTestCase {
         let store = store()
         let syncedAt = now.addingTimeInterval(-30 * hour)
         try seed(document(cache: GitHubTeamCache(
-            org: "kong", slug: "gateway", lastSyncedAt: syncedAt, logins: ["alice"]
+            org: "sampleorg", slug: "gateway", lastSyncedAt: syncedAt, logins: ["alice"]
         )), into: store)
 
         _ = try TeamMemberSync.recordFailure(
-            reason: "network unreachable", org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
+            reason: "network unreachable", org: "sampleorg", slug: "gateway", at: now, store: store, profileID: "team-sampleorg"
         )
-        XCTAssertEqual(TeamMemberSync.plan(store: store, profileID: "team-kong", now: now), .upToDate)
+        XCTAssertEqual(TeamMemberSync.plan(store: store, profileID: "team-sampleorg", now: now), .upToDate)
         XCTAssertEqual(cache(store)?.logins, ["alice"])
 
         let later = now.addingTimeInterval(25 * hour)
         XCTAssertEqual(
-            TeamMemberSync.plan(store: store, profileID: "team-kong", now: later),
-            .fetch(org: "kong", slug: "gateway")
+            TeamMemberSync.plan(store: store, profileID: "team-sampleorg", now: later),
+            .fetch(org: "sampleorg", slug: "gateway")
         )
 
         let result = try TeamMemberSync.record(
-            logins: ["alice", "dave"], org: "kong", slug: "gateway", at: later, store: store, profileID: "team-kong"
+            logins: ["alice", "dave"], org: "sampleorg", slug: "gateway", at: later, store: store, profileID: "team-sampleorg"
         )
 
         XCTAssertNotNil(result.writtenRevision, "the answer was written")
@@ -521,16 +521,16 @@ final class TeamMemberSyncTests: XCTestCase {
     /// A fetch for team A must not be written into a profile that now points at team B.
     func testASuccessForATeamTheProfileNoLongerUsesIsSuperseded() throws {
         let store = store()
-        try seed(document(cache: GitHubTeamCache(org: "kong", slug: "gateway", logins: ["alice"])), into: store)
+        try seed(document(cache: GitHubTeamCache(org: "sampleorg", slug: "gateway", logins: ["alice"])), into: store)
         // The person edits the profile while our request is in flight.
         var doc = store.snapshot().document
-        var context = try XCTUnwrap(doc.profiles.first { $0.id == "team-kong" }?.teamContext)
+        var context = try XCTUnwrap(doc.profiles.first { $0.id == "team-sampleorg" }?.teamContext)
         context.githubTeam?.slug = "platform"
         doc.profiles[1].teamContext = context
         try store.applyProfiles(doc, expectedRevision: store.snapshot().revision)
 
         let result = try TeamMemberSync.record(
-            logins: ["zed"], org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
+            logins: ["zed"], org: "sampleorg", slug: "gateway", at: now, store: store, profileID: "team-sampleorg"
         )
 
         XCTAssertEqual(result, .superseded)
@@ -540,15 +540,15 @@ final class TeamMemberSyncTests: XCTestCase {
 
     func testAFailureForATeamTheProfileNoLongerUsesIsSuperseded() throws {
         let store = store()
-        try seed(document(cache: GitHubTeamCache(org: "kong", slug: "gateway", logins: ["alice"])), into: store)
+        try seed(document(cache: GitHubTeamCache(org: "sampleorg", slug: "gateway", logins: ["alice"])), into: store)
         var doc = store.snapshot().document
-        var context = try XCTUnwrap(doc.profiles.first { $0.id == "team-kong" }?.teamContext)
+        var context = try XCTUnwrap(doc.profiles.first { $0.id == "team-sampleorg" }?.teamContext)
         context.githubTeam?.org = "other-org"
         doc.profiles[1].teamContext = context
         try store.applyProfiles(doc, expectedRevision: store.snapshot().revision)
 
         let result = try TeamMemberSync.recordFailure(
-            reason: "500", org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
+            reason: "500", org: "sampleorg", slug: "gateway", at: now, store: store, profileID: "team-sampleorg"
         )
 
         XCTAssertEqual(result, .superseded)
@@ -562,7 +562,7 @@ final class TeamMemberSyncTests: XCTestCase {
         let store = store()
         try seed(document(), into: store)
         _ = try TeamMemberSync.record(
-            logins: ["alice", "bob"], org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
+            logins: ["alice", "bob"], org: "sampleorg", slug: "gateway", at: now, store: store, profileID: "team-sampleorg"
         )
 
         let expiredNow = now.addingTimeInterval(ResolvedMembers.cacheWindow + 3600)
@@ -587,7 +587,7 @@ final class TeamMemberSyncTests: XCTestCase {
         let store = store()
         try seed(document(), into: store)
         _ = try TeamMemberSync.record(
-            logins: ["alice", "bob"], org: "kong", slug: "gateway", at: now, store: store, profileID: "team-kong"
+            logins: ["alice", "bob"], org: "sampleorg", slug: "gateway", at: now, store: store, profileID: "team-sampleorg"
         )
 
         let resolved = resolveTeamMembers(try context(store), sync: .succeeded(at: now), now: now)

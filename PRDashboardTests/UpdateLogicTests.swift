@@ -3683,7 +3683,7 @@ final class UpdateLogicTests: XCTestCase {
     /// request that has been taken off it.
     func testPlaceholderDropsACachedMilestoneTheIndexNoLongerReports() {
         var cached = makePullRequest(id: 18002, number: 18002, category: .authored)
-        cached.githubMilestone = GitHubMilestone(title: "aigw-2.4.1")
+        cached.githubMilestone = GitHubMilestone(title: "api-2.4.1")
         cached.milestoneEvidence = .known
 
         let indexed = makeIndexedPR(
@@ -3704,7 +3704,7 @@ final class UpdateLogicTests: XCTestCase {
     /// reports unknown instead of quietly dropping the pull request.
     func testPlaceholderKeepsTheRowUnknownWhenTheMilestoneFieldWasNotAnswered() {
         var cached = makePullRequest(id: 18003, number: 18003, category: .authored)
-        cached.githubMilestone = GitHubMilestone(title: "aigw-2.4.1")
+        cached.githubMilestone = GitHubMilestone(title: "api-2.4.1")
         cached.milestoneEvidence = .known
 
         let indexed = makeIndexedPR(
@@ -3716,7 +3716,7 @@ final class UpdateLogicTests: XCTestCase {
 
         let placeholder = indexed.placeholderPullRequest(using: cached)
 
-        XCTAssertEqual(placeholder.githubMilestone?.title, "aigw-2.4.1", "the old title is still the best label")
+        XCTAssertEqual(placeholder.githubMilestone?.title, "api-2.4.1", "the old title is still the best label")
         XCTAssertEqual(placeholder.milestoneEvidence, .unknown, "but nothing confirmed it this round")
     }
 

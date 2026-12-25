@@ -20,7 +20,7 @@ final class ProfilesMemberResolutionTests: XCTestCase {
         source: MemberSource,
         members: [String] = [],
         overrides: [String: MemberOverride] = [:],
-        org: String = "Kong",
+        org: String = "SampleOrg",
         slug: String = "gateway-core",
         syncedAt: Date? = nil,
         logins: [String] = []

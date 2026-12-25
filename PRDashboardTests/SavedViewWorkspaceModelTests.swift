@@ -50,7 +50,7 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
         model.setTeamOpsRound(SavedViewWorkspaceModel.TeamOpsRound(
             profileID: "team",
             teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")]),
-            allPRs: [PRSnapshot(repo: "kong/kong", number: 1), PRSnapshot(repo: "kong/kong", number: 2)],
+            allPRs: [PRSnapshot(repo: "sampleorg/sampleorg", number: 1), PRSnapshot(repo: "sampleorg/sampleorg", number: 2)],
             openSetComplete: true,
             rules: BlockerRules(),
             syncOutcome: .notAttempted,
@@ -73,7 +73,7 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
         model.setTeamOpsRound(SavedViewWorkspaceModel.TeamOpsRound(
             profileID: "team",
             teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")]),
-            allPRs: [PRSnapshot(repo: "kong/kong", number: 1)],
+            allPRs: [PRSnapshot(repo: "sampleorg/sampleorg", number: 1)],
             openSetComplete: true,
             rules: BlockerRules(),
             syncOutcome: .notAttempted,
@@ -111,7 +111,7 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
         model.setTeamOpsRound(SavedViewWorkspaceModel.TeamOpsRound(
             profileID: "team",
             teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")]),
-            allPRs: [PRSnapshot(repo: "kong/kong", number: 1)],
+            allPRs: [PRSnapshot(repo: "sampleorg/sampleorg", number: 1)],
             openSetComplete: true,
             rules: BlockerRules(),
             syncOutcome: .notAttempted,
@@ -268,11 +268,11 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
             lastSyncedAt: Date(timeIntervalSince1970: 1_700_000_500),
             prs: prs.map { number in
                 SavedViewEvaluationPR(
-                    repository: "kong/kong",
+                    repository: "sampleorg/sampleorg",
                     number: number,
                     title: "PR \(number)",
                     authorLogin: "alice",
-                    url: URL(string: "https://github.com/kong/kong/pull/\(number)")!,
+                    url: URL(string: "https://github.com/sampleorg/sampleorg/pull/\(number)")!,
                     stageRaw: PRStage.inReview.rawValue,
                     actorRaw: NextActor.reviewer.rawValue,
                     blockers: blockersAt.contains(number)
@@ -293,7 +293,7 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
     }
 
     private func ref(_ number: Int) -> SavedViewRowRef {
-        SavedViewRowRef(repository: "kong/kong", number: number)
+        SavedViewRowRef(repository: "sampleorg/sampleorg", number: number)
     }
 
     // MARK: - The three columns
@@ -496,11 +496,11 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
     func testMilestoneSectionFocusNarrowsTheAggregateAndClearsOnAnotherView() {
         let (model, _, _) = makeModel()
         let first = MilestoneSectionViewData(
-            id: "milestone:kong/kong#1", repository: "Kong/kong", title: "1.0", dueOn: nil,
+            id: "milestone:sampleorg/sampleorg#1", repository: "SampleOrg/sampleorg", title: "1.0", dueOn: nil,
             openCount: 1, cachedOpenCount: nil, rows: [], isTracked: true
         )
         let second = MilestoneSectionViewData(
-            id: "milestone:kong/kong#2", repository: "Kong/kong", title: "2.0", dueOn: nil,
+            id: "milestone:sampleorg/sampleorg#2", repository: "SampleOrg/sampleorg", title: "2.0", dueOn: nil,
             openCount: 0, cachedOpenCount: nil, rows: [], isTracked: false
         )
         model.setMilestones(

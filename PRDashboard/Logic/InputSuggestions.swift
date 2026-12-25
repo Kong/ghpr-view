@@ -64,7 +64,7 @@ enum CandidateMatching {
 /// one `owner/name` string, so existing views, CLI imports and the Store's validation are untouched.
 enum RepositoryName {
     /// Everything before the first slash, or `""` when the text carries no slash yet. A partially
-    /// typed `kong` therefore reads as an organization with no repository, which is exactly what
+    /// typed `sampleorg` therefore reads as an organization with no repository, which is exactly what
     /// the cascade shows.
     static func organization(of fullName: String) -> String {
         let trimmed = fullName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -81,7 +81,7 @@ enum RepositoryName {
     }
 
     /// The `owner/name` string for two fields. One side empty yields the other side bare, so a
-    /// half-filled form still reads back as what the person typed rather than as `kong/`.
+    /// half-filled form still reads back as what the person typed rather than as `sampleorg/`.
     static func joined(organization: String, name: String) -> String {
         let owner = organization.trimmingCharacters(in: .whitespacesAndNewlines)
         let repository = name.trimmingCharacters(in: .whitespacesAndNewlines)

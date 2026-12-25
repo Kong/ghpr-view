@@ -64,11 +64,11 @@ final class ProfileProtocolTests: XCTestCase {
         XCTAssertEqual(String(decoding: payload, as: UTF8.self), #"{"command":"views_list"}"#)
 
         let richer = try LocalAPIJSON.encode(
-            LocalAPIRequest(command: .pr, repository: "Kong/ghpr-view", number: 12)
+            LocalAPIRequest(command: .pr, repository: "SampleOrg/sample-dashboard", number: 12)
         )
         XCTAssertEqual(
             String(decoding: richer, as: UTF8.self),
-            #"{"command":"pr","number":12,"repository":"Kong\/ghpr-view"}"#
+            #"{"command":"pr","number":12,"repository":"SampleOrg\/sample-dashboard"}"#
         )
     }
 
@@ -88,10 +88,10 @@ final class ProfileProtocolTests: XCTestCase {
     /// never heard of profiles. Decoding through the same type proves the field is optional and
     /// additive rather than required.
     func testRequestWithProfileIDDecodesBack() throws {
-        let data = Data(#"{"command":"snapshot","profileID":"team-kong"}"#.utf8)
+        let data = Data(#"{"command":"snapshot","profileID":"team-sampleorg"}"#.utf8)
         let request = try LocalAPIJSON.decode(LocalAPIRequest.self, from: data)
         XCTAssertEqual(request.command, "snapshot")
-        XCTAssertEqual(request.profileID, "team-kong")
+        XCTAssertEqual(request.profileID, "team-sampleorg")
     }
 
     // MARK: - Errors (§5.3)

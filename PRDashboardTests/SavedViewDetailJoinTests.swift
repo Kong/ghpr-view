@@ -30,7 +30,7 @@ final class SavedViewDetailJoinTests: XCTestCase {
     }
 
     func testAMatchedJobFillsTheLinkTheRollupLeftEmpty() {
-        let jobURL = URL(string: "https://github.com/Kong/kong/runs/77")!
+        let jobURL = URL(string: "https://github.com/SampleOrg/sampleorg/runs/77")!
         let rows = SavedViewDetailJoin.checks(
             rollup: [entry("unit", databaseID: 4242)],
             jobs: [job("unit", databaseID: 4242, url: jobURL)]
@@ -44,7 +44,7 @@ final class SavedViewDetailJoinTests: XCTestCase {
     /// The rollup's own link is what a reader expects to follow. A job link is a fallback, not a
     /// correction.
     func testTheRollupsOwnLinkWins() {
-        let rollupURL = URL(string: "https://github.com/Kong/kong/pull/7/checks")!
+        let rollupURL = URL(string: "https://github.com/SampleOrg/sampleorg/pull/7/checks")!
         let rows = SavedViewDetailJoin.checks(
             rollup: [entry("unit", databaseID: 4242, url: rollupURL)],
             jobs: [job("unit", databaseID: 4242, url: URL(string: "https://example.com/other")!)]
@@ -122,8 +122,8 @@ final class SavedViewDetailJoinTests: XCTestCase {
     /// The entry keeps what the rollup said and gains nothing from the ambiguity.
     func testTwoJobsForOneCheckRunDoNotGuessWhichAttemptDescribesTheCheck() {
         let entry = self.entry("unit", databaseID: 77)
-        let first = job("unit", databaseID: 77, url: URL(string: "https://github.com/Kong/kong/runs/1")!, runAttempt: 1)
-        let second = job("unit", databaseID: 77, url: URL(string: "https://github.com/Kong/kong/runs/2")!, runAttempt: 2)
+        let first = job("unit", databaseID: 77, url: URL(string: "https://github.com/SampleOrg/sampleorg/runs/1")!, runAttempt: 1)
+        let second = job("unit", databaseID: 77, url: URL(string: "https://github.com/SampleOrg/sampleorg/runs/2")!, runAttempt: 2)
         let rows = SavedViewDetailJoin.checks(rollup: [entry], jobs: [first, second])
         XCTAssertEqual(rows.count, 1, "the rollup entry is not duplicated by its jobs")
         XCTAssertNil(rows[0].url, "neither attempt's link is this check's link")
@@ -179,7 +179,7 @@ final class SavedViewDetailJoinTests: XCTestCase {
 
     /// The thread's root comment URL was already read; the row passes it on rather than dropping it.
     func testAThreadRowCarriesTheRootCommentURLThatWasAlreadyRead() {
-        let url = URL(string: "https://github.com/Kong/kong/pull/7#discussion_r1")!
+        let url = URL(string: "https://github.com/SampleOrg/sampleorg/pull/7#discussion_r1")!
         let rows = SavedViewDetailJoin.threads([thread(path: "a.swift", url: url)])
         XCTAssertEqual(rows[0].url, url)
     }

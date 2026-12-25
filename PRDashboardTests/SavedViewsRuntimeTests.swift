@@ -8,7 +8,7 @@ import XCTest
 /// monitor — and reads the stage through the engine, not through a hand-built `PRSnapshot`.
 @MainActor
 final class SavedViewsRuntimeTests: XCTestCase {
-    private let identifier = "Kong/kong#42"
+    private let identifier = "SampleOrg/sampleorg#42"
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     private func capture(nodeID: String = "PR_42", checks: [MonitorCheckRun]) -> MonitorCICapture {
@@ -53,7 +53,7 @@ final class SavedViewsRuntimeTests: XCTestCase {
         var payload = MonitorSourcePayload()
         payload.header = MonitorHeaderSnapshot(
             state: .open, isDraft: false, title: "A PR",
-            url: URL(string: "https://github.com/Kong/kong/pull/\(number)"),
+            url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/\(number)"),
             headOID: "sha1", baseRefName: "main", headRefName: "feature",
             updatedAt: now, isArchived: false, mergeable: "MERGEABLE",
             mergeStateStatus: "CLEAN", reviewDecision: "APPROVED", headRefOID: "sha1"
@@ -64,7 +64,7 @@ final class SavedViewsRuntimeTests: XCTestCase {
     private func fullObservation(number: Int = 42) -> MonitorPRObservation {
         MonitorPRObservation(
             prNodeID: "PR_\(number)",
-            reference: PullRequestReference(owner: "Kong", repo: "kong", number: number),
+            reference: PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: number),
             observations: MonitorSourceKind.allCases.map { source in
                 MonitorSourceObservation(
                     source: source, isComplete: true, incompleteReason: nil,
@@ -82,14 +82,14 @@ final class SavedViewsRuntimeTests: XCTestCase {
     private func unreviewedOutcome(number: Int = 42) -> MonitorSnapshotOutcome {
         let header = MonitorHeaderSnapshot(
             state: .open, isDraft: false, title: "A PR",
-            url: URL(string: "https://github.com/Kong/kong/pull/\(number)"),
+            url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/\(number)"),
             headOID: "sha1", baseRefName: "main", headRefName: "feature",
             updatedAt: now, isArchived: false, mergeable: "MERGEABLE",
             mergeStateStatus: "CLEAN", reviewDecision: nil, headRefOID: "sha1"
         )
         let observation = MonitorPRObservation(
             prNodeID: "PR_\(number)",
-            reference: PullRequestReference(owner: "Kong", repo: "kong", number: number),
+            reference: PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: number),
             observations: MonitorSourceKind.allCases.map { source -> MonitorSourceObservation in
                 var payload = MonitorSourcePayload()
                 switch source {
@@ -137,7 +137,7 @@ final class SavedViewsRuntimeTests: XCTestCase {
     private func pr(number: Int = 42, headOID: String? = "sha1", isDraft: Bool = false) -> MonitoredPR {
         MonitoredPR(
             prNodeID: "PR_\(number)",
-            reference: PullRequestReference(owner: "Kong", repo: "kong", number: number),
+            reference: PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: number),
             origins: [.authored],
             headOID: headOID,
             discoveredAt: now,
@@ -147,8 +147,8 @@ final class SavedViewsRuntimeTests: XCTestCase {
 
     private func row(number: Int = 42, isDraft: Bool = false) -> LocalPRSnapshot {
         LocalPRSnapshot(
-            id: number, section: .authored, repository: "Kong/kong", number: number,
-            title: "A PR", author: "author", url: "https://github.com/Kong/kong/pull/\(number)",
+            id: number, section: .authored, repository: "SampleOrg/sampleorg", number: number,
+            title: "A PR", author: "author", url: "https://github.com/SampleOrg/sampleorg/pull/\(number)",
             state: "open", isDraft: isDraft, isPinned: false, hasBaseConflicts: false,
             unresolvedCount: 0, ciStatus: nil, checkSuccessCount: 0, checkFailureCount: 0,
             checkPendingCount: 0, ciIsRunning: false, approvalCount: 0, changesRequestedCount: nil,
@@ -343,7 +343,7 @@ final class SavedViewsRuntimeTests: XCTestCase {
                 // #43: everything but the reviews read.
                 MonitorPRObservation(
                     prNodeID: "PR_43",
-                    reference: PullRequestReference(owner: "Kong", repo: "kong", number: 43),
+                    reference: PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 43),
                     observations: MonitorSourceKind.allCases.compactMap { source in
                         guard source != .reviews else { return nil }
                         return MonitorSourceObservation(
@@ -501,7 +501,7 @@ final class SavedViewsRuntimeTests: XCTestCase {
         let job = MonitorCheckRun(
             id: "job-9", origin: .actionsJob, name: "unit", workflowName: "CI", runID: "9",
             runAttempt: 1, headOID: "sha1", status: "completed", conclusion: "failure",
-            url: URL(string: "https://github.com/Kong/kong/runs/1"), startedAt: nil,
+            url: URL(string: "https://github.com/SampleOrg/sampleorg/runs/1"), startedAt: nil,
             completedAt: nil, databaseID: 77
         )
         var capture = self.capture(checks: [entry])
@@ -516,9 +516,9 @@ final class SavedViewsRuntimeTests: XCTestCase {
             at: now
         )
 
-        let detail = try XCTUnwrap(subject.detail(repository: "Kong/kong", number: 42))
+        let detail = try XCTUnwrap(subject.detail(repository: "SampleOrg/sampleorg", number: 42))
         XCTAssertEqual(detail.checks.items.map(\.name), ["unit"])
-        XCTAssertEqual(detail.checks.items.first?.url?.absoluteString, "https://github.com/Kong/kong/runs/1")
+        XCTAssertEqual(detail.checks.items.first?.url?.absoluteString, "https://github.com/SampleOrg/sampleorg/runs/1")
         XCTAssertEqual(detail.checks.total, 1)
         XCTAssertEqual(detail.threads.total, 0, "the source was read and held nothing")
         XCTAssertEqual(detail.incompleteSources, [])
@@ -537,9 +537,9 @@ final class SavedViewsRuntimeTests: XCTestCase {
             prs: [pr(number: 42)],
             at: now
         )
-        XCTAssertNotNil(subject.detail(repository: "Kong/kong", number: 42))
-        XCTAssertNil(subject.detail(repository: "Kong/other", number: 42), "same owner, same number, other repo")
-        XCTAssertNil(subject.detail(repository: "Kong/kong", number: 43), "same repo, other number")
+        XCTAssertNotNil(subject.detail(repository: "SampleOrg/sampleorg", number: 42))
+        XCTAssertNil(subject.detail(repository: "SampleOrg/other", number: 42), "same owner, same number, other repo")
+        XCTAssertNil(subject.detail(repository: "SampleOrg/sampleorg", number: 43), "same repo, other number")
     }
 
     /// A capture the pass rejected for its head is not in `evaluated`, so its checks must not appear.
@@ -554,7 +554,7 @@ final class SavedViewsRuntimeTests: XCTestCase {
             prs: [pr(number: 42, headOID: "moved-on")],
             at: now
         )
-        let detail = subject.detail(repository: "Kong/kong", number: 42)
+        let detail = subject.detail(repository: "SampleOrg/sampleorg", number: 42)
         XCTAssertNil(detail?.checks.total, "checks for another head are not this PR's")
     }
 
@@ -572,7 +572,7 @@ final class SavedViewsRuntimeTests: XCTestCase {
             prs: [pr(number: 42)],
             at: now
         )
-        let detail = subject.detail(repository: "Kong/kong", number: 42)
+        let detail = subject.detail(repository: "SampleOrg/sampleorg", number: 42)
         XCTAssertEqual(detail?.checks.items.map(\.name), ["c1"])
         XCTAssertNil(detail?.checks.total, "a stopped read cannot say how many checks exist")
         XCTAssertTrue(detail?.incompleteSources.contains(SavedViewAPISources.ci) == true)
@@ -599,7 +599,7 @@ final class SavedViewsRuntimeTests: XCTestCase {
             prs: [pr(number: 42)],
             at: now
         )
-        let detail = subject.detail(repository: "Kong/kong", number: 42)
+        let detail = subject.detail(repository: "SampleOrg/sampleorg", number: 42)
         XCTAssertNil(detail?.threads.total, "unread, not zero")
         XCTAssertTrue(detail?.incompleteSources.contains(SavedViewAPISources.reviewThreads) == true)
     }
@@ -616,7 +616,7 @@ final class SavedViewsRuntimeTests: XCTestCase {
             prs: [pr(number: 42)],
             at: now
         )
-        XCTAssertNil(subject.detail(repository: "Kong/kong", number: 43))
+        XCTAssertNil(subject.detail(repository: "SampleOrg/sampleorg", number: 43))
     }
 
     /// With no snapshot, `generatedAt` is when this answer was built, and `lastSyncedAt` says
@@ -661,7 +661,7 @@ final class SavedViewsRuntimeTests: XCTestCase {
         let subject = SavedViewsRuntime()
         await subject.record(outcome: unreviewedOutcome(), prs: [pr()], at: now)
         let profile = Profile(
-            id: "team-kong", name: "Kong", kind: .team,
+            id: "team-sampleorg", name: "SampleOrg", kind: .team,
             views: [view(id: BuiltinViews.authoredID, rules: ViewBlockerRules())],
             defaultBlockerRules: BlockerRules(allowReadyWithoutReview: true)
         )
@@ -723,7 +723,7 @@ final class SavedViewsRuntimeTests: XCTestCase {
 
     private func milestoneRow(
         number: Int,
-        repository: String = "Kong/kong",
+        repository: String = "SampleOrg/sampleorg",
         milestoneTitle: String?,
         milestoneKnown: Bool? = true
     ) -> LocalPRSnapshot {
@@ -741,7 +741,7 @@ final class SavedViewsRuntimeTests: XCTestCase {
     }
 
     private func milestoneView(
-        id: String = "release", repo: String = "Kong/kong", title: String = "v2.4", number: Int? = nil
+        id: String = "release", repo: String = "SampleOrg/sampleorg", title: String = "v2.4", number: Int? = nil
     ) -> SavedViewDefinition {
         SavedViewDefinition(
             id: id, name: id, kind: .milestone,
@@ -753,8 +753,8 @@ final class SavedViewsRuntimeTests: XCTestCase {
         number: Int, title: String, isDraft: Bool, updatedAt: Date
     ) -> LocalPRSnapshot {
         var copy = LocalPRSnapshot(
-            id: number, section: .authored, repository: "Kong/kong", number: number,
-            title: "A PR", author: "author", url: "https://github.com/Kong/kong/pull/\(number)",
+            id: number, section: .authored, repository: "SampleOrg/sampleorg", number: number,
+            title: "A PR", author: "author", url: "https://github.com/SampleOrg/sampleorg/pull/\(number)",
             state: "open", isDraft: isDraft, isPinned: false, hasBaseConflicts: false,
             unresolvedCount: 0, ciStatus: nil, checkSuccessCount: 0, checkFailureCount: 0,
             checkPendingCount: 0, ciIsRunning: false, approvalCount: 0, changesRequestedCount: nil,
@@ -794,7 +794,7 @@ final class SavedViewsRuntimeTests: XCTestCase {
         let snapshot = localSnapshot(authored: [
             milestoneRow(number: 1, milestoneTitle: "v2.4"),
             milestoneRow(number: 2, milestoneTitle: "v2.5"),
-            milestoneRow(number: 3, repository: "Kong/other", milestoneTitle: "v2.4")
+            milestoneRow(number: 3, repository: "SampleOrg/other", milestoneTitle: "v2.4")
         ])
 
         let rows = SavedViewsBridge.membershipRows(of: milestoneView(), in: snapshot)
@@ -882,8 +882,8 @@ final class SavedViewsRuntimeTests: XCTestCase {
     private func decodeLegacyPullRequest(title: String) throws -> PullRequest {
         var pr = PullRequest(
             id: 1, number: 1, title: "A PR", author: "author", authorAvatarURL: nil,
-            repositoryOwner: "Kong", repositoryName: "kong",
-            url: URL(string: "https://github.com/Kong/kong/pull/1")!,
+            repositoryOwner: "SampleOrg", repositoryName: "sampleorg",
+            url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/1")!,
             state: .open, isDraft: false, createdAt: now, updatedAt: now, mergedAt: nil,
             body: nil, conversationComments: [], lastCommitAt: now, headCommitOid: "abc123",
             reviewThreads: [], category: .authored, hasBaseConflicts: false,
@@ -902,7 +902,7 @@ final class SavedViewsRuntimeTests: XCTestCase {
     func testAMilestoneViewForARepositoryWithNoTrackedRowsIsUnknownNotEmpty() {
         let snapshot = localSnapshot(authored: [milestoneRow(number: 1, milestoneTitle: "v2.4")])
 
-        XCTAssertNil(SavedViewsBridge.membershipRows(of: milestoneView(repo: "Kong/never-collected"),
+        XCTAssertNil(SavedViewsBridge.membershipRows(of: milestoneView(repo: "SampleOrg/never-collected"),
                                                      in: snapshot),
                      "nothing tracked from that repository says nothing about its milestones")
     }

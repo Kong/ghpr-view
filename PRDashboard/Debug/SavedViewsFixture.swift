@@ -298,7 +298,7 @@ extension FixtureSavedViewsStore {
     static func preview() -> FixtureSavedViewsStore {
         FixtureSavedViewsStore(views: [
             .search(id: "fixture-view-search", name: "Blocked on me", query: "is:open review-requested:@me"),
-            .milestone(id: "fixture-view-milestone", name: "3.14", repository: "Kong/kong",
+            .milestone(id: "fixture-view-milestone", name: "3.14", repository: "SampleOrg/sampleorg",
                        title: "3.14", number: 42)
         ])
     }

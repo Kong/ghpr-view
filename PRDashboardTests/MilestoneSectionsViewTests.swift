@@ -107,25 +107,25 @@ final class MilestoneSectionsViewTests: XCTestCase {
 
     func testCollapseStateIsIsolatedByProfileAndSectionID() {
         var state = MilestoneSectionCollapseState()
-        state.toggle(profileID: "alpha", sectionID: "milestone:kong/kong#9")
+        state.toggle(profileID: "alpha", sectionID: "milestone:sampleorg/sampleorg#9")
 
-        XCTAssertTrue(state.isCollapsed(profileID: "alpha", sectionID: "milestone:kong/kong#9"))
-        XCTAssertFalse(state.isCollapsed(profileID: "beta", sectionID: "milestone:kong/kong#9"),
+        XCTAssertTrue(state.isCollapsed(profileID: "alpha", sectionID: "milestone:sampleorg/sampleorg#9"))
+        XCTAssertFalse(state.isCollapsed(profileID: "beta", sectionID: "milestone:sampleorg/sampleorg#9"),
                        "another profile starts with its own fold state")
-        XCTAssertFalse(state.isCollapsed(profileID: "alpha", sectionID: "milestone:kong/kong#10"))
+        XCTAssertFalse(state.isCollapsed(profileID: "alpha", sectionID: "milestone:sampleorg/sampleorg#10"))
 
-        state.toggle(profileID: "alpha", sectionID: "milestone:kong/kong#9")
-        XCTAssertFalse(state.isCollapsed(profileID: "alpha", sectionID: "milestone:kong/kong#9"))
+        state.toggle(profileID: "alpha", sectionID: "milestone:sampleorg/sampleorg#9")
+        XCTAssertFalse(state.isCollapsed(profileID: "alpha", sectionID: "milestone:sampleorg/sampleorg#9"))
 
-        state.setCollapsed(true, profileID: "beta", sectionID: "milestone:kong/gateway#title:3.10.0")
+        state.setCollapsed(true, profileID: "beta", sectionID: "milestone:sampleorg/gateway#title:3.10.0")
         XCTAssertEqual(state.collapsedSectionIDs(profileID: "beta"),
-                       ["milestone:kong/gateway#title:3.10.0"])
+                       ["milestone:sampleorg/gateway#title:3.10.0"])
         XCTAssertTrue(state.collapsedSectionIDs(profileID: "alpha").isEmpty)
     }
 
     func testCollapseStateKeepsASectionFoldedWhenRoundsReorderSections() {
         var state = MilestoneSectionCollapseState()
-        let firstOrder = ["milestone:kong/kong#9", "milestone:kong/kong#10"]
+        let firstOrder = ["milestone:sampleorg/sampleorg#9", "milestone:sampleorg/sampleorg#10"]
         state.toggle(profileID: "alpha", sectionID: firstOrder[1])
 
         let reordered = [firstOrder[1], firstOrder[0]]
@@ -152,22 +152,22 @@ final class MilestoneSectionsViewTests: XCTestCase {
 
     func testViewDataCountsLocalRowsAndCachedTotalSeparately() {
         let section = MilestoneSectionViewData(
-            id: "milestone:kong/kong#9",
-            repository: "Kong/kong",
+            id: "milestone:sampleorg/sampleorg#9",
+            repository: "SampleOrg/sampleorg",
             title: "3.10.0",
             dueOn: now,
             openCount: 2,
             cachedOpenCount: 7,
             rows: [
-                row("Kong/kong", 42, isBlocked: true),
-                row("Kong/kong", 43)
+                row("SampleOrg/sampleorg", 42, isBlocked: true),
+                row("SampleOrg/sampleorg", 43)
             ],
             isTracked: true
         )
         XCTAssertEqual(section.openCount, 2, "header count is the local collected rows, not the cache")
         XCTAssertEqual(section.cachedOpenCount, 7, "the cached total stays separately available")
         XCTAssertEqual(section.blockedCount, 1)
-        XCTAssertEqual(section.rows.map(\.identity), ["kong/kong#42", "kong/kong#43"])
+        XCTAssertEqual(section.rows.map(\.identity), ["sampleorg/sampleorg#42", "sampleorg/sampleorg#43"])
     }
 
     func testGroupingIncompleteFlagCoversUnplacedRowsAndDroppedBindingsOnly() {
@@ -202,10 +202,10 @@ final class MilestoneSectionsViewTests: XCTestCase {
             kind: "ci_failing", isBlocking: true, severity: 50, count: 1, since: now
         )
         let result = MilestoneSections.build(
-            rows: [localSnapshot("Kong/Kong-EE", 42)],
-            tracked: [MilestoneSections.TrackedMilestone(repository: "Kong/Kong-EE", title: "3.10.0")],
+            rows: [localSnapshot("SampleOrg/SampleOrg-EE", 42)],
+            tracked: [MilestoneSections.TrackedMilestone(repository: "SampleOrg/SampleOrg-EE", title: "3.10.0")],
             evaluations: [
-                "Kong/Kong-EE#42": SavedViewEvaluationInput(
+                "SampleOrg/SampleOrg-EE#42": SavedViewEvaluationInput(
                     stageRaw: "blocked",
                     actorRaw: "me",
                     blockers: [blocker]
@@ -214,7 +214,7 @@ final class MilestoneSectionsViewTests: XCTestCase {
             isBlocked: { _ in true }
         )
         let data = MilestoneViewData(result)
-        XCTAssertEqual(data.sections.first?.repository, "Kong/Kong-EE")
+        XCTAssertEqual(data.sections.first?.repository, "SampleOrg/SampleOrg-EE")
         XCTAssertEqual(data.sections.first?.cachedOpenCount, nil)
         XCTAssertEqual(data.sections.first?.rows.first?.blockers, [blocker])
         XCTAssertEqual(data.sections.first?.rows.first?.savedViewRow.stage, .blocked)
@@ -226,13 +226,13 @@ final class MilestoneSectionsViewTests: XCTestCase {
         let data = MilestoneViewData(
             sections: [
                 MilestoneSectionViewData(
-                    id: "milestone:kong/kong#9",
-                    repository: "Kong/kong",
+                    id: "milestone:sampleorg/sampleorg#9",
+                    repository: "SampleOrg/sampleorg",
                     title: "3.10.0",
                     dueOn: nil,
                     openCount: 2,
                     cachedOpenCount: 7,
-                    rows: [row("Kong/kong", 42), row("Kong/kong", 43)],
+                    rows: [row("SampleOrg/sampleorg", 42), row("SampleOrg/sampleorg", 43)],
                     isTracked: true
                 )
             ],
@@ -250,7 +250,7 @@ final class MilestoneSectionsViewTests: XCTestCase {
 
         let priority = data.filtered(
             by: SavedViewQuickFilter(),
-            priorityIdentities: [PullRequestIdentity(repository: "KONG/KONG", number: 43)]
+            priorityIdentities: [PullRequestIdentity(repository: "SAMPLEORG/SAMPLEORG", number: 43)]
         )
         XCTAssertEqual(priority.sections.first?.rows.map(\.number), [43])
     }
@@ -259,7 +259,7 @@ final class MilestoneSectionsViewTests: XCTestCase {
         let index = SavedViewRowSnapshotLookup.index(
             PRList(
                 lastUpdated: now,
-                pullRequests: [pullRequest(owner: "Kong", name: "Kong-EE", number: 42)],
+                pullRequests: [pullRequest(owner: "SampleOrg", name: "SampleOrg-EE", number: 42)],
                 mentionedPullRequests: [],
                 directMentionPullRequests: [],
                 mergedPullRequests: [],
@@ -267,13 +267,13 @@ final class MilestoneSectionsViewTests: XCTestCase {
                 error: nil
             )
         )
-        let snapshot = localSnapshot("Kong/Kong-EE", 42)
+        let snapshot = localSnapshot("SampleOrg/SampleOrg-EE", 42)
         let blocker = SavedViewAPIBlocker(
             kind: "ci_failing", isBlocking: true, severity: 50, count: 1, since: now
         )
         let row = MilestoneRowViewData(
-            identity: "kong/kong-ee#42",
-            repository: "Kong/Kong-EE",
+            identity: "sampleorg/sampleorg-ee#42",
+            repository: "SampleOrg/SampleOrg-EE",
             number: 42,
             snapshot: snapshot,
             isBlocked: true,
@@ -289,15 +289,15 @@ final class MilestoneSectionsViewTests: XCTestCase {
         )
         XCTAssertEqual(saved.stage, .blocked)
         XCTAssertEqual(saved.blockers, [blocker])
-        XCTAssertEqual(saved.ref.repository, "Kong/Kong-EE")
+        XCTAssertEqual(saved.ref.repository, "SampleOrg/SampleOrg-EE")
     }
 
     func testStageActorAndPinStateComeFromTheRoundInputAndProfilePinOrder() {
         let result = MilestoneSections.build(
-            rows: [localSnapshot("Kong/kong", 42), localSnapshot("Kong/kong", 43)],
-            tracked: [MilestoneSections.TrackedMilestone(repository: "Kong/kong", title: "3.10.0")],
+            rows: [localSnapshot("SampleOrg/sampleorg", 42), localSnapshot("SampleOrg/sampleorg", 43)],
+            tracked: [MilestoneSections.TrackedMilestone(repository: "SampleOrg/sampleorg", title: "3.10.0")],
             evaluations: [
-                "Kong/kong#42": SavedViewEvaluationInput(
+                "SampleOrg/sampleorg#42": SavedViewEvaluationInput(
                     stageRaw: PRStage.blocked.rawValue,
                     actorRaw: NextActor.me.rawValue,
                     blockers: [
@@ -306,7 +306,7 @@ final class MilestoneSectionsViewTests: XCTestCase {
                         )
                     ]
                 ),
-                "Kong/kong#43": SavedViewEvaluationInput(
+                "SampleOrg/sampleorg#43": SavedViewEvaluationInput(
                     stageRaw: PRStage.ready.rawValue,
                     actorRaw: NextActor.author.rawValue,
                     blockers: []
@@ -315,7 +315,7 @@ final class MilestoneSectionsViewTests: XCTestCase {
             isBlocked: { $0.number == 42 }
         )
         let data = MilestoneViewData(result)
-        let ref42 = SavedViewRowRef(repository: "Kong/kong", number: 42)
+        let ref42 = SavedViewRowRef(repository: "SampleOrg/sampleorg", number: 42)
         let shown = data.filtered(
             by: SavedViewQuickFilter(stages: [PRStage.blocked.rawValue], actors: [NextActor.me.rawValue]),
             pinOrder: SavedViewPinOrder(pinned: [ref42])
@@ -331,7 +331,7 @@ final class MilestoneSectionsViewTests: XCTestCase {
     func testBothSurfaceLookupsResolveTheSameMilestoneRowWithoutChangingSpelling() {
         let list = PRList(
             lastUpdated: now,
-            pullRequests: [pullRequest(owner: "Kong", name: "Kong-EE", number: 42)],
+            pullRequests: [pullRequest(owner: "SampleOrg", name: "SampleOrg-EE", number: 42)],
             mentionedPullRequests: [],
             directMentionPullRequests: [],
             mergedPullRequests: [],
@@ -339,10 +339,10 @@ final class MilestoneSectionsViewTests: XCTestCase {
             error: nil
         )
         let index = SavedViewRowSnapshotLookup.index(list)
-        let snapshot = localSnapshot("Kong/Kong-EE", 42)
+        let snapshot = localSnapshot("SampleOrg/SampleOrg-EE", 42)
         let row = MilestoneRowViewData(
-            identity: "kong/kong-ee#42",
-            repository: "Kong/Kong-EE",
+            identity: "sampleorg/sampleorg-ee#42",
+            repository: "SampleOrg/SampleOrg-EE",
             number: 42,
             snapshot: snapshot,
             isBlocked: false
@@ -386,13 +386,13 @@ final class MilestoneSectionsViewTests: XCTestCase {
         let data = MilestoneViewData(
             sections: [
                 MilestoneSectionViewData(
-                    id: "milestone:kong/kong#9",
-                    repository: "Kong/kong",
+                    id: "milestone:sampleorg/sampleorg#9",
+                    repository: "SampleOrg/sampleorg",
                     title: "3.10.0",
                     dueOn: nil,
                     openCount: 2,
                     cachedOpenCount: nil,
-                    rows: [row("Kong/kong", 42), row("Kong/kong", 43)],
+                    rows: [row("SampleOrg/sampleorg", 42), row("SampleOrg/sampleorg", 43)],
                     isTracked: true
                 )
             ],
@@ -444,7 +444,7 @@ final class MilestoneSectionsViewTests: XCTestCase {
         isDraft: Bool,
         updatedAt: Date,
         ciStatus: String? = nil,
-        repository: String = "Kong/kong"
+        repository: String = "SampleOrg/sampleorg"
     ) -> LocalPRSnapshot {
         LocalPRSnapshot(
             id: number, section: section, repository: repository, number: number, title: title,
@@ -598,11 +598,11 @@ final class MilestoneSectionsViewTests: XCTestCase {
     @MainActor
     func testMilestoneNativeLookupUsesWinningObservationNotTheLastSectionCopy() throws {
         let older = pullRequest(
-            owner: "Kong", name: "kong", number: 42, title: "Old copy", state: .open,
+            owner: "SampleOrg", name: "sampleorg", number: 42, title: "Old copy", state: .open,
             updatedAt: now.addingTimeInterval(-600)
         )
         let newer = pullRequest(
-            owner: "Kong", name: "kong", number: 42, title: "New copy", state: .open,
+            owner: "SampleOrg", name: "sampleorg", number: 42, title: "New copy", state: .open,
             updatedAt: now
         )
         // The newer copy comes first and the older one in a later section: the existing
@@ -617,7 +617,7 @@ final class MilestoneSectionsViewTests: XCTestCase {
             error: nil
         )
         let index = SavedViewRowSnapshotLookup.index(list)
-        XCTAssertEqual(index.pullRequest(repository: "Kong/kong", number: 42)?.title, "Old copy")
+        XCTAssertEqual(index.pullRequest(repository: "SampleOrg/sampleorg", number: 42)?.title, "Old copy")
 
         let winning = observationRow(
             42, section: .mentioned, title: "New copy", milestone: "Alpha",
@@ -648,7 +648,7 @@ final class MilestoneSectionsViewTests: XCTestCase {
         )
         let panel = context.panelContext(openViewsSettings: {})
         XCTAssertEqual(panel.milestoneSnapshotRow?(winning)?.title, "New copy")
-        XCTAssertEqual(panel.snapshotRow?("Kong/kong", 42)?.title, "Old copy")
+        XCTAssertEqual(panel.snapshotRow?("SampleOrg/sampleorg", 42)?.title, "Old copy")
     }
 
     @MainActor
@@ -657,11 +657,11 @@ final class MilestoneSectionsViewTests: XCTestCase {
         // keeps the first observation in section order (authored before mentions), so the native
         // card must come from that same authored copy instead of the later mention's.
         let authored = pullRequest(
-            owner: "Kong", name: "kong", number: 7, title: "Tied", state: .open,
+            owner: "SampleOrg", name: "sampleorg", number: 7, title: "Tied", state: .open,
             updatedAt: now, ciStatus: .success
         )
         let mentioned = pullRequest(
-            owner: "Kong", name: "kong", number: 7, title: "Tied", state: .open,
+            owner: "SampleOrg", name: "sampleorg", number: 7, title: "Tied", state: .open,
             updatedAt: now, ciStatus: .failure
         )
         let list = PRList(
@@ -674,7 +674,7 @@ final class MilestoneSectionsViewTests: XCTestCase {
             error: nil
         )
         let index = SavedViewRowSnapshotLookup.index(list)
-        XCTAssertEqual(index.pullRequest(repository: "Kong/kong", number: 7)?.ciStatus, .failure,
+        XCTAssertEqual(index.pullRequest(repository: "SampleOrg/sampleorg", number: 7)?.ciStatus, .failure,
                        "the existing lookup still keeps the last copy for other views")
 
         let snapshot = roundSnapshot(
@@ -711,8 +711,8 @@ final class MilestoneSectionsMessagesTests: XCTestCase {
         rows: [MilestoneRowViewData] = []
     ) -> MilestoneSectionViewData {
         MilestoneSectionViewData(
-            id: "kong/kong#\(title)",
-            repository: "kong/kong",
+            id: "sampleorg/sampleorg#\(title)",
+            repository: "sampleorg/sampleorg",
             title: title,
             dueOn: nil,
             openCount: rows.count,
@@ -724,11 +724,11 @@ final class MilestoneSectionsMessagesTests: XCTestCase {
 
     private func row(_ number: Int) -> MilestoneRowViewData {
         MilestoneRowViewData(
-            identity: "kong/kong#\(number)",
-            repository: "kong/kong",
+            identity: "sampleorg/sampleorg#\(number)",
+            repository: "sampleorg/sampleorg",
             number: number,
             snapshot: LocalPRSnapshot(
-                id: number, section: .authored, repository: "kong/kong", number: number,
+                id: number, section: .authored, repository: "sampleorg/sampleorg", number: number,
                 title: "PR \(number)", author: "ann", url: "https://example.com", state: "OPEN",
                 isDraft: false, isPinned: false, hasBaseConflicts: false, unresolvedCount: 0,
                 ciStatus: nil, checkSuccessCount: 0, checkFailureCount: 0, checkPendingCount: 0,

@@ -4,7 +4,7 @@ import XCTest
 /// The per-view pin order: the one thing the app's existing `Set<String>` pins cannot express.
 final class SavedViewPinOrderTests: XCTestCase {
 
-    private func ref(_ number: Int, repository: String = "k/kong") -> SavedViewRowRef {
+    private func ref(_ number: Int, repository: String = "k/sampleorg") -> SavedViewRowRef {
         SavedViewRowRef(repository: repository, number: number)
     }
 

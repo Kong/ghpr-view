@@ -61,8 +61,8 @@ final class ProfileSocketEndToEndTests: XCTestCase {
                     views: [SavedViewDefinition(id: "personal-view", name: "Personal", kind: .search)]
                 ),
                 Profile(
-                    id: "team-kong",
-                    name: "Kong",
+                    id: "team-sampleorg",
+                    name: "SampleOrg",
                     kind: .team,
                     views: [SavedViewDefinition(id: "team-view", name: "Team", kind: .search)],
                     teamContext: TeamContext(
@@ -186,11 +186,11 @@ final class ProfileSocketEndToEndTests: XCTestCase {
             lastSyncedAt: Date(timeIntervalSince1970: 1_700_000_500),
             prs: prs.map { number in
                 SavedViewEvaluationPR(
-                    repository: "kong/kong",
+                    repository: "sampleorg/sampleorg",
                     number: number,
                     title: "PR \(number)",
                     authorLogin: "alice",
-                    url: URL(string: "https://github.com/kong/kong/pull/\(number)")!,
+                    url: URL(string: "https://github.com/sampleorg/sampleorg/pull/\(number)")!,
                     stageRaw: PRStage.inReview.rawValue,
                     actorRaw: NextActor.reviewer.rawValue,
                     blockers: [],
@@ -214,10 +214,10 @@ final class ProfileSocketEndToEndTests: XCTestCase {
 
         // Switch A -> B with the revision the file actually holds, as the CLI does.
         let switched = try send(
-            LocalAPIRequest(command: .profileUse, profileID: "team-kong", expectedRevision: try revision())
+            LocalAPIRequest(command: .profileUse, profileID: "team-sampleorg", expectedRevision: try revision())
         )
         XCTAssertTrue(switched.ok, switched.error?.message ?? "")
-        XCTAssertEqual(try XCTUnwrap(switched.profiles).activeProfileID, "team-kong")
+        XCTAssertEqual(try XCTUnwrap(switched.profiles).activeProfileID, "team-sampleorg")
 
         // Immediately after, with no profile_id and no refresh: B answers.
         XCTAssertEqual(try viewIDs(send(LocalAPIRequest(command: .viewsList))), ["team-view"])
@@ -231,7 +231,7 @@ final class ProfileSocketEndToEndTests: XCTestCase {
     }
 
     func testANamedReadAnswersFromThatProfileWithoutSwitching() throws {
-        let response = try send(LocalAPIRequest(command: .viewsList, profileID: "team-kong"))
+        let response = try send(LocalAPIRequest(command: .viewsList, profileID: "team-sampleorg"))
         XCTAssertEqual(try viewIDs(response), ["team-view"])
 
         // The active profile did not move: naming a profile is a read, not a switch.
@@ -262,10 +262,10 @@ final class ProfileSocketEndToEndTests: XCTestCase {
                            "\(request.command)")
         }
 
-        let snapshot = try send(LocalAPIRequest(command: .snapshot, profileID: "team-kong"))
+        let snapshot = try send(LocalAPIRequest(command: .snapshot, profileID: "team-sampleorg"))
         XCTAssertTrue(snapshot.ok, snapshot.error?.message ?? "")
         let pr = try send(LocalAPIRequest(command: .pr, repository: "owner/repo", number: 1,
-                                          profileID: "team-kong"))
+                                          profileID: "team-sampleorg"))
         // No such PR in the empty pass: notFound is the answer, and it came from the payload, not
         // from the profile check.
         XCTAssertEqual(pr.error?.code, LocalAPIErrorCode.notFound.rawValue)
@@ -281,7 +281,7 @@ final class ProfileSocketEndToEndTests: XCTestCase {
         let current = try revision()
         let stale = current &+ 1
         let refused = try send(
-            LocalAPIRequest(command: .profileUse, profileID: "team-kong", expectedRevision: stale)
+            LocalAPIRequest(command: .profileUse, profileID: "team-sampleorg", expectedRevision: stale)
         )
         XCTAssertFalse(refused.ok)
         XCTAssertEqual(refused.error?.code, LocalAPIErrorCode.profileRevisionConflict.rawValue)
@@ -289,10 +289,10 @@ final class ProfileSocketEndToEndTests: XCTestCase {
         let retry = try XCTUnwrap(ProfileCLI.retryRevision(for: refused))
         XCTAssertEqual(retry, current)
         let second = try send(
-            LocalAPIRequest(command: .profileUse, profileID: "team-kong", expectedRevision: retry)
+            LocalAPIRequest(command: .profileUse, profileID: "team-sampleorg", expectedRevision: retry)
         )
         XCTAssertTrue(second.ok, second.error?.message ?? "")
-        XCTAssertEqual(try XCTUnwrap(second.profiles).activeProfileID, "team-kong")
+        XCTAssertEqual(try XCTUnwrap(second.profiles).activeProfileID, "team-sampleorg")
     }
 
     // MARK: - The executor, not just the helper
@@ -329,7 +329,7 @@ final class ProfileSocketEndToEndTests: XCTestCase {
     /// make the pin decorative. This is the path a helper-only test cannot see.
     func testAPinnedSwitchThatConflictsIsReportedAndNotRetried() throws {
         let current = try revision()
-        let run = try runCLI(["profile", "use", "team-kong", "--revision", "\(current &+ 1)"])
+        let run = try runCLI(["profile", "use", "team-sampleorg", "--revision", "\(current &+ 1)"])
 
         XCTAssertNotEqual(run.code, GHPRCLIExitCode.success.rawValue, run.stdout)
         XCTAssertEqual(try activeProfile(), "personal-default", "a pinned mismatch must not switch")
@@ -363,12 +363,12 @@ final class ProfileSocketEndToEndTests: XCTestCase {
     /// Without a pin the executor reads first, then writes — and succeeds without the caller
     /// knowing any revision number.
     func testAnUnpinnedSwitchReadsThenWrites() throws {
-        let run = try runCLI(["profile", "use", "team-kong"])
+        let run = try runCLI(["profile", "use", "team-sampleorg"])
 
         XCTAssertEqual(run.code, GHPRCLIExitCode.success.rawValue, run.stderr)
-        XCTAssertEqual(try activeProfile(), "team-kong")
+        XCTAssertEqual(try activeProfile(), "team-sampleorg")
         XCTAssertEqual(try viewIDs(send(LocalAPIRequest(command: .viewsList))), ["team-view"])
-        XCTAssertTrue(run.stdout.contains("Now using team-kong"), run.stdout)
+        XCTAssertTrue(run.stdout.contains("Now using team-sampleorg"), run.stdout)
     }
 
     // MARK: - MCP → CLI: one exact revision across the language boundary
@@ -555,9 +555,9 @@ final class ProfileSocketEndToEndTests: XCTestCase {
         )
         XCTAssertEqual(digits, "\(exact)", "the header carries the exact revision: \(printed)")
 
-        let run = try runCLI(["profile", "use", "team-kong", "--revision", digits])
+        let run = try runCLI(["profile", "use", "team-sampleorg", "--revision", digits])
         XCTAssertEqual(run.code, GHPRCLIExitCode.success.rawValue, run.stderr)
-        XCTAssertEqual(try activeProfile(), "team-kong", "the CAS-switch landed")
+        XCTAssertEqual(try activeProfile(), "team-sampleorg", "the CAS-switch landed")
         XCTAssertNotEqual(try revision(), exact, "and it really wrote: the file revision moved")
     }
 
@@ -677,7 +677,7 @@ final class ProfileSocketEndToEndTests: XCTestCase {
     /// And the refusal the CLI must not retry: a write with no revision at all.
     func testAWriteWithoutARevisionIsRefusedOverTheSocket() throws {
         let response = try send(
-            LocalAPIRequest(command: .profileUse, profileID: "team-kong")
+            LocalAPIRequest(command: .profileUse, profileID: "team-sampleorg")
         )
         XCTAssertFalse(response.ok)
         XCTAssertEqual(response.error?.code, LocalAPIErrorCode.invalidRequest.rawValue)
@@ -826,48 +826,48 @@ final class ProfileSocketEndToEndTests: XCTestCase {
     /// fields without switching, and the stale pin leaves the file and the revision alone.
     func testCLIApplyDryRunThenWriteThenAStalePinThroughTheRealSocket() throws {
         let current = try revision()
-        let path = try exportedPackageFile(from: "team-kong")
+        let path = try exportedPackageFile(from: "team-sampleorg")
         var package = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(contentsOf: path)) as? [String: Any]
         )
         var profile = try XCTUnwrap(package["profile"] as? [String: Any])
-        profile["name"] = "Kong Platform"
+        profile["name"] = "SampleOrg Platform"
         package["profile"] = profile
         try JSONSerialization.data(withJSONObject: package, options: [.sortedKeys]).write(to: path)
 
         let dry = try runCLI([
-            "profile", "apply", path.path, "--id", "team-kong",
+            "profile", "apply", path.path, "--id", "team-sampleorg",
             "--revision", "\(current)", "--dry-run"
         ])
         XCTAssertEqual(dry.code, GHPRCLIExitCode.success.rawValue, dry.stderr)
-        XCTAssertTrue(dry.stdout.contains("Dry run: team-kong is valid, would change"), dry.stdout)
+        XCTAssertTrue(dry.stdout.contains("Dry run: team-sampleorg is valid, would change"), dry.stdout)
         XCTAssertEqual(try revision(), current, "a dry run does not write")
-        XCTAssertEqual(store.snapshot().document.profile(id: "team-kong")?.name, "Kong")
+        XCTAssertEqual(store.snapshot().document.profile(id: "team-sampleorg")?.name, "SampleOrg")
 
         let write = try runCLI([
-            "profile", "apply", path.path, "--id", "team-kong", "--revision", "\(current)"
+            "profile", "apply", path.path, "--id", "team-sampleorg", "--revision", "\(current)"
         ])
         XCTAssertEqual(write.code, GHPRCLIExitCode.success.rawValue, write.stderr)
-        XCTAssertTrue(write.stdout.contains("Applied team-kong (revision "), write.stdout)
+        XCTAssertTrue(write.stdout.contains("Applied team-sampleorg (revision "), write.stdout)
         let afterWrite = try revision()
         XCTAssertNotEqual(afterWrite, current)
-        XCTAssertEqual(store.snapshot().document.profile(id: "team-kong")?.name, "Kong Platform")
+        XCTAssertEqual(store.snapshot().document.profile(id: "team-sampleorg")?.name, "SampleOrg Platform")
         XCTAssertEqual(try activeProfile(), "personal-default", "apply never switches profiles")
 
         let unchanged = try runCLI([
-            "profile", "apply", path.path, "--id", "team-kong",
+            "profile", "apply", path.path, "--id", "team-sampleorg",
             "--revision", "\(afterWrite)", "--dry-run"
         ])
         XCTAssertEqual(unchanged.code, GHPRCLIExitCode.success.rawValue, unchanged.stderr)
         XCTAssertTrue(unchanged.stdout.contains("already matches"), unchanged.stdout)
 
         let stale = try runCLI([
-            "profile", "apply", path.path, "--id", "team-kong", "--revision", "\(current)"
+            "profile", "apply", path.path, "--id", "team-sampleorg", "--revision", "\(current)"
         ])
         XCTAssertNotEqual(stale.code, GHPRCLIExitCode.success.rawValue)
         XCTAssertTrue(stale.stderr.contains("revision"), stale.stderr)
         XCTAssertEqual(try revision(), afterWrite, "a conflict writes nothing")
-        XCTAssertEqual(store.snapshot().document.profile(id: "team-kong")?.name, "Kong Platform")
+        XCTAssertEqual(store.snapshot().document.profile(id: "team-sampleorg")?.name, "SampleOrg Platform")
     }
 
     /// `profile import --revision N` is the existing append-only import pinned to the document the
@@ -876,26 +876,26 @@ final class ProfileSocketEndToEndTests: XCTestCase {
     /// `--revision` keeps the old behaviour.
     func testCLIImportWithAStaleRevisionWritesNothingAndWithoutItKeepsTheOldBehaviour() throws {
         let current = try revision()
-        let path = try exportedPackageFile(from: "team-kong")
+        let path = try exportedPackageFile(from: "team-sampleorg")
         let bytesBefore = try Data(contentsOf: store.fileURL)
 
         let stale = try runCLI(["profile", "import", path.path, "--revision", "\(current &+ 1)"])
         XCTAssertNotEqual(stale.code, GHPRCLIExitCode.success.rawValue)
         XCTAssertTrue(stale.stderr.contains("revision"), stale.stderr)
         XCTAssertEqual(try Data(contentsOf: store.fileURL), bytesBefore)
-        XCTAssertEqual(store.snapshot().document.profiles.map(\.id), ["personal-default", "team-kong"])
+        XCTAssertEqual(store.snapshot().document.profiles.map(\.id), ["personal-default", "team-sampleorg"])
 
         let accepted = try runCLI(["profile", "import", path.path, "--revision", "\(current)"])
         XCTAssertEqual(accepted.code, GHPRCLIExitCode.success.rawValue, accepted.stderr)
-        XCTAssertTrue(accepted.stdout.contains("Imported as team-kong-imported"), accepted.stdout)
+        XCTAssertTrue(accepted.stdout.contains("Imported as team-sampleorg-imported"), accepted.stdout)
         XCTAssertEqual(
             store.snapshot().document.profiles.map(\.id),
-            ["personal-default", "team-kong", "team-kong-imported"]
+            ["personal-default", "team-sampleorg", "team-sampleorg-imported"]
         )
 
         let unpinned = try runCLI(["profile", "import", path.path])
         XCTAssertEqual(unpinned.code, GHPRCLIExitCode.success.rawValue, unpinned.stderr)
-        XCTAssertTrue(unpinned.stdout.contains("Imported as team-kong-imported-3"), unpinned.stdout)
+        XCTAssertTrue(unpinned.stdout.contains("Imported as team-sampleorg-imported-3"), unpinned.stdout)
     }
 
     func testCLIProfileHelpAnswersWithoutTalkingToTheServer() throws {
@@ -913,7 +913,7 @@ final class ProfileSocketEndToEndTests: XCTestCase {
         SavedViewWorkspaceModel.TeamOpsRound(
             profileID: profileID,
             teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")]),
-            allPRs: prs.map { PRSnapshot(repo: "kong/kong", number: $0) },
+            allPRs: prs.map { PRSnapshot(repo: "sampleorg/sampleorg", number: $0) },
             openSetComplete: true,
             rules: BlockerRules(),
             syncOutcome: .notAttempted,

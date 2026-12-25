@@ -2949,7 +2949,7 @@ final class SettingsViewsModel: ObservableObject {
     }
 
     /// A UI test can name the organizations its Repository field should narrow to, and the
-    /// repositories each one holds: `Kong=kong/kong,kong/insomnia;acme=acme/alpha`. Debug only;
+    /// repositories each one holds: `SampleOrg=sampleorg/sampleorg,sampleorg/client;acme=acme/alpha`. Debug only;
     /// it exists so a smoke test can watch the cascade with no snapshot and no network.
     private static func fixtureOrganizationSuggestionProvider() -> OrganizationSuggestionProvider? {
         #if DEBUG
@@ -4354,11 +4354,11 @@ enum SettingsPreviewFixture {
         }
         let prs = (1...max(count, 1)).prefix(count).map { number in
             SavedViewEvaluationPR(
-                repository: "kong/insomnia",
+                repository: "sampleorg/client",
                 number: number,
                 title: "PR \(number)",
                 authorLogin: nil,
-                url: URL(string: "https://github.com/kong/insomnia/pull/\(number)")!,
+                url: URL(string: "https://github.com/sampleorg/client/pull/\(number)")!,
                 stageRaw: "open",
                 actorRaw: "reviewer",
                 blockers: [],
@@ -4452,7 +4452,7 @@ private struct SettingsViewEditor: View {
                     fieldRow("Organization", required: true,
                              hint: "Pick the organization first: the repository and milestone lists narrow to it.") {
                         CandidateField(
-                            prompt: "org (e.g. Kong)",
+                            prompt: "org (e.g. SampleOrg)",
                             text: Binding(
                                 get: { model.milestoneOrganization },
                                 set: { model.setMilestoneOrganization($0) }
@@ -4479,7 +4479,7 @@ private struct SettingsViewEditor: View {
                     }
                     fieldRow("Repository", required: true) {
                         CandidateField(
-                            prompt: "repository (e.g. kong)",
+                            prompt: "repository (e.g. sample-repo)",
                             text: Binding(
                                 get: { model.milestoneRepositoryName },
                                 set: { model.setMilestoneRepositoryName($0) }

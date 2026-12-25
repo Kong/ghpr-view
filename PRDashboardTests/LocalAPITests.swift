@@ -394,7 +394,7 @@ final class LocalAPITests: XCTestCase {
                     builtSnapshot = true
                     return snapshot
                 },
-                profileExists: { $0 == "personal-default" || $0 == "team-kong" }
+                profileExists: { $0 == "personal-default" || $0 == "team-sampleorg" }
             )
             XCTAssertFalse(response.ok, "\(request.command)")
             XCTAssertEqual(response.error?.code, LocalAPIErrorCode.profileNotFound.rawValue,
@@ -420,13 +420,13 @@ final class LocalAPITests: XCTestCase {
     func testSnapshotAndPRAnswerAValidNamedProfileWithTheSharedPayload() {
         let snapshot = makeTwoPRSnapshot()
         for request in [
-            LocalAPIRequest(command: .snapshot, profileID: "team-kong"),
-            LocalAPIRequest(command: .pr, repository: "OWNER/repo", number: 202, profileID: "team-kong")
+            LocalAPIRequest(command: .snapshot, profileID: "team-sampleorg"),
+            LocalAPIRequest(command: .pr, repository: "OWNER/repo", number: 202, profileID: "team-sampleorg")
         ] {
             let response = LocalAPIHandler.response(
                 for: request,
                 snapshotProvider: { snapshot },
-                profileExists: { $0 == "team-kong" }
+                profileExists: { $0 == "team-sampleorg" }
             )
             XCTAssertTrue(response.ok, "\(request.command): \(response.error?.message ?? "")")
         }

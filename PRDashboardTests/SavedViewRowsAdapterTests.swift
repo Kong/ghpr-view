@@ -12,7 +12,7 @@ final class SavedViewRowsAdapterTests: XCTestCase {
 
     private func pr(
         _ number: Int,
-        repository: String = "kong/kong",
+        repository: String = "sampleorg/sampleorg",
         title: String? = nil,
         author: String? = "alice",
         stageRaw: String = PRStage.inReview.rawValue,
@@ -119,7 +119,7 @@ final class SavedViewRowsAdapterTests: XCTestCase {
 
         XCTAssertEqual(rendered.phase, .incomplete([".ci", "a_header", "reviews"]))
         XCTAssertEqual(rendered.unavailableSources, [".ci", "a_header", "reviews"])
-        XCTAssertEqual(rendered.allRows.map(\.ref.identifier), ["kong/kong#1", "kong/kong#2"])
+        XCTAssertEqual(rendered.allRows.map(\.ref.identifier), ["sampleorg/sampleorg#1", "sampleorg/sampleorg#2"])
     }
 
     func testTheLoadStateOutranksAPreviouslyKnownMembership() {
@@ -148,7 +148,7 @@ final class SavedViewRowsAdapterTests: XCTestCase {
         let rendered = render(view, filter: SavedViewQuickFilter(onlyBlocking: true))
 
         XCTAssertEqual(rendered.count, SavedViewCount(total: 1, blocked: 1))
-        XCTAssertEqual(rendered.allRows.map(\.ref.identifier), ["kong/kong#1"])
+        XCTAssertEqual(rendered.allRows.map(\.ref.identifier), ["sampleorg/sampleorg#1"])
     }
 
     func testACountOfAZeroRowViewIsZeroAndNotUnknown() {
@@ -165,33 +165,33 @@ final class SavedViewRowsAdapterTests: XCTestCase {
         let new = Date(timeIntervalSince1970: 2_000)
         let view = evaluation(prs: [pr(2, updatedAt: new), pr(1, updatedAt: new), pr(3, updatedAt: old)])
 
-        XCTAssertEqual(render(view).allRows.map(\.ref.identifier), ["kong/kong#1", "kong/kong#2", "kong/kong#3"])
+        XCTAssertEqual(render(view).allRows.map(\.ref.identifier), ["sampleorg/sampleorg#1", "sampleorg/sampleorg#2", "sampleorg/sampleorg#3"])
     }
 
     func testPinnedRowsComeFirstAndAbsentPinsAreReported() {
         let view = evaluation(prs: [pr(1), pr(2), pr(3)])
         let pins = SavedViewPinOrder(pinned: [
-            SavedViewRowRef(repository: "kong/kong", number: 3),
-            SavedViewRowRef(repository: "kong/kong", number: 99),
+            SavedViewRowRef(repository: "sampleorg/sampleorg", number: 3),
+            SavedViewRowRef(repository: "sampleorg/sampleorg", number: 99),
         ])
 
         let rendered = render(view, pinOrder: pins)
 
-        XCTAssertEqual(rendered.pinnedRows.map(\.ref.identifier), ["kong/kong#3"])
-        XCTAssertEqual(rendered.rows.map(\.ref.identifier), ["kong/kong#1", "kong/kong#2"])
-        XCTAssertEqual(rendered.absentPinned.map(\.identifier), ["kong/kong#99"])
+        XCTAssertEqual(rendered.pinnedRows.map(\.ref.identifier), ["sampleorg/sampleorg#3"])
+        XCTAssertEqual(rendered.rows.map(\.ref.identifier), ["sampleorg/sampleorg#1", "sampleorg/sampleorg#2"])
+        XCTAssertEqual(rendered.absentPinned.map(\.identifier), ["sampleorg/sampleorg#99"])
         XCTAssertTrue(rendered.pinnedRows.allSatisfy(\.isPinned))
         XCTAssertTrue(rendered.rows.allSatisfy { !$0.isPinned })
     }
 
     func testAFilteredOutPinIsNotShownAsPinned() {
         let view = evaluation(prs: [pr(1, blockers: [blocker()]), pr(2, blockers: [blocker()])])
-        let pins = SavedViewPinOrder(pinned: [SavedViewRowRef(repository: "kong/kong", number: 2)])
+        let pins = SavedViewPinOrder(pinned: [SavedViewRowRef(repository: "sampleorg/sampleorg", number: 2)])
 
         let rendered = render(view, filter: SavedViewQuickFilter(onlyBlocking: true), pinOrder: pins)
 
-        XCTAssertEqual(rendered.pinnedRows.map(\.ref.identifier), ["kong/kong#2"])
-        XCTAssertEqual(rendered.allRows.map(\.ref.identifier), ["kong/kong#2", "kong/kong#1"])
+        XCTAssertEqual(rendered.pinnedRows.map(\.ref.identifier), ["sampleorg/sampleorg#2"])
+        XCTAssertEqual(rendered.allRows.map(\.ref.identifier), ["sampleorg/sampleorg#2", "sampleorg/sampleorg#1"])
     }
 
     // MARK: - No invented values
@@ -221,7 +221,7 @@ final class SavedViewRowsAdapterTests: XCTestCase {
             filter: SavedViewQuickFilter(includeMerged: true)
         ).allRows[0]
 
-        XCTAssertEqual(row.url.absoluteString, "https://github.com/kong/kong/pull/7")
+        XCTAssertEqual(row.url.absoluteString, "https://github.com/sampleorg/sampleorg/pull/7")
         XCTAssertNil(row.authorLogin)
         XCTAssertTrue(row.isMerged)
         XCTAssertEqual(row.mergedAt, merged)
@@ -231,7 +231,7 @@ final class SavedViewRowsAdapterTests: XCTestCase {
 
     func testMilestoneProgressIsPassedThroughAndAFilterCannotMoveIt() {
         let progress = SavedViewMilestoneProgress(
-            repository: "kong/kong",
+            repository: "sampleorg/sampleorg",
             title: "v3.10",
             mergedCount: 3,
             openCount: 1
@@ -256,7 +256,7 @@ final class SavedViewRowsAdapterTests: XCTestCase {
     func testCountsReadingTimeReachesTheSurfaceWithoutBorrowingTheViewsSyncTime() {
         let readAt = Date(timeIntervalSince1970: 1_700_090_000)
         let progress = SavedViewMilestoneProgress(
-            repository: "kong/kong",
+            repository: "sampleorg/sampleorg",
             title: "v3.10",
             mergedCount: 2,
             openCount: 1,
@@ -276,7 +276,7 @@ final class SavedViewRowsAdapterTests: XCTestCase {
     func testUnknownMembershipKeepsProgressAndItsReadingTime() {
         let readAt = Date(timeIntervalSince1970: 1_700_090_000)
         let progress = SavedViewMilestoneProgress(
-            repository: "kong/kong",
+            repository: "sampleorg/sampleorg",
             title: "v3.10",
             mergedCount: 2,
             openCount: 1,
@@ -300,7 +300,7 @@ final class SavedViewRowsAdapterTests: XCTestCase {
     /// recorded to compare against, so `nil` reaches the surface rather than a defaulted `false`.
     func testCountsWithNoReadingTimeAnswerUnknownRatherThanFresh() {
         let progress = SavedViewMilestoneProgress(
-            repository: "kong/kong",
+            repository: "sampleorg/sampleorg",
             title: "v3.10",
             mergedCount: 2,
             openCount: 1
@@ -318,7 +318,7 @@ final class SavedViewRowsAdapterTests: XCTestCase {
     func testStalenessComesFromTheSharedRuleAtItsThreshold() {
         let readAt = Date(timeIntervalSince1970: 1_700_000_000)
         let progress = SavedViewMilestoneProgress(
-            repository: "kong/kong",
+            repository: "sampleorg/sampleorg",
             title: "v3.10",
             mergedCount: 2,
             openCount: 1,
@@ -335,7 +335,7 @@ final class SavedViewRowsAdapterTests: XCTestCase {
 
     func testAnUnknownMilestoneCounterGivesNoPercentageRatherThanZero() {
         let progress = SavedViewMilestoneProgress(
-            repository: "kong/kong",
+            repository: "sampleorg/sampleorg",
             title: "v3.10",
             mergedCount: 3,
             openCount: nil
@@ -369,10 +369,10 @@ final class SavedViewRowsAdapterTests: XCTestCase {
         let rendered = render(evaluation(prs: [pr(1), pr(2)]))
 
         XCTAssertEqual(
-            rendered.row(for: SavedViewRowRef(repository: "kong/kong", number: 2))?.ref.identifier,
-            "kong/kong#2"
+            rendered.row(for: SavedViewRowRef(repository: "sampleorg/sampleorg", number: 2))?.ref.identifier,
+            "sampleorg/sampleorg#2"
         )
-        XCTAssertNil(rendered.row(for: SavedViewRowRef(repository: "kong/kong", number: 42)))
+        XCTAssertNil(rendered.row(for: SavedViewRowRef(repository: "sampleorg/sampleorg", number: 42)))
         XCTAssertNil(rendered.row(for: nil))
     }
 }

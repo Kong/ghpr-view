@@ -217,7 +217,7 @@ struct NewProfileTemplateSheet: View {
             Text("Team")
                 .font(.subheadline.weight(.medium))
             HStack(spacing: 6) {
-                TextField("GitHub organization", text: $model.organization, prompt: Text("e.g. Kong"))
+                TextField("GitHub organization", text: $model.organization, prompt: Text("e.g. SampleOrg"))
                     .textFieldStyle(.roundedBorder)
                     .accessibilityIdentifier("new-profile-organization")
                 Button("Read teams") { model.refreshTeams() }
@@ -263,7 +263,7 @@ struct NewProfileTemplateSheet: View {
                         get: { model.milestoneOrganization },
                         set: { model.setMilestoneOrganization($0) }
                     ),
-                    prompt: Text("e.g. Kong")
+                    prompt: Text("e.g. SampleOrg")
                 )
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("new-profile-milestone-organization")
@@ -273,7 +273,7 @@ struct NewProfileTemplateSheet: View {
                         get: { model.milestoneRepositoryName },
                         set: { model.setMilestoneRepositoryName($0) }
                     ),
-                    prompt: Text("e.g. kong")
+                    prompt: Text("e.g. sampleorg")
                 )
                     .textFieldStyle(.roundedBorder)
                     .accessibilityIdentifier("new-profile-milestone-repository")

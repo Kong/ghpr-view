@@ -482,7 +482,7 @@ enum SavedViewsFixtureMode: String, CaseIterable {
         let unknown = self == .membershipUnknown
         let counts: (merged: Int, open: Int) = self == .zeroOfZero ? (0, 0) : (2, 1)
         let progress = SavedViewMilestoneProgress(
-            repository: "kong/kong",
+            repository: "sampleorg/sampleorg",
             title: "Milestone 1.0",
             mergedCount: counts.merged,
             openCount: counts.open,

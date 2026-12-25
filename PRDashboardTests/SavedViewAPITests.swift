@@ -19,8 +19,8 @@ final class SavedViewAPITests: XCTestCase {
     func testAnUnknownStageDecodesInsteadOfFailingTheWholeResponse() throws {
         // A future app build adds a stage. The installed CLI must still read the response.
         let query = try decode(SavedViewAPIViewQuery.self, """
-        {"view":null,"generatedAt":"2026-12-09T00:00:00Z","items":[{"repository":"Kong/kong","number":1,"title":"t",
-        "authorLogin":null,"url":"https://github.com/Kong/kong/pull/1",
+        {"view":null,"generatedAt":"2026-12-09T00:00:00Z","items":[{"repository":"SampleOrg/sampleorg","number":1,"title":"t",
+        "authorLogin":null,"url":"https://github.com/SampleOrg/sampleorg/pull/1",
         "stage":"future_stage","primaryActor":"future_actor","blockers":[],
         "updatedAt":"2026-12-09T00:00:00Z"}],
         "viewTotalCount":1,"matchedCount":1,"truncated":false,"incompleteSources":[]}
@@ -31,8 +31,8 @@ final class SavedViewAPITests: XCTestCase {
 
     func testAnUnknownBlockerKindDecodes() throws {
         let item = try decode(SavedViewAPIItem.self, """
-        {"repository":"Kong/kong","number":1,"title":"t","authorLogin":"alice",
-        "url":"https://github.com/Kong/kong/pull/1","stage":"blocked","primaryActor":"author",
+        {"repository":"SampleOrg/sampleorg","number":1,"title":"t","authorLogin":"alice",
+        "url":"https://github.com/SampleOrg/sampleorg/pull/1","stage":"blocked","primaryActor":"author",
         "blockers":[{"kind":"brand_new_reason","isBlocking":true,"severity":95,"count":2,
         "since":"2026-12-08T00:00:00Z"}],
         "updatedAt":"2026-12-09T00:00:00Z"}
@@ -57,15 +57,15 @@ final class SavedViewAPITests: XCTestCase {
     }
 
     func testTheFourOlderCommandsEncodeExactlyAsBefore() throws {
-        let request = LocalAPIRequest(command: "pr", repository: "Kong/kong", number: 7)
+        let request = LocalAPIRequest(command: "pr", repository: "SampleOrg/sampleorg", number: 7)
         XCTAssertEqual(
             try encodeJSON(request),
-            #"{"command":"pr","number":7,"repository":"Kong\/kong"}"#
+            #"{"command":"pr","number":7,"repository":"SampleOrg\/sampleorg"}"#
         )
-        let ping = LocalAPIRequest(command: "import_review", repository: "Kong/kong", number: 7)
+        let ping = LocalAPIRequest(command: "import_review", repository: "SampleOrg/sampleorg", number: 7)
         XCTAssertEqual(
             try encodeJSON(ping),
-            #"{"command":"import_review","number":7,"repository":"Kong\/kong"}"#
+            #"{"command":"import_review","number":7,"repository":"SampleOrg\/sampleorg"}"#
         )
     }
 
@@ -107,7 +107,7 @@ final class SavedViewAPITests: XCTestCase {
 
     func testAnOlderPRResponseFixtureStillDecodesAndReencodesIdentically() throws {
         // Bytes an installed CLI would already have on disk, with no Saved Views keys at all.
-        let fixture = #"{"ok":true,"pullRequest":{"approvalCount":1,"author":"alice","changesRequestedCount":0,"checkFailureCount":0,"checkPendingCount":0,"checkSuccessCount":3,"ciIsRunning":false,"ciStatus":"success","ciWorkflows":[],"hasBaseConflicts":false,"id":7,"isDraft":false,"isPinned":true,"number":7,"repository":"Kong\/kong","section":"authored","state":"open","title":"Fix","unresolvedCount":0,"updatedAt":"2026-12-09T00:00:00Z","url":"https:\/\/github.com\/Kong\/kong\/pull\/7"},"schemaVersion":2}"#
+        let fixture = #"{"ok":true,"pullRequest":{"approvalCount":1,"author":"alice","changesRequestedCount":0,"checkFailureCount":0,"checkPendingCount":0,"checkSuccessCount":3,"ciIsRunning":false,"ciStatus":"success","ciWorkflows":[],"hasBaseConflicts":false,"id":7,"isDraft":false,"isPinned":true,"number":7,"repository":"SampleOrg\/sampleorg","section":"authored","state":"open","title":"Fix","unresolvedCount":0,"updatedAt":"2026-12-09T00:00:00Z","url":"https:\/\/github.com\/SampleOrg\/sampleorg\/pull\/7"},"schemaVersion":2}"#
         let response = try decode(LocalAPIResponse.self, fixture)
         XCTAssertEqual(response.pullRequest?.number, 7)
         XCTAssertEqual(try encodeJSON(response), fixture)
@@ -115,7 +115,7 @@ final class SavedViewAPITests: XCTestCase {
     }
 
     func testAnOlderReviewImportResponseFixtureStillDecodesAndReencodesIdentically() throws {
-        let fixture = #"{"ok":true,"reviewImport":{"alreadyImported":false,"findingCount":2,"headSHA":"abc","importedAt":"2026-12-09T00:00:00Z","number":7,"repository":"Kong\/kong","runID":"r1"},"schemaVersion":2}"#
+        let fixture = #"{"ok":true,"reviewImport":{"alreadyImported":false,"findingCount":2,"headSHA":"abc","importedAt":"2026-12-09T00:00:00Z","number":7,"repository":"SampleOrg\/sampleorg","runID":"r1"},"schemaVersion":2}"#
         let response = try decode(LocalAPIResponse.self, fixture)
         XCTAssertEqual(response.reviewImport?.findingCount, 2)
         XCTAssertEqual(try encodeJSON(response), fixture)
@@ -181,7 +181,7 @@ final class SavedViewAPITests: XCTestCase {
         let requests: [LocalAPIRequest] = [
             LocalAPIRequest(command: .viewsList, viewKind: "milestone"),
             LocalAPIRequest(command: .viewQuery, viewID: "v", filters: ["ci_failed"], detailLevel: "full", limit: 5, refresh: true),
-            LocalAPIRequest(command: .milestoneSummary, repository: "Kong/kong", milestone: "3.10.0", includeMerged: true),
+            LocalAPIRequest(command: .milestoneSummary, repository: "SampleOrg/sampleorg", milestone: "3.10.0", includeMerged: true),
             LocalAPIRequest(command: .prsSearch, query: "is:open", scope: "live_github", limit: 10)
         ]
         for request in requests {
@@ -192,7 +192,7 @@ final class SavedViewAPITests: XCTestCase {
     func testMilestoneCountsRoundTripWithUnknowns() throws {
         let payload = SavedViewAPIMilestone(
             generatedAt: Date(timeIntervalSince1970: 0),
-            repository: "Kong/kong",
+            repository: "SampleOrg/sampleorg",
             title: "3.10.0",
             dueOn: nil,
             mergedCount: 4,
@@ -312,14 +312,14 @@ final class SavedViewAPITests: XCTestCase {
     }
 
     func testMilestoneNeedsEitherAViewOrARepositoryAndTitle() {
-        let adHoc = LocalAPIRequest(command: .milestoneSummary, repository: "Kong/kong", milestone: "3.10.0")
+        let adHoc = LocalAPIRequest(command: .milestoneSummary, repository: "SampleOrg/sampleorg", milestone: "3.10.0")
         guard case .success(let query) = SavedViewAPIRequests.milestone(from: adHoc, surface: .socket) else {
             return XCTFail("expected success")
         }
         XCTAssertNil(query.viewID)
-        XCTAssertEqual(query.query, "Kong/kong:3.10.0")
+        XCTAssertEqual(query.query, "SampleOrg/sampleorg:3.10.0")
 
-        let missing = LocalAPIRequest(command: .milestoneSummary, repository: "Kong/kong")
+        let missing = LocalAPIRequest(command: .milestoneSummary, repository: "SampleOrg/sampleorg")
         guard case .failure(.invalidRequest) = SavedViewAPIRequests.milestone(from: missing, surface: .socket) else {
             return XCTFail("expected invalid_request")
         }
@@ -406,28 +406,28 @@ final class SavedViewAPITests: XCTestCase {
                 kind: .milestone,
                 generatedAt: Date(timeIntervalSince1970: 1_800_000_000),
                 progress: SavedViewMilestoneProgress(
-                    repository: "Kong/kong", title: "3.10.0", dueOn: nil,
+                    repository: "SampleOrg/sampleorg", title: "3.10.0", dueOn: nil,
                     mergedCount: 17, openCount: nil, closedUnmergedCount: 2
                 ),
                 prs: [
                     SavedViewSummaryPR(
-                        repository: "Kong/kong", number: 1, title: "Blocked one", authorLogin: "alice",
-                        url: URL(string: "https://github.com/Kong/kong/pull/1")!,
+                        repository: "SampleOrg/sampleorg", number: 1, title: "Blocked one", authorLogin: "alice",
+                        url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/1")!,
                         stageRaw: "blocked", actorRaw: "me",
                         blockers: [SavedViewSummaryBlocker(kind: "ci_failed", isBlocking: true, severity: 90)],
                         updatedAt: Date(timeIntervalSince1970: 1_800_000_000)
                     ),
                     SavedViewSummaryPR(
-                        repository: "Kong/kong", number: 2, title: "Blocked two", authorLogin: "bob",
-                        url: URL(string: "https://github.com/Kong/kong/pull/2")!,
+                        repository: "SampleOrg/sampleorg", number: 2, title: "Blocked two", authorLogin: "bob",
+                        url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/2")!,
                         stageRaw: "blocked", actorRaw: "author",
                         blockers: [SavedViewSummaryBlocker(kind: "merge_conflict", isBlocking: true, severity: 80)],
                         updatedAt: Date(timeIntervalSince1970: 1_800_000_000)
                     ),
                     // A real merge time, recent enough to appear in the merged section.
                     SavedViewSummaryPR(
-                        repository: "Kong/kong", number: 3, title: "Landed", authorLogin: "carol",
-                        url: URL(string: "https://github.com/Kong/kong/pull/3")!,
+                        repository: "SampleOrg/sampleorg", number: 3, title: "Landed", authorLogin: "carol",
+                        url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/3")!,
                         stageRaw: "merged", actorRaw: "none", blockers: [],
                         updatedAt: Date(timeIntervalSince1970: 1_800_000_000),
                         mergedAt: Date(timeIntervalSince1970: 1_800_000_000 - 3600)
@@ -468,8 +468,8 @@ final class SavedViewAPITests: XCTestCase {
                 return .failure(code: .invalidRequest, message: "bad")
             }
             let pr = SavedViewSummaryPR(
-                repository: "Kong/kong", number: 9, title: "Landed", authorLogin: "carol",
-                url: URL(string: "https://github.com/Kong/kong/pull/9")!,
+                repository: "SampleOrg/sampleorg", number: 9, title: "Landed", authorLogin: "carol",
+                url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/9")!,
                 stageRaw: "merged", actorRaw: "none", blockers: [],
                 updatedAt: Date(timeIntervalSince1970: 1_800_000_000),
                 mergedAt: Date(timeIntervalSince1970: 1_800_000_000 - 2 * 24 * 3600)
@@ -510,7 +510,7 @@ final class SavedViewAPITests: XCTestCase {
             SavedViewAPIRequests.query(from: request, surface: .socket)
         }
         XCTAssertEqual(
-            failureOf(outcome(LocalAPIRequest(command: .viewQuery, repository: "Kong/kong", viewID: "v"))),
+            failureOf(outcome(LocalAPIRequest(command: .viewQuery, repository: "SampleOrg/sampleorg", viewID: "v"))),
             .invalidRequest("A PR target needs both 'repository' and 'number'.")
         )
         XCTAssertEqual(
@@ -518,13 +518,13 @@ final class SavedViewAPITests: XCTestCase {
             .invalidRequest("A PR target needs both 'repository' and 'number'.")
         )
         XCTAssertEqual(
-            failureOf(outcome(LocalAPIRequest(command: .viewQuery, repository: "Kong/kong", number: 0, viewID: "v"))),
+            failureOf(outcome(LocalAPIRequest(command: .viewQuery, repository: "SampleOrg/sampleorg", number: 0, viewID: "v"))),
             .invalidRequest("A PR target needs a positive 'number'.")
         )
         let complete = valueOf(outcome(LocalAPIRequest(
-            command: .viewQuery, repository: "Kong/kong", number: 7, viewID: "v", detailLevel: "full"
+            command: .viewQuery, repository: "SampleOrg/sampleorg", number: 7, viewID: "v", detailLevel: "full"
         )))
-        XCTAssertEqual(complete?.target, SavedViewPRTarget(repository: "Kong/kong", number: 7))
+        XCTAssertEqual(complete?.target, SavedViewPRTarget(repository: "SampleOrg/sampleorg", number: 7))
         XCTAssertEqual(complete?.detailLevel, .full)
     }
 
@@ -577,15 +577,15 @@ final class SavedViewAPITests: XCTestCase {
     func testATargetIsSelectedFromTheViewsMatchesWithTheViewsTotals() {
         let items = [1, 7, 9].map { number in
             SavedViewAPIItem(
-                repository: "Kong/kong", number: number, title: "Fix \(number)", authorLogin: "alice",
-                url: URL(string: "https://github.com/Kong/kong/pull/\(number)")!,
+                repository: "SampleOrg/sampleorg", number: number, title: "Fix \(number)", authorLogin: "alice",
+                url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/\(number)")!,
                 stage: "blocked", primaryActor: "me", blockers: [],
                 updatedAt: Date(timeIntervalSince1970: 0)
             )
         }
-        let selected = selectFrom(items: items, target: SavedViewPRTarget(repository: "kong/KONG", number: 7))
+        let selected = selectFrom(items: items, target: SavedViewPRTarget(repository: "sampleorg/SAMPLEORG", number: 7))
         XCTAssertEqual(selected?.items.map(\.number), [7])
-        XCTAssertEqual(selected?.items.first?.repository, "Kong/kong")
+        XCTAssertEqual(selected?.items.first?.repository, "SampleOrg/sampleorg")
         // The whole view's count survives; this request matched one PR.
         XCTAssertEqual(selected?.viewTotalCount, 37)
         XCTAssertEqual(selected?.matchedCount, 1)
@@ -595,24 +595,24 @@ final class SavedViewAPITests: XCTestCase {
     func testAMissingTargetIsNotFoundWhenTheCollectionIsComplete() {
         let items = [1, 9].map { number in
             SavedViewAPIItem(
-                repository: "Kong/kong", number: number, title: "Fix", authorLogin: "alice",
-                url: URL(string: "https://github.com/Kong/kong/pull/\(number)")!,
+                repository: "SampleOrg/sampleorg", number: number, title: "Fix", authorLogin: "alice",
+                url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/\(number)")!,
                 stage: "blocked", primaryActor: "me", blockers: [],
                 updatedAt: Date(timeIntervalSince1970: 0)
             )
         }
-        let target = SavedViewPRTarget(repository: "Kong/kong", number: 7)
+        let target = SavedViewPRTarget(repository: "SampleOrg/sampleorg", number: 7)
         XCTAssertEqual(
             failureSelecting(items: items, target: target, complete: true),
             .notFound(details: LocalAPIErrorDetails(
-                viewID: "v", repository: "Kong/kong", number: 7, milestone: nil, cachedAt: nil, stale: nil
+                viewID: "v", repository: "SampleOrg/sampleorg", number: 7, milestone: nil, cachedAt: nil, stale: nil
             ))
         )
         // Incomplete data cannot prove absence, so it is not a not-found.
         XCTAssertEqual(
             failureSelecting(items: items, target: target, complete: false),
             .dataUnavailable(details: LocalAPIErrorDetails(
-                viewID: "v", repository: "Kong/kong", number: 7, milestone: nil, cachedAt: nil, stale: nil
+                viewID: "v", repository: "SampleOrg/sampleorg", number: 7, milestone: nil, cachedAt: nil, stale: nil
             ))
         )
     }
@@ -656,9 +656,9 @@ final class SavedViewAPITests: XCTestCase {
 
     private func prSection(number: Int) -> LocalPRSnapshot {
         LocalPRSnapshot(
-            id: number, section: .authored, repository: "Kong/kong", number: number,
+            id: number, section: .authored, repository: "SampleOrg/sampleorg", number: number,
             title: "Fix \(number)", author: "alice",
-            url: "https://github.com/Kong/kong/pull/\(number)", state: "open",
+            url: "https://github.com/SampleOrg/sampleorg/pull/\(number)", state: "open",
             isDraft: false, isPinned: number == 2, hasBaseConflicts: true, unresolvedCount: 1,
             ciStatus: "failure", checkSuccessCount: 2, checkFailureCount: 1, checkPendingCount: 0,
             ciIsRunning: false, approvalCount: 1, changesRequestedCount: 0,
@@ -671,15 +671,15 @@ final class SavedViewAPITests: XCTestCase {
     /// Pinned from the encoder as it stood when this baseline was taken, and cross-checked by
     /// running the same input through the encoder at `38535fe` (before this line of work): the two
     /// outputs were byte-identical, so the fixture records the old shape, not a new one.
-    static let snapshotBaseline = #"{"ok":true,"schemaVersion":2,"snapshot":{"app":{"build":"1","bundleIdentifier":"b","version":"1"},"auth":{"isAuthenticated":true,"method":"oauth","username":"alice"},"generatedAt":"2027-01-15T08:00:00Z","pullRequests":{"authored":[{"approvalCount":1,"author":"alice","changesRequestedCount":0,"checkFailureCount":1,"checkPendingCount":0,"checkSuccessCount":2,"ciIsRunning":false,"ciStatus":"failure","ciWorkflows":[{"failureCount":1,"isWorkflow":true,"name":"unit","pendingCount":0,"successCount":2}],"hasBaseConflicts":true,"id":1,"isDraft":false,"isPinned":false,"number":1,"repository":"Kong\/kong","section":"authored","state":"open","title":"Fix 1","unresolvedCount":1,"updatedAt":"2027-01-15T08:00:00Z","url":"https:\/\/github.com\/Kong\/kong\/pull\/1"}],"directMentions":[],"mentioned":[{"approvalCount":1,"author":"alice","changesRequestedCount":0,"checkFailureCount":1,"checkPendingCount":0,"checkSuccessCount":2,"ciIsRunning":false,"ciStatus":"failure","ciWorkflows":[{"failureCount":1,"isWorkflow":true,"name":"unit","pendingCount":0,"successCount":2}],"hasBaseConflicts":true,"id":3,"isDraft":false,"isPinned":false,"number":3,"repository":"Kong\/kong","section":"authored","state":"open","title":"Fix 3","unresolvedCount":1,"updatedAt":"2027-01-15T08:00:00Z","url":"https:\/\/github.com\/Kong\/kong\/pull\/3"}],"mergedLast24h":[{"approvalCount":1,"author":"alice","changesRequestedCount":0,"checkFailureCount":1,"checkPendingCount":0,"checkSuccessCount":2,"ciIsRunning":false,"ciStatus":"failure","ciWorkflows":[{"failureCount":1,"isWorkflow":true,"name":"unit","pendingCount":0,"successCount":2}],"hasBaseConflicts":true,"id":4,"isDraft":false,"isPinned":false,"number":4,"repository":"Kong\/kong","section":"authored","state":"open","title":"Fix 4","unresolvedCount":1,"updatedAt":"2027-01-15T08:00:00Z","url":"https:\/\/github.com\/Kong\/kong\/pull\/4"}],"reviewRequests":[{"approvalCount":1,"author":"alice","changesRequestedCount":0,"checkFailureCount":1,"checkPendingCount":0,"checkSuccessCount":2,"ciIsRunning":false,"ciStatus":"failure","ciWorkflows":[{"failureCount":1,"isWorkflow":true,"name":"unit","pendingCount":0,"successCount":2}],"hasBaseConflicts":true,"id":2,"isDraft":false,"isPinned":true,"number":2,"repository":"Kong\/kong","section":"authored","state":"open","title":"Fix 2","unresolvedCount":1,"updatedAt":"2027-01-15T08:00:00Z","url":"https:\/\/github.com\/Kong\/kong\/pull\/2"}]},"rateLimit":{"isLow":true,"limit":5000,"remaining":12,"resetAt":"2027-01-15T08:10:00Z"},"refresh":{"error":"boom","isLoading":false,"lastUpdated":"2027-01-15T08:00:00Z","status":"idle"},"schemaVersion":2,"summary":{"authored":3,"authoredUnresolved":2,"changesRequested":1,"ciFailing":2,"ciRunning":1,"directMentions":1,"mentioned":1,"mergedLast24h":4,"readyToMerge":1,"reviewRequests":2,"totalUnresolved":5,"waitingForMyReview":3}}}"#
+    static let snapshotBaseline = #"{"ok":true,"schemaVersion":2,"snapshot":{"app":{"build":"1","bundleIdentifier":"b","version":"1"},"auth":{"isAuthenticated":true,"method":"oauth","username":"alice"},"generatedAt":"2027-01-15T08:00:00Z","pullRequests":{"authored":[{"approvalCount":1,"author":"alice","changesRequestedCount":0,"checkFailureCount":1,"checkPendingCount":0,"checkSuccessCount":2,"ciIsRunning":false,"ciStatus":"failure","ciWorkflows":[{"failureCount":1,"isWorkflow":true,"name":"unit","pendingCount":0,"successCount":2}],"hasBaseConflicts":true,"id":1,"isDraft":false,"isPinned":false,"number":1,"repository":"SampleOrg\/sampleorg","section":"authored","state":"open","title":"Fix 1","unresolvedCount":1,"updatedAt":"2027-01-15T08:00:00Z","url":"https:\/\/github.com\/SampleOrg\/sampleorg\/pull\/1"}],"directMentions":[],"mentioned":[{"approvalCount":1,"author":"alice","changesRequestedCount":0,"checkFailureCount":1,"checkPendingCount":0,"checkSuccessCount":2,"ciIsRunning":false,"ciStatus":"failure","ciWorkflows":[{"failureCount":1,"isWorkflow":true,"name":"unit","pendingCount":0,"successCount":2}],"hasBaseConflicts":true,"id":3,"isDraft":false,"isPinned":false,"number":3,"repository":"SampleOrg\/sampleorg","section":"authored","state":"open","title":"Fix 3","unresolvedCount":1,"updatedAt":"2027-01-15T08:00:00Z","url":"https:\/\/github.com\/SampleOrg\/sampleorg\/pull\/3"}],"mergedLast24h":[{"approvalCount":1,"author":"alice","changesRequestedCount":0,"checkFailureCount":1,"checkPendingCount":0,"checkSuccessCount":2,"ciIsRunning":false,"ciStatus":"failure","ciWorkflows":[{"failureCount":1,"isWorkflow":true,"name":"unit","pendingCount":0,"successCount":2}],"hasBaseConflicts":true,"id":4,"isDraft":false,"isPinned":false,"number":4,"repository":"SampleOrg\/sampleorg","section":"authored","state":"open","title":"Fix 4","unresolvedCount":1,"updatedAt":"2027-01-15T08:00:00Z","url":"https:\/\/github.com\/SampleOrg\/sampleorg\/pull\/4"}],"reviewRequests":[{"approvalCount":1,"author":"alice","changesRequestedCount":0,"checkFailureCount":1,"checkPendingCount":0,"checkSuccessCount":2,"ciIsRunning":false,"ciStatus":"failure","ciWorkflows":[{"failureCount":1,"isWorkflow":true,"name":"unit","pendingCount":0,"successCount":2}],"hasBaseConflicts":true,"id":2,"isDraft":false,"isPinned":true,"number":2,"repository":"SampleOrg\/sampleorg","section":"authored","state":"open","title":"Fix 2","unresolvedCount":1,"updatedAt":"2027-01-15T08:00:00Z","url":"https:\/\/github.com\/SampleOrg\/sampleorg\/pull\/2"}]},"rateLimit":{"isLow":true,"limit":5000,"remaining":12,"resetAt":"2027-01-15T08:10:00Z"},"refresh":{"error":"boom","isLoading":false,"lastUpdated":"2027-01-15T08:00:00Z","status":"idle"},"schemaVersion":2,"summary":{"authored":3,"authoredUnresolved":2,"changesRequested":1,"ciFailing":2,"ciRunning":1,"directMentions":1,"mentioned":1,"mergedLast24h":4,"readyToMerge":1,"reviewRequests":2,"totalUnresolved":5,"waitingForMyReview":3}}}"#
 
     private func item(stage: PRStage, blockers: [SavedViewAPIBlocker] = []) -> SavedViewAPIItem {
         SavedViewAPIItem(
-            repository: "Kong/kong",
+            repository: "SampleOrg/sampleorg",
             number: 1,
             title: "t",
             authorLogin: "alice",
-            url: URL(string: "https://github.com/Kong/kong/pull/1")!,
+            url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/1")!,
             stage: stage.rawValue,
             primaryActor: NextActor.author.rawValue,
             blockers: blockers,
