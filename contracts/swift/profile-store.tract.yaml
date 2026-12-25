@@ -1,0 +1,34 @@
+spec: tract/0.1
+scope: ghpr.profile_store
+description: profiles.json saves refuse stale or read-only writes without touching the file and preserve unknown fields.
+rules:
+  - id: stale_revision_is_refused
+    when: "exists(save.requested) && field(save.requested, expected_revision) != field(save.requested, actual_revision)"
+    requires: [store.revision_conflict]
+    forbids: [save.applied]
+  - id: read_only_document_refuses_write
+    when: "exists(document.snapshot) && field(document.snapshot, read_only) == true"
+    requires: [store.read_only]
+    forbids: [save.applied]
+invariants:
+  - id: noop_save_preserves_file
+    when: "exists(noop.requested) && exists(file.before) && exists(file.after)"
+    preserve: [content_b64, modified_at]
+    from: file.before
+    to: file.after
+  - id: noop_save_preserves_revision
+    when: "exists(noop.requested) && exists(save.result)"
+    assert: "field(save.result, revision) == field(noop.requested, revision)"
+  - id: refused_write_preserves_file
+    when: "(exists(store.revision_conflict) || exists(store.read_only)) && exists(file.before) && exists(file.after)"
+    preserve: [content_b64, modified_at]
+    from: file.before
+    to: file.after
+  - id: stale_conflict_reports_exact_revisions
+    when: "exists(store.revision_conflict)"
+    assert: "field(store.revision_conflict, expected) == field(save.requested, expected_revision) && field(store.revision_conflict, actual) == field(save.requested, actual_revision)"
+  - id: unknown_fields_survive_rewrite
+    when: "exists(unknown.before) && exists(unknown.after)"
+    preserve: [top_a, profile_label]
+    from: unknown.before
+    to: unknown.after

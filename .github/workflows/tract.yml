@@ -1,0 +1,154 @@
+name: Tract
+
+# Every pull request must add or update a tract contract under contracts/,
+# unless it carries the `skip-tract` label. Every contract under contracts/ is
+# checked with the external Tract action pinned to v1.3.2 against evidence
+# recorded from real code execution.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tract-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      skip: ${{ steps.skip.outputs.skip }}
+      matrix: ${{ steps.discover.outputs.matrix }}
+    steps:
+      - name: Check for skip label
+        id: skip
+        env:
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          set -euo pipefail
+          if printf '%s' "$PR_LABELS" | jq -e 'index("skip-tract") != null' >/dev/null; then
+            echo "::notice::Pull request has the 'skip-tract' label; skipping the Tract gate."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.skip.outputs.skip != 'true'
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require a contract change and discover contracts
+        id: discover
+        if: steps.skip.outputs.skip != 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "refs/heads/$BASE_REF"
+            BASE_SHA=$(git rev-parse FETCH_HEAD)
+          fi
+          merge_base=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+          changed=$(git diff --name-only --diff-filter=ACMR "$merge_base" "$HEAD_SHA" -- 'contracts/*.tract.yaml' 'contracts/swift/*.tract.yaml')
+          if [ -z "$changed" ]; then
+            echo "::error::This pull request does not add or update a tract contract under contracts/. Add or update a contract, or apply the 'skip-tract' label."
+            exit 1
+          fi
+          echo "Changed contracts:"
+          printf '%s\n' "$changed"
+
+          shopt -s nullglob
+          contracts=(contracts/*.tract.yaml)
+          if [ "${#contracts[@]}" -eq 0 ]; then
+            echo "::error::No Node tract contracts found under contracts/"
+            exit 1
+          fi
+          include='[]'
+          for contract in "${contracts[@]}"; do
+            stem="$(basename "$contract" .tract.yaml)"
+            if [[ ! "$stem" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+              echo "::error::Contract $contract must use a lowercase kebab-case name"
+              exit 1
+            fi
+            recorder="scripts/tract/record-${stem}.mjs"
+            if [ ! -f "$recorder" ]; then
+              echo "::error::Contract $contract has no evidence recorder at $recorder"
+              exit 1
+            fi
+            include=$(jq -c --arg stem "$stem" --arg contract "$contract" --arg recorder "$recorder" \
+              '. + [{stem: $stem, contract: $contract, recorder: $recorder}]' <<< "$include")
+          done
+          matrix=$(jq -cn --argjson include "$include" '{include: $include}')
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "Contracts to check on ubuntu: $matrix"
+
+          # Swift contracts are recorded and checked together on the macOS Swift workflow.
+          # Require that workflow to discover them via the glob so none can go unchecked.
+          swift_contracts=(contracts/swift/*.tract.yaml)
+          for contract in "${swift_contracts[@]}"; do
+            stem="$(basename "$contract" .tract.yaml)"
+            if [[ ! "$stem" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+              echo "::error::Contract $contract must use a lowercase kebab-case name"
+              exit 1
+            fi
+          done
+          if [ "${#swift_contracts[@]}" -gt 0 ] && ! grep -Fq 'contracts/swift/*.tract.yaml' .github/workflows/swift.yml; then
+            echo "::error::Swift tract contracts have no glob check step in .github/workflows/swift.yml"
+            exit 1
+          fi
+          echo "Swift contracts checked by swift.yml: ${swift_contracts[*]:-none}"
+
+  check:
+    needs: gate
+    if: needs.gate.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.gate.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Set up evidence recorder for ${{ matrix.contract }}
+        env:
+          SETUP: scripts/tract/setup-${{ matrix.stem }}.sh
+        run: |
+          if [ -f "$SETUP" ]; then
+            bash "$SETUP"
+          fi
+
+      - name: Record evidence for ${{ matrix.contract }}
+        env:
+          TRACT_EVIDENCE: build/tract/${{ matrix.stem }}.jsonl
+          RECORDER: ${{ matrix.recorder }}
+        run: node "$RECORDER"
+
+      - name: Check ${{ matrix.contract }}
+        uses: xiaocang/tract@v1.3.2
+        with:
+          contract: ${{ matrix.contract }}
+          evidence: build/tract/${{ matrix.stem }}.jsonl
+          src-hygiene: strict
+          svg: build/tract/${{ matrix.stem }}.svg
+
+      - name: Upload tract artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tract-${{ matrix.stem }}-${{ github.event.pull_request.head.sha }}
+          path: |
+            build/tract/${{ matrix.stem }}.jsonl
+            build/tract/${{ matrix.stem }}.svg
+          if-no-files-found: ignore

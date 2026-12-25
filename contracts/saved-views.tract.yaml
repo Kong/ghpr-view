@@ -1,0 +1,31 @@
+spec: tract/0.1
+scope: ghpr.saved_views.mcp
+description: Saved Views MCP tools keep app refusals, unknown counts, and request bounds intact across the tool boundary.
+rules:
+  - id: missing_target_refuses_before_transport
+    when: "field(scenario.begin, name) == 'milestone_missing_target'"
+    requires: [milestone.input, tool.error]
+    forbids: [transport.request]
+invariants:
+  - id: scenario_is_recognized
+    assert: "field(scenario.begin, name) in ['milestone_missing_target', 'list_views_unknown_counts', 'query_limit_clamp', 'app_refusal']"
+  - id: missing_target_error_code
+    when: "field(scenario.begin, name) == 'milestone_missing_target'"
+    assert: "field(tool.error, code) == 'invalid_request'"
+  - id: omitted_counts_preserved_as_null
+    when: "field(scenario.begin, name) == 'list_views_unknown_counts'"
+    assert: "any(view.snapshot, it.data.id == 'release-3-11' && it.data.total_count == null)"
+  - id: omitted_counts_render_as_unknown
+    when: "field(scenario.begin, name) == 'list_views_unknown_counts'"
+    assert: "contains(field(list_views.text, body), 'counts unknown')"
+  - id: request_limit_never_exceeds_maximum
+    assert: "!any(transport.request, it.data.command == 'view_query' && it.data.limit > 50)"
+  - id: limit_above_maximum_is_clamped
+    when: "field(scenario.begin, name) == 'query_limit_clamp'"
+    assert: "field(query.input, limit) > 50 && field(transport.request, limit) == 50"
+  - id: app_refusal_code_is_preserved
+    when: "field(scenario.begin, name) == 'app_refusal'"
+    assert: "field(tool.error, code) == 'unsupported_command'"
+  - id: app_refusal_message_keeps_update_hint
+    when: "field(scenario.begin, name) == 'app_refusal'"
+    assert: "contains(field(tool.error, message), 'Unsupported command: views_list') && contains(field(tool.error, message), 'update the app')"

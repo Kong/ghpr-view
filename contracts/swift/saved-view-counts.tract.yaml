@@ -1,0 +1,48 @@
+spec: tract/0.1
+scope: ghpr.saved_view_counts
+description: Saved View slot counts keep unknown numbers unknown, allow a known zero, narrow blocked counts to blocking rows, and count My PRs and Reviews actions honestly.
+invariants:
+  - id: scenario_is_recognized
+    assert: "field(scenario.begin, name) in ['incomplete_open_set', 'known_zero', 'narrowed_blocked', 'gap_hides_number', 'irrelevant_gap_keeps_number', 'all_not_affected_by_view', 'my_prs_counts_distinct_actionable', 'my_prs_unknown_conversation_has_no_number', 'my_prs_confirmed_action_survives_unknown_conversation', 'reviews_dedupes_and_filters', 'reviews_unread_only_has_no_number', 'reviews_unread_comparison_keeps_confirmed_count']"
+  - id: partial_open_set_has_no_number
+    when: "field(scenario.begin, name) == 'incomplete_open_set'"
+    assert: "field(slot.reading, count) == null && field(slot.reading, coverage) == 'incomplete'"
+  - id: known_empty_view_reports_zero
+    when: "field(scenario.begin, name) == 'known_zero'"
+    assert: "field(slot.reading, count) == 0 && field(slot.reading, coverage) == 'known'"
+  - id: blocked_view_counts_only_blocking_rows
+    when: "field(scenario.begin, name) == 'narrowed_blocked'"
+    assert: "field(slot.reading, count) == 1 && field(slot.reading, counted_identities) == 1"
+  - id: relevant_gap_hides_number
+    when: "field(scenario.begin, name) == 'gap_hides_number'"
+    assert: "field(slot.reading, count) == null && field(slot.reading, coverage) == 'incomplete'"
+  - id: irrelevant_gap_keeps_number
+    when: "field(scenario.begin, name) == 'irrelevant_gap_keeps_number'"
+    assert: "field(slot.reading, count) == 1 && field(slot.reading, coverage) == 'known'"
+  - id: all_slot_counts_open_set_not_view
+    when: "field(scenario.begin, name) == 'all_not_affected_by_view'"
+    assert: "field(all.reading, count) == field(pr.input, count) && field(view.reading, count) == 0"
+  - id: my_prs_counts_distinct_actionable
+    when: "field(scenario.begin, name) == 'my_prs_counts_distinct_actionable'"
+    assert: "field(slot.reading, count) == 4 && field(slot.reading, counted_identities) == 4 && field(slot.reading, coverage) == 'known'"
+  - id: my_prs_unknown_conversation_has_no_number
+    when: "field(scenario.begin, name) == 'my_prs_unknown_conversation_has_no_number'"
+    assert: "field(slot.reading, count) == null && field(slot.reading, coverage) == 'incomplete'"
+  - id: my_prs_confirmed_action_survives_unknown_conversation
+    when: "field(scenario.begin, name) == 'my_prs_confirmed_action_survives_unknown_conversation'"
+    assert: "field(slot.reading, count) == 1 && field(slot.reading, counted_identities) == 1 && field(slot.reading, coverage) == 'incomplete'"
+  - id: reviews_dedupes_and_filters
+    when: "field(scenario.begin, name) == 'reviews_dedupes_and_filters'"
+    assert: "field(slot.reading, count) == 2 && field(slot.reading, counted_identities) == 2 && field(slot.reading, coverage) == 'known'"
+  - id: reviews_complete_rail_counter_has_no_plus
+    when: "field(scenario.begin, name) == 'reviews_dedupes_and_filters'"
+    assert: "field(reviews.rail, count_text) == '2'"
+  - id: reviews_unread_only_has_no_number
+    when: "field(scenario.begin, name) == 'reviews_unread_only_has_no_number'"
+    assert: "field(slot.reading, count) == null && field(slot.reading, coverage) == 'incomplete'"
+  - id: reviews_unread_comparison_keeps_confirmed_count
+    when: "field(scenario.begin, name) == 'reviews_unread_comparison_keeps_confirmed_count'"
+    assert: "field(slot.reading, count) == 2 && field(slot.reading, counted_identities) == 2 && field(slot.reading, coverage) == 'incomplete'"
+  - id: reviews_incomplete_rail_counter_marks_plus
+    when: "field(scenario.begin, name) == 'reviews_unread_comparison_keeps_confirmed_count'"
+    assert: "field(reviews.rail, count_text) == '2+'"

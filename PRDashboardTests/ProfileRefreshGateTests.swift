@@ -13,6 +13,33 @@ final class ProfileRefreshGateTests: XCTestCase {
         let ticket: RefreshTicket
         let expected: RefreshDisposition
     }
+    private func tractEmitActivation(_ scope: TractEvidenceScope, _ activation: ProfileActivation) {
+        scope.emit("activation.state", [
+            "active_profile_id": activation.activeProfileID,
+            "generation": NSNumber(value: activation.generation),
+        ])
+    }
+
+    private func tractEmitBehavior(_ scope: TractEvidenceScope, profileID: String, behavior: InactiveBehavior) {
+        scope.emit("profile.behavior", [
+            "profile_id": profileID,
+            "polling": behavior.polling.rawValue,
+            "badge": behavior.badge.rawValue,
+            "notifications": behavior.notifications.rawValue,
+        ])
+    }
+
+    private func tractEmitDisposition(_ scope: TractEvidenceScope, _ disposition: RefreshDisposition) {
+        switch disposition {
+        case .discard:
+            scope.emit("reply.discarded")
+        case .cacheInactive(let profileID):
+            scope.emit("reply.cached", ["profile_id": profileID])
+        case .cacheAndPresent:
+            scope.emit("reply.presented")
+        }
+    }
+
 
     func testTheFourRowsOfTheActivationTable() {
         let activation = ProfileActivation(
@@ -44,7 +71,18 @@ final class ProfileRefreshGateTests: XCTestCase {
             ),
         ]
         for row in rows {
-            XCTAssertEqual(activation.disposition(for: row.ticket), row.expected, row.name)
+            let actual = activation.disposition(for: row.ticket)
+            TractEvidence.record("ghpr.profile_refresh_gate") { scope in
+                tractEmitActivation(scope, activation)
+                scope.emit("reply.ticket", [
+                    "profile_id": row.ticket.profileID,
+                    "generation": NSNumber(value: row.ticket.generation),
+                ])
+                tractEmitBehavior(scope, profileID: row.ticket.profileID,
+                                  behavior: activation.behavior(for: row.ticket.profileID))
+                tractEmitDisposition(scope, actual)
+            }
+            XCTAssertEqual(actual, row.expected, row.name)
         }
     }
 
@@ -54,6 +92,16 @@ final class ProfileRefreshGateTests: XCTestCase {
 
         activation.activate("b")
         activation.activate("a")
+        TractEvidence.record("ghpr.profile_refresh_gate") { scope in
+            tractEmitActivation(scope, activation)
+            scope.emit("reply.ticket", [
+                "profile_id": whileOnA.profileID,
+                "generation": NSNumber(value: whileOnA.generation),
+            ])
+            tractEmitBehavior(scope, profileID: whileOnA.profileID,
+                              behavior: activation.behavior(for: whileOnA.profileID))
+            tractEmitDisposition(scope, activation.disposition(for: whileOnA))
+        }
 
         XCTAssertEqual(activation.activeProfileID, "a", "A → B → A ends on A")
         XCTAssertEqual(
@@ -67,11 +115,47 @@ final class ProfileRefreshGateTests: XCTestCase {
         var activation = ProfileActivation(activeProfileID: "a", profileCount: 3)
         var seen: [UInt64] = [activation.generation]
 
-        activation.activate("b")
+        TractEvidence.record("ghpr.profile_refresh_gate") { scope in
+            scope.emit("activation.before", [
+                "active_profile_id": activation.activeProfileID,
+                "generation": NSNumber(value: activation.generation),
+            ])
+            activation.activate("b")
+            scope.emit("activation.real")
+            scope.emit("activation.after", [
+                "active_profile_id": activation.activeProfileID,
+                "generation": NSNumber(value: activation.generation),
+            ])
+            tractEmitActivation(scope, activation)
+        }
         seen.append(activation.generation)
-        activation.activate("b")
+        TractEvidence.record("ghpr.profile_refresh_gate") { scope in
+            scope.emit("activation.before", [
+                "active_profile_id": activation.activeProfileID,
+                "generation": NSNumber(value: activation.generation),
+            ])
+            activation.activate("b")
+            scope.emit("activation.noop")
+            scope.emit("activation.after", [
+                "active_profile_id": activation.activeProfileID,
+                "generation": NSNumber(value: activation.generation),
+            ])
+            tractEmitActivation(scope, activation)
+        }
         seen.append(activation.generation)
-        activation.activate("a")
+        TractEvidence.record("ghpr.profile_refresh_gate") { scope in
+            scope.emit("activation.before", [
+                "active_profile_id": activation.activeProfileID,
+                "generation": NSNumber(value: activation.generation),
+            ])
+            activation.activate("a")
+            scope.emit("activation.real")
+            scope.emit("activation.after", [
+                "active_profile_id": activation.activeProfileID,
+                "generation": NSNumber(value: activation.generation),
+            ])
+            tractEmitActivation(scope, activation)
+        }
         seen.append(activation.generation)
 
         XCTAssertEqual(seen, [0, 1, 1, 2], "a switch to the profile already active is not a switch")
@@ -221,6 +305,19 @@ final class ProfileRefreshGateTests: XCTestCase {
                 "c": InactiveBehavior(),
             ]
         )
+        for profileID in ["a", "c"] {
+            TractEvidence.record("ghpr.profile_refresh_gate") { scope in
+                tractEmitBehavior(scope, profileID: profileID, behavior: activation.behavior(for: profileID))
+                scope.emit("permission.badge", [
+                    "profile_id": profileID,
+                    "allowed": activation.contributesToBadge(profileID),
+                ])
+                scope.emit("permission.notifications", [
+                    "profile_id": profileID,
+                    "allowed": activation.mayNotify(profileID),
+                ])
+            }
+        }
         XCTAssertTrue(activation.contributesToBadge("b"))
         XCTAssertTrue(activation.contributesToBadge("a"))
         XCTAssertFalse(activation.contributesToBadge("c"))

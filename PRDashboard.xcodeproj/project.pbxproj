@@ -267,6 +267,7 @@
 		F1200017 /* SavedViewRowSnapshotLookupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100017 /* SavedViewRowSnapshotLookupTests.swift */; };
 		F1200099 /* ProfilesMemberResolutionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1100099 /* ProfilesMemberResolutionTests.swift */; };
 		F12000A1 /* ProfileStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11000A1 /* ProfileStoreTests.swift */; };
+		AA900002 /* TractEvidence.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA900001 /* TractEvidence.swift */; };
 		F12000B7 /* ProfileSettingsPageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11000B7 /* ProfileSettingsPageTests.swift */; };
 		F12000E5 /* ProfileViewsStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11000E5 /* ProfileViewsStoreTests.swift */; };
 		F12000E6 /* TeamMembersDisplayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11000E6 /* TeamMembersDisplayTests.swift */; };
@@ -546,6 +547,7 @@
 		F1100017 /* SavedViewRowSnapshotLookupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/SavedViewRowSnapshotLookupTests.swift; sourceTree = SOURCE_ROOT; };
 		F1100099 /* ProfilesMemberResolutionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/ProfilesMemberResolutionTests.swift; sourceTree = SOURCE_ROOT; };
 		F11000A1 /* ProfileStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/ProfileStoreTests.swift; sourceTree = SOURCE_ROOT; };
+		AA900001 /* TractEvidence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/TractEvidence.swift; sourceTree = SOURCE_ROOT; };
 		F11000B7 /* ProfileSettingsPageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/ProfileSettingsPageTests.swift; sourceTree = SOURCE_ROOT; };
 		F11000E5 /* ProfileViewsStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/ProfileViewsStoreTests.swift; sourceTree = SOURCE_ROOT; };
 		F11000E6 /* TeamMembersDisplayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRDashboardTests/TeamMembersDisplayTests.swift; sourceTree = SOURCE_ROOT; };
@@ -906,6 +908,7 @@
 				N1000009 /* NotificationTimelineTests.swift */,
 				A2000150 /* SavedViewDetailJoinTests.swift */,
 				A2000161 /* SavedViewsRailTransitionTests.swift */,
+				AA900001 /* TractEvidence.swift */,
 			);
 			path = PRDashboardTests;
 			sourceTree = "<group>";
@@ -1345,6 +1348,7 @@
 				F1200017 /* SavedViewRowSnapshotLookupTests.swift in Sources */,
 				F1200099 /* ProfilesMemberResolutionTests.swift in Sources */,
 				F12000A1 /* ProfileStoreTests.swift in Sources */,
+				AA900002 /* TractEvidence.swift in Sources */,
 				F12000B7 /* ProfileSettingsPageTests.swift in Sources */,
 				F12000E5 /* ProfileViewsStoreTests.swift in Sources */,
 				K1110003 /* RecommendedViewsTests.swift in Sources */,

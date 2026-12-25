@@ -42,6 +42,42 @@ final class ProfileStoreTests: XCTestCase {
     private func writeProfilesFile(_ document: ProfilesDocument) throws {
         try ProfilesCodec.encode(document).write(to: profilesURL)
     }
+    private func tractEmitFile(_ scope: TractEvidenceScope, event: String, url: URL) throws {
+        let data = try Data(contentsOf: url)
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        var payload: [String: Any] = ["content_b64": data.base64EncodedString()]
+        if let modified = attributes[.modificationDate] as? Date {
+            payload["modified_at"] = modified.timeIntervalSince1970
+        }
+        scope.emit(event, payload)
+    }
+
+    private func tractEmitStoreError(_ scope: TractEvidenceScope, _ error: Error) throws {
+        guard let storeError = error as? ProfilesStoreError else { throw error }
+        switch storeError {
+        case .revisionConflict(let expected, let actual):
+            scope.emit("store.revision_conflict", [
+                "expected": NSNumber(value: expected),
+                "actual": NSNumber(value: actual),
+            ])
+        case .readOnly:
+            scope.emit("store.read_only")
+        default:
+            throw error
+        }
+    }
+
+    private func tractUnknownFields(at url: URL) throws -> [String: Any] {
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let top = try XCTUnwrap(object["futureTopLevel"] as? [String: Any])
+        let profiles = try XCTUnwrap(object["profiles"] as? [[String: Any]])
+        let profile = try XCTUnwrap(profiles.first)
+        return [
+            "top_a": try XCTUnwrap(top["a"]),
+            "profile_label": try XCTUnwrap(profile["futureProfileKey"]),
+        ]
+    }
+
 
     // MARK: - First launch and migration (§2.6, #31, #32)
 
@@ -134,11 +170,16 @@ final class ProfileStoreTests: XCTestCase {
         let written = try store.applyProfiles(initial.document, expectedRevision: initial.revision)
         let bytes = try XCTUnwrap(fileBytes())
 
-        let set = try store.applyProfiles(written.document, expectedRevision: written.revision)
-
-        XCTAssertEqual(set.revision, written.revision)
-        XCTAssertEqual(set.document.profiles.first?.updatedAt, written.document.profiles.first?.updatedAt)
-        XCTAssertEqual(try XCTUnwrap(fileBytes()), bytes)
+        try TractEvidence.record("ghpr.profile_store") { scope in
+            try tractEmitFile(scope, event: "file.before", url: profilesURL)
+            scope.emit("noop.requested", ["revision": NSNumber(value: written.revision)])
+            let set = try store.applyProfiles(written.document, expectedRevision: written.revision)
+            try tractEmitFile(scope, event: "file.after", url: profilesURL)
+            scope.emit("save.result", ["revision": NSNumber(value: set.revision)])
+            XCTAssertEqual(set.revision, written.revision)
+            XCTAssertEqual(set.document.profiles.first?.updatedAt, written.document.profiles.first?.updatedAt)
+            XCTAssertEqual(try XCTUnwrap(fileBytes()), bytes)
+        }
     }
 
     func testSaveThatOnlyChangesTimestampsIsAlsoANoOp() throws {
@@ -178,13 +219,28 @@ final class ProfileStoreTests: XCTestCase {
         let initial = store.snapshot()
         let written = try store.applyProfiles(initial.document, expectedRevision: initial.revision)
 
-        XCTAssertThrowsError(try store.applyProfiles(written.document, expectedRevision: 999_999)) { error in
-            guard case ProfilesStoreError.revisionConflict(let expected, let actual) = error else {
-                return XCTFail("expected a revision conflict, got \(error)")
+        var threw = false
+        try TractEvidence.record("ghpr.profile_store") { scope in
+            try tractEmitFile(scope, event: "file.before", url: profilesURL)
+            scope.emit("save.requested", [
+                "expected_revision": NSNumber(value: 999_999),
+                "actual_revision": NSNumber(value: written.revision),
+            ])
+            do {
+                _ = try store.applyProfiles(written.document, expectedRevision: 999_999)
+                scope.emit("save.applied")
+            } catch {
+                threw = true
+                try tractEmitStoreError(scope, error)
+                guard case ProfilesStoreError.revisionConflict(let expected, let actual) = error else {
+                    return XCTFail("expected a revision conflict, got \(error)")
+                }
+                XCTAssertEqual(expected, 999_999)
+                XCTAssertEqual(actual, written.revision)
             }
-            XCTAssertEqual(expected, 999_999)
-            XCTAssertEqual(actual, written.revision)
+            try tractEmitFile(scope, event: "file.after", url: profilesURL)
         }
+        XCTAssertTrue(threw)
     }
 
     func testAnExternalByteChangeInvalidatesTheOldRevision() throws {
@@ -344,11 +400,26 @@ final class ProfileStoreTests: XCTestCase {
 
         let snapshot = store().snapshot()
 
+        try TractEvidence.record("ghpr.profile_store") { scope in
+            scope.emit("document.snapshot", [
+                "revision": NSNumber(value: snapshot.revision),
+                "read_only": snapshot.isReadOnly,
+            ])
+            try tractEmitFile(scope, event: "file.before", url: profilesURL)
+            var threw = false
+            do {
+                _ = try store().applyProfiles(document, expectedRevision: snapshot.revision)
+                scope.emit("save.applied")
+            } catch {
+                threw = true
+                try tractEmitStoreError(scope, error)
+                XCTAssertEqual(error as? ProfilesStoreError, .readOnly)
+            }
+            try tractEmitFile(scope, event: "file.after", url: profilesURL)
+            XCTAssertTrue(threw, "a read-only document must refuse the write")
+        }
         XCTAssertTrue(snapshot.isReadOnly)
         XCTAssertEqual(snapshot.problem, .unsupportedVersion(found: ProfilesDocument.currentVersion + 1))
-        XCTAssertThrowsError(try store().applyProfiles(document, expectedRevision: snapshot.revision)) { error in
-            XCTAssertEqual(error as? ProfilesStoreError, .readOnly)
-        }
     }
 
     // MARK: - Legacy views.json from a newer build keeps the version guard (§2.6)
@@ -529,7 +600,11 @@ final class ProfileStoreTests: XCTestCase {
 
         var renamed = snapshot.document
         renamed.profiles[0].name = "Renamed"
-        _ = try store.applyProfiles(renamed, expectedRevision: snapshot.revision)
+        try TractEvidence.record("ghpr.profile_store") { scope in
+            scope.emit("unknown.before", try tractUnknownFields(at: profilesURL))
+            _ = try store.applyProfiles(renamed, expectedRevision: snapshot.revision)
+            scope.emit("unknown.after", try tractUnknownFields(at: profilesURL))
+        }
 
         let json = try XCTUnwrap(String(data: try XCTUnwrap(fileBytes()), encoding: .utf8))
         XCTAssertTrue(json.contains("futureTopLevel"), "a top-level key from a newer build is not dropped")

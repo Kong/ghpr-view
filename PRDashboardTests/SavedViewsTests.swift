@@ -1,6 +1,29 @@
 import XCTest
 @testable import PRDashboard
 
+private func tractEmitSlotReading(
+    _ scope: TractEvidenceScope,
+    event: String = "slot.reading",
+    slot: String,
+    reading: SlotReading?
+) {
+    scope.emit(event, [
+        "slot": slot,
+        "count": reading?.count.map { NSNumber(value: $0) } ?? NSNull(),
+        "coverage": reading?.coverage == .known ? "known" : "incomplete",
+        "counted_identities": NSNumber(value: reading?.countedIdentities.count ?? 0),
+        "filter_identities": NSNumber(value: reading?.filterIdentities.count ?? 0),
+    ])
+}
+
+private func tractEmitRailItem(_ scope: TractEvidenceScope, event: String = "reviews.rail", item: SavedViewsRailItem?) {
+    if let text = item?.countText {
+        scope.emit(event, ["count_text": text])
+    } else {
+        scope.emit(event, ["count_text": NSNull()])
+    }
+}
+
 final class SavedViewsTests: XCTestCase {
 
     private var directory: URL!
@@ -1579,6 +1602,10 @@ final class SlotReadingsTests: XCTestCase {
     func testAllReportsNoNumberWhenTheOpenSetWasNotFullyRead() {
         let readings = SlotReadings.readings(slots: bar, pullRequests: [pr(1)], openSetComplete: false)
         let all = readings[PinnedSlots.allID]
+        TractEvidence.record("ghpr.saved_view_counts") { scope in
+            scope.emit("scenario.begin", ["name": "incomplete_open_set"])
+            tractEmitSlotReading(scope, slot: PinnedSlots.allID, reading: all)
+        }
         XCTAssertNil(all?.count, "a partial open set has no total")
         XCTAssertEqual(all?.coverage, .incomplete)
     }
@@ -1604,6 +1631,10 @@ final class SlotReadingsTests: XCTestCase {
         )
         let myPRs = readings[BuiltinViews.authoredID]
         let expected = Set((1...4).map { PullRequestIdentity(repository: "owner/repo", number: $0) })
+        TractEvidence.record("ghpr.saved_view_counts") { scope in
+            scope.emit("scenario.begin", ["name": "my_prs_counts_distinct_actionable"])
+            tractEmitSlotReading(scope, slot: BuiltinViews.authoredID, reading: myPRs)
+        }
         XCTAssertEqual(myPRs?.count, 4)
         XCTAssertEqual(myPRs?.countedIdentities, expected)
         XCTAssertEqual(myPRs?.filterIdentities, expected)
@@ -1677,11 +1708,19 @@ final class SlotReadingsTests: XCTestCase {
         let pending = SlotReadings.readings(slots: bar, pullRequests: [unknown], openSetComplete: true)
         XCTAssertNil(pending[BuiltinViews.authoredID]?.count)
         XCTAssertEqual(pending[BuiltinViews.authoredID]?.coverage, .incomplete)
+        TractEvidence.record("ghpr.saved_view_counts") { scope in
+            scope.emit("scenario.begin", ["name": "my_prs_unknown_conversation_has_no_number"])
+            tractEmitSlotReading(scope, slot: BuiltinViews.authoredID, reading: pending[BuiltinViews.authoredID])
+        }
 
         let conflict = pr(2, category: .authored, hasBaseConflicts: true)
         let partial = SlotReadings.readings(slots: bar, pullRequests: [unknown, conflict], openSetComplete: true)
         XCTAssertEqual(partial[BuiltinViews.authoredID]?.count, 1)
         XCTAssertEqual(partial[BuiltinViews.authoredID]?.coverage, .incomplete)
+        TractEvidence.record("ghpr.saved_view_counts") { scope in
+            scope.emit("scenario.begin", ["name": "my_prs_confirmed_action_survives_unknown_conversation"])
+            tractEmitSlotReading(scope, slot: BuiltinViews.authoredID, reading: partial[BuiltinViews.authoredID])
+        }
         XCTAssertEqual(partial[BuiltinViews.authoredID]?.filterIdentities, [
             PullRequestIdentity(repository: "owner/repo", number: 2)
         ])
@@ -1703,6 +1742,14 @@ final class SlotReadingsTests: XCTestCase {
             PullRequestIdentity(repository: "owner/repo", number: 1),
             PullRequestIdentity(repository: "owner/repo", number: 3)
         ])
+        let completeItems = SavedViewsRail.items(
+            slots: bar, isPreview: false, title: { $0 }, reading: { reading[$0] }, isSubFilterOn: { _ in false }
+        )
+        TractEvidence.record("ghpr.saved_view_counts") { scope in
+            scope.emit("scenario.begin", ["name": "reviews_dedupes_and_filters"])
+            tractEmitSlotReading(scope, slot: BuiltinViews.reviewRequestedID, reading: reading[BuiltinViews.reviewRequestedID])
+            tractEmitRailItem(scope, item: completeItems.first { $0.title == BuiltinViews.reviewRequestedID })
+        }
 
         var unreadComparison = pr(5, category: .reviewRequest)
         unreadComparison.reviewAttention = .unknown
@@ -1718,9 +1765,18 @@ final class SlotReadingsTests: XCTestCase {
         )
         let reviews = items.first { $0.title == BuiltinViews.reviewRequestedID }
         XCTAssertEqual(reviews?.countText, "2+")
+        TractEvidence.record("ghpr.saved_view_counts") { scope in
+            scope.emit("scenario.begin", ["name": "reviews_unread_comparison_keeps_confirmed_count"])
+            tractEmitSlotReading(scope, slot: BuiltinViews.reviewRequestedID, reading: incomplete[BuiltinViews.reviewRequestedID])
+            tractEmitRailItem(scope, item: reviews)
+        }
         XCTAssertEqual(reviews?.hasSubFilter, true)
         let unreadOnly = SlotReadings.readings(slots: bar, pullRequests: [unreadComparison], openSetComplete: true)
         XCTAssertNil(unreadOnly[BuiltinViews.reviewRequestedID]?.count)
+        TractEvidence.record("ghpr.saved_view_counts") { scope in
+            scope.emit("scenario.begin", ["name": "reviews_unread_only_has_no_number"])
+            tractEmitSlotReading(scope, slot: BuiltinViews.reviewRequestedID, reading: unreadOnly[BuiltinViews.reviewRequestedID])
+        }
     }
 
     func testASlotReadsOnlyItsOwnViewEvenWhenAnotherViewAnswers() {
@@ -1738,6 +1794,16 @@ final class SlotReadingsTests: XCTestCase {
         let readings = SlotReadings.readings(
             slots: slots, pullRequests: [pr(1)], openSetComplete: true, evaluations: [evaluation]
         )
+        TractEvidence.record("ghpr.saved_view_counts") { scope in
+            scope.emit("scenario.begin", ["name": "known_zero"])
+            tractEmitSlotReading(scope, slot: BuiltinViews.blockedID, reading: readings[BuiltinViews.blockedID])
+        }
+        TractEvidence.record("ghpr.saved_view_counts") { scope in
+            scope.emit("scenario.begin", ["name": "all_not_affected_by_view"])
+            scope.emit("pr.input", ["count": NSNumber(value: 1)])
+            tractEmitSlotReading(scope, event: "all.reading", slot: PinnedSlots.allID, reading: readings[PinnedSlots.allID])
+            tractEmitSlotReading(scope, event: "view.reading", slot: BuiltinViews.blockedID, reading: readings[BuiltinViews.blockedID])
+        }
         XCTAssertEqual(readings[BuiltinViews.blockedID]?.count, 0,
                        "this round answered and nothing in the view is blocking, so zero is a real answer")
         XCTAssertEqual(readings[PinnedSlots.allID]?.count, 1, "All still counts the open set, not the view")
@@ -1876,6 +1942,10 @@ extension SlotReadingsTests {
                                 resolving: { _ in true })
         let reading = SlotReadings.readings(slots: slots, pullRequests: [], openSetComplete: true,
                                             evaluations: [evaluation])[BuiltinViews.blockedID]
+        TractEvidence.record("ghpr.saved_view_counts") { scope in
+            scope.emit("scenario.begin", ["name": "narrowed_blocked"])
+            tractEmitSlotReading(scope, slot: BuiltinViews.blockedID, reading: reading)
+        }
         XCTAssertEqual(reading?.count, 1,
                        "except for Ready the number is the matched set: what something blocks")
         XCTAssertEqual(reading?.filterIdentities.count, 1, "and the click keeps the same set")
@@ -1948,6 +2018,10 @@ final class SlotReadingGapRelevanceTests: XCTestCase {
 
     func testCIFailingKeepsItsCountWhenUnrelatedSourcesAreMissing() {
         let reading = reading(BuiltinViews.ciFailingID, gaps: ["timeline", "conversationComments", "reviews"])
+        TractEvidence.record("ghpr.saved_view_counts") { scope in
+            scope.emit("scenario.begin", ["name": "irrelevant_gap_keeps_number"])
+            tractEmitSlotReading(scope, slot: BuiltinViews.ciFailingID, reading: reading)
+        }
         XCTAssertEqual(reading?.count, 1)
         XCTAssertEqual(reading?.coverage, .known)
     }
@@ -1955,6 +2029,10 @@ final class SlotReadingGapRelevanceTests: XCTestCase {
     func testCIFailingWithholdsItsCountWhenEligibilityOrChecksAreMissing() {
         for source in ["header", "ci"] {
             let reading = reading(BuiltinViews.ciFailingID, gaps: ["timeline", source])
+            TractEvidence.record("ghpr.saved_view_counts") { scope in
+                scope.emit("scenario.begin", ["name": "gap_hides_number"])
+                tractEmitSlotReading(scope, slot: BuiltinViews.ciFailingID, reading: reading)
+            }
             XCTAssertNil(reading?.count)
             XCTAssertEqual(reading?.coverage, .incomplete)
         }

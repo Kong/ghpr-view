@@ -6,6 +6,7 @@ on:
     tags: [ 'v*' ]
   pull_request:
     branches: [ master ]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
 
 permissions:
   contents: read
@@ -73,11 +74,20 @@ jobs:
           -sdk macosx \
           -arch arm64 \
           -derivedDataPath "$RUNNER_TEMP/ghpr-tests" \
+          -parallel-testing-enabled NO \
           CODE_SIGN_IDENTITY="-" \
           CODE_SIGNING_REQUIRED=YES \
           CODE_SIGNING_ALLOWED=YES \
           -only-testing:PRDashboardTests \
           test
+
+    - name: Check Swift tract contracts
+      if: github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'skip-tract')
+      uses: ./.github/actions/tract-batch
+      with:
+        contract: contracts/swift/*.tract.yaml
+        evidence: build/tract-swift/evidence.jsonl
+        src-hygiene: strict
 
     - name: Test Swift UI suite
       run: |

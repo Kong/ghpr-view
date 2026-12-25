@@ -1,0 +1,85 @@
+name: Tract batch check
+description: Check every contract matching a glob pattern against one evidence file using a pinned tract release.
+inputs:
+  contract:
+    description: Contract path or glob pattern, relative to the caller workspace.
+    required: true
+  evidence:
+    description: Evidence JSONL path, relative to the caller workspace.
+    required: true
+  src-hygiene:
+    description: Optional evidence hygiene gate, portable or strict.
+    required: false
+    default: ''
+  version:
+    description: Pinned tract release version.
+    required: false
+    default: '1.3.2'
+runs:
+  using: composite
+  steps:
+    - name: Check contracts
+      shell: bash
+      env:
+        TRACT_CONTRACT_GLOB: ${{ inputs.contract }}
+        TRACT_EVIDENCE_PATH: ${{ inputs.evidence }}
+        TRACT_SRC_HYGIENE: ${{ inputs.src-hygiene }}
+        TRACT_VERSION_INPUT: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        version="$TRACT_VERSION_INPUT"
+        case "$(uname -s)" in
+          Linux) os=linux ;;
+          Darwin) os=darwin ;;
+          *) echo "::error::unsupported OS: $(uname -s)"; exit 1 ;;
+        esac
+        case "$(uname -m)" in
+          arm64|aarch64) arch=arm64 ;;
+          x86_64|amd64) arch=amd64 ;;
+          *) echo "::error::unsupported architecture: $(uname -m)"; exit 1 ;;
+        esac
+        archive="tract_${version}_${os}_${arch}.tar.gz"
+        base="https://github.com/xiaocang/tract/releases/download/v${version}"
+        dir=$(mktemp -d)
+        trap 'rm -rf "$dir"' EXIT
+        curl -fsSL -o "$dir/$archive" "$base/$archive"
+        curl -fsSL -o "$dir/checksums.txt" "$base/checksums.txt"
+        expected=$(awk -v f="$archive" '$2 == f {print $1; count++} END {if (count != 1) exit 1}' "$dir/checksums.txt")
+        if command -v sha256sum >/dev/null 2>&1; then
+          actual=$(sha256sum "$dir/$archive" | awk '{print $1}')
+        else
+          actual=$(shasum -a 256 "$dir/$archive" | awk '{print $1}')
+        fi
+        if [ "$actual" != "$expected" ]; then
+          echo "::error::tract checksum mismatch for $archive"
+          exit 1
+        fi
+        tar -xOzf "$dir/$archive" tract > "$dir/tract"
+        chmod +x "$dir/tract"
+        if [ "$("$dir/tract" --version)" != "$version" ]; then
+          echo "::error::tract version does not match $version"
+          exit 1
+        fi
+        files=()
+        for pattern in $TRACT_CONTRACT_GLOB; do
+          matched=0
+          # Word splitting and pathname expansion are intended: the input is a path or glob.
+          for path in $pattern; do
+            if [ -f "$path" ]; then
+              files+=("$path")
+              matched=$((matched + 1))
+            fi
+          done
+          if [ "$matched" -eq 0 ]; then
+            echo "::error::no tract contracts matched: $pattern"
+            exit 1
+          fi
+        done
+        args=()
+        for file in "${files[@]}"; do
+          args+=(--contract "$file")
+        done
+        if [ -n "$TRACT_SRC_HYGIENE" ]; then
+          args+=(--src-hygiene "$TRACT_SRC_HYGIENE")
+        fi
+        "$dir/tract" check "${args[@]}" --evidence "$TRACT_EVIDENCE_PATH"

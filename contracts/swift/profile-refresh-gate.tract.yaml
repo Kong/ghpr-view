@@ -1,0 +1,41 @@
+spec: tract/0.1
+scope: ghpr.profile_refresh_gate
+description: Profile activation keeps stale replies from being cached or presented and preserves in-flight work across no-op switches.
+rules:
+  - id: stale_generation_reply_is_discarded
+    when: "exists(reply.ticket) && field(reply.ticket, generation) < field(activation.state, generation)"
+    requires: [reply.discarded]
+    forbids: [reply.cached, reply.presented]
+  - id: active_current_reply_is_presented
+    when: "exists(reply.ticket) && field(reply.ticket, generation) == field(activation.state, generation) && field(reply.ticket, profile_id) == field(activation.state, active_profile_id)"
+    requires: [reply.presented]
+    forbids: [reply.discarded, reply.cached]
+  - id: inactive_continuing_profile_reply_is_cached_only
+    when: "exists(reply.ticket) && field(reply.ticket, generation) == field(activation.state, generation) && field(reply.ticket, profile_id) != field(activation.state, active_profile_id) && field(profile.behavior, polling) == 'continue'"
+    requires: [reply.cached]
+    forbids: [reply.discarded, reply.presented]
+  - id: inactive_quiet_profile_reply_is_discarded
+    when: "exists(reply.ticket) && field(reply.ticket, generation) == field(activation.state, generation) && field(reply.ticket, profile_id) != field(activation.state, active_profile_id) && field(profile.behavior, polling) == 'suspend'"
+    requires: [reply.discarded]
+    forbids: [reply.cached, reply.presented]
+invariants:
+  - id: noop_switch_preserves_activation
+    when: "exists(activation.noop) && exists(activation.before) && exists(activation.after)"
+    preserve: [active_profile_id, generation]
+    from: activation.before
+    to: activation.after
+  - id: real_switch_increments_generation
+    when: "exists(activation.real) && exists(activation.before) && exists(activation.after)"
+    assert: "field(activation.after, generation) == field(activation.before, generation) + 1"
+  - id: inactive_badge_excluded_when_configured
+    when: "exists(profile.behavior) && field(profile.behavior, badge) == 'exclude' && exists(permission.badge)"
+    assert: "field(permission.badge, allowed) == false"
+  - id: inactive_badge_included_when_configured
+    when: "exists(profile.behavior) && field(profile.behavior, badge) == 'include' && exists(permission.badge)"
+    assert: "field(permission.badge, allowed) == true"
+  - id: inactive_notifications_muted_when_configured
+    when: "exists(profile.behavior) && field(profile.behavior, notifications) == 'mute' && exists(permission.notifications)"
+    assert: "field(permission.notifications, allowed) == false"
+  - id: inactive_notifications_allowed_when_configured
+    when: "exists(profile.behavior) && field(profile.behavior, notifications) == 'allow' && exists(permission.notifications)"
+    assert: "field(permission.notifications, allowed) == true"
