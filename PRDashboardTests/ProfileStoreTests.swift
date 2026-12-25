@@ -654,7 +654,7 @@ final class ProfileStoreTests: XCTestCase {
 
     func testThePackageRoundTripsThroughImportAndExportAgain() throws {
         let store = try seededStore()
-        let exported = try store.exportPackage(profileID: "kong-team")
+        let exported = try store.exportPackage(profileID: "sampleorg-team")
         let first = try store.importProfile(exported)
         let reExported = try store.exportPackage(profileID: first.importedID)
         let second = try store.importProfile(reExported)
@@ -672,7 +672,7 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertEqual(a.inactiveBehavior, b.inactiveBehavior)
         XCTAssertEqual(a.views.map(\.id), b.views.map(\.id))
         XCTAssertNotEqual(a.id, b.id, "each import is a new profile, so the id is derived again")
-        XCTAssertNotEqual(a.id, "kong-team", "and the source profile is never written to")
+        XCTAssertNotEqual(a.id, "sampleorg-team", "and the source profile is never written to")
     }
 
     /// §2.7 as Jonathan refined it: compare the whole profile, not a hand-picked list of fields.
@@ -686,8 +686,8 @@ final class ProfileStoreTests: XCTestCase {
         var document = existing.document
         document.profiles.append(
             Profile(
-                id: "kong-team",
-                name: "Kong team",
+                id: "sampleorg-team",
+                name: "SampleOrg team",
                 kind: .team,
                 icon: "flag",
                 accent: "green",
@@ -710,9 +710,9 @@ final class ProfileStoreTests: XCTestCase {
             )
         )
         _ = try store.applyProfiles(document, expectedRevision: existing.revision)
-        let source = try XCTUnwrap(store.snapshot().document.profile(id: "kong-team"))
+        let source = try XCTUnwrap(store.snapshot().document.profile(id: "sampleorg-team"))
 
-        let exported = try store.exportPackage(profileID: "kong-team")
+        let exported = try store.exportPackage(profileID: "sampleorg-team")
         let result = try store.importProfile(exported)
         var landed = try XCTUnwrap(result.snapshot.document.profile(id: result.importedID))
 
@@ -768,8 +768,8 @@ final class ProfileStoreTests: XCTestCase {
         document.profiles = [
             Profile(id: "personal-default", name: "Personal", kind: .personal),
             Profile(
-                id: "kong-team",
-                name: "Kong team",
+                id: "sampleorg-team",
+                name: "SampleOrg team",
                 kind: .team,
                 teamContext: TeamContext(
                     memberSource: .manual,
@@ -783,7 +783,7 @@ final class ProfileStoreTests: XCTestCase {
 
     func testExportedPackageCarriesNoTimestamps() throws {
         let store = try seededStore()
-        let data = try store.exportPackage(profileID: "kong-team")
+        let data = try store.exportPackage(profileID: "sampleorg-team")
         let json = try XCTUnwrap(String(data: data, encoding: .utf8))
 
         XCTAssertFalse(json.contains("createdAt"))
@@ -793,27 +793,27 @@ final class ProfileStoreTests: XCTestCase {
 
     func testImportCreatesANewProfileAndLeavesTheOriginalAlone() throws {
         let store = try seededStore()
-        let package = try store.exportPackage(profileID: "kong-team")
+        let package = try store.exportPackage(profileID: "sampleorg-team")
         let before = store.snapshot()
 
         let result = try store.importProfile(package)
 
-        XCTAssertEqual(result.importedID, "kong-team-imported")
+        XCTAssertEqual(result.importedID, "sampleorg-team-imported")
         XCTAssertEqual(result.snapshot.document.profiles.count, before.document.profiles.count + 1)
         XCTAssertEqual(result.snapshot.activeProfileID, "personal-default", "an import never activates itself")
-        let original = try XCTUnwrap(result.snapshot.document.profile(id: "kong-team"))
-        XCTAssertEqual(original, before.document.profile(id: "kong-team"), "the existing profile is untouched")
+        let original = try XCTUnwrap(result.snapshot.document.profile(id: "sampleorg-team"))
+        XCTAssertEqual(original, before.document.profile(id: "sampleorg-team"), "the existing profile is untouched")
     }
 
     func testRepeatedImportsKeepFindingFreshIdentifiers() throws {
         let store = try seededStore()
-        let package = try store.exportPackage(profileID: "kong-team")
+        let package = try store.exportPackage(profileID: "sampleorg-team")
 
         let first = try store.importProfile(package)
         let second = try store.importProfile(package)
 
-        XCTAssertEqual(first.importedID, "kong-team-imported")
-        XCTAssertEqual(second.importedID, "kong-team-imported-3")
+        XCTAssertEqual(first.importedID, "sampleorg-team-imported")
+        XCTAssertEqual(second.importedID, "sampleorg-team-imported-3")
         XCTAssertEqual(Set(second.snapshot.document.profiles.map(\.name)).count, 4, "names stay distinct too")
     }
 
@@ -866,7 +866,7 @@ final class ProfileStoreTests: XCTestCase {
         document.profiles[1].badgePolicy = BadgePolicy(includeViewIds: ["something"], countMode: .blockedOnly)
         _ = try store.applyProfiles(document, expectedRevision: store.revision())
 
-        let package = try store.exportPackage(profileID: "kong-team")
+        let package = try store.exportPackage(profileID: "sampleorg-team")
         let result = try store.importProfile(package)
         let imported = try XCTUnwrap(result.snapshot.document.profile(id: result.importedID))
 
@@ -962,7 +962,7 @@ final class ProfileStoreTests: XCTestCase {
     /// only the future, not the present.
     func testAPackageAtTheCurrentVersionImportsNormally() throws {
         let store = try seededStore()
-        let package = try store.exportPackage(profileID: "kong-team")
+        let package = try store.exportPackage(profileID: "sampleorg-team")
         let result = try store.importProfile(package)
         XCTAssertNotNil(result.snapshot.document.profile(id: result.importedID))
     }
@@ -1008,7 +1008,7 @@ final class ProfileStoreTests: XCTestCase {
                     id: "team",
                     name: "Team",
                     kind: .team,
-                    teamContext: TeamContext(memberSource: .githubTeam, githubTeam: GitHubTeamCache(org: "Kong", slug: "core"))
+                    teamContext: TeamContext(memberSource: .githubTeam, githubTeam: GitHubTeamCache(org: "SampleOrg", slug: "core"))
                 )
             ]
         )
@@ -1046,8 +1046,8 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertNil(created.teamContext)
         XCTAssertEqual(created.createdAt, now, "the store owns the timestamp")
         XCTAssertEqual(
-            snapshot.document.profile(id: "kong-team"),
-            before.document.profile(id: "kong-team"),
+            snapshot.document.profile(id: "sampleorg-team"),
+            before.document.profile(id: "sampleorg-team"),
             "the profiles already on disk are untouched"
         )
     }
@@ -1087,25 +1087,25 @@ final class ProfileStoreTests: XCTestCase {
 
         XCTAssertThrowsError(
             try store.createProfile(
-                ProfileDraft(id: "kong-team", name: "Another team", kind: .personal),
+                ProfileDraft(id: "sampleorg-team", name: "Another team", kind: .personal),
                 expectedRevision: revision
             )
         ) { error in
             guard case ProfilesStoreError.invalidProfile(let violations) = error else {
                 return XCTFail("expected violations, got \(error)")
             }
-            XCTAssertTrue(violations.contains(.duplicateIdentifier("kong-team")))
+            XCTAssertTrue(violations.contains(.duplicateIdentifier("sampleorg-team")))
         }
         XCTAssertThrowsError(
             try store.createProfile(
-                ProfileDraft(id: "new-id", name: "Kong team", kind: .personal),
+                ProfileDraft(id: "new-id", name: "SampleOrg team", kind: .personal),
                 expectedRevision: revision
             )
         ) { error in
             guard case ProfilesStoreError.invalidProfile(let violations) = error else {
                 return XCTFail("expected violations, got \(error)")
             }
-            XCTAssertTrue(violations.contains(.duplicateName("Kong team")))
+            XCTAssertTrue(violations.contains(.duplicateName("SampleOrg team")))
         }
     }
 
@@ -1134,7 +1134,7 @@ final class ProfileStoreTests: XCTestCase {
             name: "Release Watch",
             icon: "tag",
             kind: .milestone,
-            source: SavedViewSource(milestone: MilestoneBinding(repo: "Kong/kong", title: "Next", number: 42)),
+            source: SavedViewSource(milestone: MilestoneBinding(repo: "SampleOrg/sampleorg", title: "Next", number: 42)),
             refreshPolicy: ViewRefreshPolicy(mode: .background, intervalSeconds: 600, maxItems: 80)
         )
         let configuration = ProfileCreationConfiguration(
@@ -1185,13 +1185,13 @@ final class ProfileStoreTests: XCTestCase {
             kind: .search,
             refreshPolicy: ViewRefreshPolicy(mode: .background, intervalSeconds: 300, maxItems: 40)
         )
-        var context = try XCTUnwrap(document.profile(id: "kong-team")).teamContext
+        var context = try XCTUnwrap(document.profile(id: "sampleorg-team")).teamContext
         context?.memberOverrides["octocat"] = MemberOverride(displayName: "Octo", slaHours: 36)
         document.profiles[1].views = [view]
         document.profiles[1].teamContext = context
         document.profiles[1].badgePolicy = BadgePolicy(includeViewIds: ["release"], countMode: .allOpen)
         let seeded = try store.applyProfiles(document, expectedRevision: store.revision())
-        let target = try XCTUnwrap(seeded.document.profile(id: "kong-team"))
+        let target = try XCTUnwrap(seeded.document.profile(id: "sampleorg-team"))
         let other = try XCTUnwrap(seeded.document.profile(id: "personal-default"))
         var draft = ProfileEditTransaction.draft(for: target, revision: seeded.revision)
         XCTAssertEqual(ProfileEditTransaction.dirty(draft, against: target), .clean)
@@ -1209,7 +1209,7 @@ final class ProfileStoreTests: XCTestCase {
             .dirty([.basics, .team, .views, .advanced])
         )
         let outcome = try ProfileEditTransaction.save(draft, store: store)
-        let updated = try XCTUnwrap(outcome.written.document.profile(id: "kong-team"))
+        let updated = try XCTUnwrap(outcome.written.document.profile(id: "sampleorg-team"))
 
         XCTAssertEqual(updated.name, "Gateway Team")
         XCTAssertEqual(updated.accent, "#123456")
@@ -1224,7 +1224,7 @@ final class ProfileStoreTests: XCTestCase {
 
     func testUnifiedEditConflictAndDeletedTargetLeaveDraftAndFileUntouched() throws {
         let store = try seededStore()
-        let original = try XCTUnwrap(store.snapshot().document.profile(id: "kong-team"))
+        let original = try XCTUnwrap(store.snapshot().document.profile(id: "sampleorg-team"))
         var draft = ProfileEditTransaction.draft(for: original, revision: store.revision())
         draft.basics.name = "Draft name"
         draft.views.append(SavedViewDefinition(id: "draft-view", name: "Draft", kind: .search))
@@ -1232,8 +1232,8 @@ final class ProfileStoreTests: XCTestCase {
         let retainedDraft = draft
 
         _ = try store.updateProfile(
-            id: "kong-team",
-            draft: ProfileDraft(id: "kong-team", name: "External name", kind: .team),
+            id: "sampleorg-team",
+            draft: ProfileDraft(id: "sampleorg-team", name: "External name", kind: .team),
             expectedRevision: store.revision()
         )
         let bytesAfterExternalWrite = try XCTUnwrap(fileBytes())
@@ -1246,9 +1246,9 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(fileBytes()), bytesAfterExternalWrite)
 
         let latest = store.snapshot()
-        let deletedTarget = try XCTUnwrap(latest.document.profile(id: "kong-team"))
+        let deletedTarget = try XCTUnwrap(latest.document.profile(id: "sampleorg-team"))
         var withoutTarget = latest.document
-        withoutTarget.profiles.removeAll { $0.id == "kong-team" }
+        withoutTarget.profiles.removeAll { $0.id == "sampleorg-team" }
         withoutTarget.activeProfileID = "personal-default"
         _ = try store.applyProfiles(withoutTarget, expectedRevision: latest.revision)
         let bytesAfterDeletion = try XCTUnwrap(fileBytes())
@@ -1273,7 +1273,7 @@ final class ProfileStoreTests: XCTestCase {
         let retainedDeletedDraft = deletedDraft
 
         XCTAssertThrowsError(try ProfileEditTransaction.save(deletedDraft, store: store)) { error in
-            guard case ProfilesStoreError.unknownProfile("kong-team") = error else {
+            guard case ProfilesStoreError.unknownProfile("sampleorg-team") = error else {
                 return XCTFail("expected the target deletion, got \(error)")
             }
         }
@@ -1321,13 +1321,13 @@ final class ProfileStoreTests: XCTestCase {
         document.profiles[1].views = [view]
         document.profiles[1].badgePolicy = BadgePolicy(includeViewIds: ["mine"], countMode: .default)
         let withViews = try store.applyProfiles(document, expectedRevision: store.revision())
-        let original = try XCTUnwrap(withViews.document.profile(id: "kong-team"))
+        let original = try XCTUnwrap(withViews.document.profile(id: "sampleorg-team"))
 
         let snapshot = try store.updateProfile(
-            id: "kong-team",
+            id: "sampleorg-team",
             draft: ProfileDraft(
-                id: "kong-team",
-                name: "Kong Gateway",
+                id: "sampleorg-team",
+                name: "Demo Gateway",
                 kind: .personal,   // ignored: an edit cannot change the kind
                 icon: "bolt",
                 accent: "#0f0",
@@ -1336,8 +1336,8 @@ final class ProfileStoreTests: XCTestCase {
             expectedRevision: withViews.revision
         )
 
-        let edited = try XCTUnwrap(snapshot.document.profile(id: "kong-team"))
-        XCTAssertEqual(edited.name, "Kong Gateway")
+        let edited = try XCTUnwrap(snapshot.document.profile(id: "sampleorg-team"))
+        XCTAssertEqual(edited.name, "Demo Gateway")
         XCTAssertEqual(edited.icon, "bolt")
         XCTAssertEqual(edited.accent, "#0f0")
         XCTAssertEqual(edited.notificationMode, .focusMute)
@@ -1349,8 +1349,8 @@ final class ProfileStoreTests: XCTestCase {
 
         // Persistence, not just the returned snapshot: a store that never saw this instance reads
         // the edit back from the file.
-        let reopened = self.store().snapshot().document.profile(id: "kong-team")
-        XCTAssertEqual(reopened?.name, "Kong Gateway")
+        let reopened = self.store().snapshot().document.profile(id: "sampleorg-team")
+        XCTAssertEqual(reopened?.name, "Demo Gateway")
         XCTAssertEqual(reopened?.views, original.views)
     }
 
@@ -1360,8 +1360,8 @@ final class ProfileStoreTests: XCTestCase {
 
         XCTAssertThrowsError(
             try store.updateProfile(
-                id: "kong-team",
-                draft: ProfileDraft(id: "kong-team", name: "Kong Gateway", kind: .team),
+                id: "sampleorg-team",
+                draft: ProfileDraft(id: "sampleorg-team", name: "Demo Gateway", kind: .team),
                 expectedRevision: before.revision - 1
             )
         ) { error in
@@ -1378,8 +1378,8 @@ final class ProfileStoreTests: XCTestCase {
 
         XCTAssertThrowsError(
             try store.updateProfile(
-                id: "kong-team",
-                draft: ProfileDraft(id: "kong-team", name: "Personal", kind: .team),
+                id: "sampleorg-team",
+                draft: ProfileDraft(id: "sampleorg-team", name: "Personal", kind: .team),
                 expectedRevision: before.revision
             )
         ) { error in
@@ -1396,7 +1396,7 @@ final class ProfileStoreTests: XCTestCase {
     func testEditViolationsIgnoreTheProfileBeingEdited() throws {
         let store = try seededStore()
         let profiles = store.snapshot().document.profiles
-        let target = try XCTUnwrap(profiles.first { $0.id == "kong-team" })
+        let target = try XCTUnwrap(profiles.first { $0.id == "sampleorg-team" })
 
         let unchanged = ProfileDraft(id: target.id, name: target.name, kind: target.kind)
         XCTAssertEqual(unchanged.editViolations(against: profiles), [])
@@ -1412,20 +1412,20 @@ final class ProfileStoreTests: XCTestCase {
         let legacy = ProfilesDocument(
             activeProfileID: "one",
             profiles: [
-                Profile(id: "one", name: "Kong", kind: .personal, accent: "#111"),
-                Profile(id: "two", name: "Kong", kind: .personal, accent: "#222"),
+                Profile(id: "one", name: "SampleOrg", kind: .personal, accent: "#111"),
+                Profile(id: "two", name: "SampleOrg", kind: .personal, accent: "#222"),
             ]
         )
         let seeded = try store.applyProfiles(legacy, expectedRevision: 0)
 
         let snapshot = try store.updateProfile(
             id: "two",
-            draft: ProfileDraft(id: "two", name: "Kong", kind: .personal, accent: "#0f0"),
+            draft: ProfileDraft(id: "two", name: "SampleOrg", kind: .personal, accent: "#0f0"),
             expectedRevision: seeded.revision
         )
 
         XCTAssertEqual(snapshot.document.profile(id: "two")?.accent, "#0f0")
-        XCTAssertEqual(snapshot.document.profile(id: "one")?.name, "Kong")
+        XCTAssertEqual(snapshot.document.profile(id: "one")?.name, "SampleOrg")
     }
 
     /// The row an edit changes comes from the id the store was asked to edit, so a draft carrying
@@ -1479,10 +1479,10 @@ final class ProfileStoreTests: XCTestCase {
     /// identical names and nobody can tell them apart.
     func testImportRenamesWhenOnlyTheNameCollides() throws {
         let store = try seededStore()
-        let source = try XCTUnwrap(store.snapshot().document.profile(id: "kong-team"))
+        let source = try XCTUnwrap(store.snapshot().document.profile(id: "sampleorg-team"))
         var renamed = source
-        renamed.id = "kong-team-copy"
-        renamed.name = "Kong team"
+        renamed.id = "sampleorg-team-copy"
+        renamed.name = "SampleOrg team"
         let package = ProfileStore.Package(
             schemaVersion: ProfileStore.Package.currentVersion,
             exportedAt: now,
@@ -1492,15 +1492,15 @@ final class ProfileStoreTests: XCTestCase {
 
         let result = try store.importProfile(try ProfilesCodec.encode(package))
 
-        XCTAssertEqual(result.importedID, "kong-team-copy", "the id was free, so it keeps it")
+        XCTAssertEqual(result.importedID, "sampleorg-team-copy", "the id was free, so it keeps it")
         XCTAssertEqual(
-            result.snapshot.document.profile(id: "kong-team-copy")?.name,
-            "Kong team (2)",
+            result.snapshot.document.profile(id: "sampleorg-team-copy")?.name,
+            "SampleOrg team (2)",
             "the name was taken, so it is made unique"
         )
         XCTAssertEqual(
-            result.snapshot.document.profile(id: "kong-team")?.name,
-            "Kong team",
+            result.snapshot.document.profile(id: "sampleorg-team")?.name,
+            "SampleOrg team",
             "the existing profile keeps its name"
         )
     }
@@ -1521,7 +1521,7 @@ final class ProfileStoreTests: XCTestCase {
                     icon: "tray",
                     kind: .search,
                     scope: .teamImported,
-                    source: SavedViewSource(query: "is:open org:kong"),
+                    source: SavedViewSource(query: "is:open org:sampleorg"),
                     display: ViewDisplay(pinned: true),
                     refreshPolicy: ViewRefreshPolicy(mode: .background, intervalSeconds: 900, maxItems: 20)
                 ),
@@ -1536,7 +1536,7 @@ final class ProfileStoreTests: XCTestCase {
                 members: [TeamMemberEntry(login: "octocat"), TeamMemberEntry(login: "hubot")],
                 memberOverrides: ["octocat": MemberOverride(displayName: "Octo", slaHours: 8)],
                 githubTeam: GitHubTeamCache(
-                    org: "kong",
+                    org: "sampleorg",
                     slug: "core",
                     lastSyncedAt: now.addingTimeInterval(-600),
                     logins: ["octocat", "hubot"]
@@ -1548,13 +1548,13 @@ final class ProfileStoreTests: XCTestCase {
         )
     }
 
-    private func seededTransactionStore(active: String = "kong-team") throws -> ProfileStore {
+    private func seededTransactionStore(active: String = "sampleorg-team") throws -> ProfileStore {
         let store = store()
         let document = ProfilesDocument(
             activeProfileID: active,
             profiles: [
                 Profile(id: ProfilesDocument.defaultProfileID, name: "Personal", kind: .personal),
-                richProfile(id: "kong-team", name: "Kong team"),
+                richProfile(id: "sampleorg-team", name: "SampleOrg team"),
                 Profile(id: "spare", name: "Spare", kind: .personal),
             ]
         )
@@ -1563,23 +1563,23 @@ final class ProfileStoreTests: XCTestCase {
     }
 
     func testDuplicateCopiesEveryConfiguredFieldAndLeavesTheActivePointerAlone() throws {
-        let store = try seededTransactionStore(active: "kong-team")
+        let store = try seededTransactionStore(active: "sampleorg-team")
         let before = store.snapshot()
-        let source = try XCTUnwrap(before.document.profile(id: "kong-team"))
+        let source = try XCTUnwrap(before.document.profile(id: "sampleorg-team"))
 
-        let result = try store.duplicateProfile(id: "kong-team", expectedRevision: before.revision)
+        let result = try store.duplicateProfile(id: "sampleorg-team", expectedRevision: before.revision)
 
-        XCTAssertEqual(result.duplicatedID, "kong-team-copy")
-        XCTAssertEqual(result.snapshot.activeProfileID, "kong-team", "a copy is never activated unasked")
-        XCTAssertEqual(store.snapshot().activeProfileID, "kong-team")
-        XCTAssertEqual(result.snapshot.document.profiles.map(\.id), ["personal-default", "kong-team", "spare", "kong-team-copy"])
-        XCTAssertEqual(result.snapshot.document.profile(id: "kong-team"), source, "the source is untouched")
+        XCTAssertEqual(result.duplicatedID, "sampleorg-team-copy")
+        XCTAssertEqual(result.snapshot.activeProfileID, "sampleorg-team", "a copy is never activated unasked")
+        XCTAssertEqual(store.snapshot().activeProfileID, "sampleorg-team")
+        XCTAssertEqual(result.snapshot.document.profiles.map(\.id), ["personal-default", "sampleorg-team", "spare", "sampleorg-team-copy"])
+        XCTAssertEqual(result.snapshot.document.profile(id: "sampleorg-team"), source, "the source is untouched")
 
         var landedSource = source
         landedSource.createdAt = nil
         landedSource.updatedAt = nil
-        var copy = try XCTUnwrap(result.snapshot.document.profile(id: "kong-team-copy"))
-        XCTAssertEqual(copy.name, "Kong team copy")
+        var copy = try XCTUnwrap(result.snapshot.document.profile(id: "sampleorg-team-copy"))
+        XCTAssertEqual(copy.name, "SampleOrg team copy")
         XCTAssertEqual(copy.createdAt, now)
         XCTAssertEqual(copy.updatedAt, now)
         copy.id = source.id
@@ -1614,15 +1614,15 @@ final class ProfileStoreTests: XCTestCase {
     func testRepeatedDuplicatesKeepBothIdentifierAndNameUnique() throws {
         let store = try seededTransactionStore()
         let firstSnapshot = store.snapshot()
-        let first = try store.duplicateProfile(id: "kong-team", expectedRevision: firstSnapshot.revision)
-        let second = try store.duplicateProfile(id: "kong-team", expectedRevision: first.snapshot.revision)
-        let fromCopy = try store.duplicateProfile(id: "kong-team-copy", expectedRevision: second.snapshot.revision)
+        let first = try store.duplicateProfile(id: "sampleorg-team", expectedRevision: firstSnapshot.revision)
+        let second = try store.duplicateProfile(id: "sampleorg-team", expectedRevision: first.snapshot.revision)
+        let fromCopy = try store.duplicateProfile(id: "sampleorg-team-copy", expectedRevision: second.snapshot.revision)
 
-        XCTAssertEqual(first.duplicatedID, "kong-team-copy")
-        XCTAssertEqual(second.duplicatedID, "kong-team-copy-2")
-        XCTAssertEqual(second.snapshot.document.profile(id: "kong-team-copy-2")?.name, "Kong team copy (2)")
-        XCTAssertEqual(fromCopy.duplicatedID, "kong-team-copy-copy")
-        XCTAssertEqual(fromCopy.snapshot.document.profile(id: "kong-team-copy-copy")?.name, "Kong team copy copy")
+        XCTAssertEqual(first.duplicatedID, "sampleorg-team-copy")
+        XCTAssertEqual(second.duplicatedID, "sampleorg-team-copy-2")
+        XCTAssertEqual(second.snapshot.document.profile(id: "sampleorg-team-copy-2")?.name, "SampleOrg team copy (2)")
+        XCTAssertEqual(fromCopy.duplicatedID, "sampleorg-team-copy-copy")
+        XCTAssertEqual(fromCopy.snapshot.document.profile(id: "sampleorg-team-copy-copy")?.name, "SampleOrg team copy copy")
         let ids = fromCopy.snapshot.document.profiles.map(\.id)
         let names = fromCopy.snapshot.document.profiles.map(\.name)
         XCTAssertEqual(Set(ids).count, ids.count)
@@ -1664,24 +1664,24 @@ final class ProfileStoreTests: XCTestCase {
     }
 
     func testDeleteInactiveProfileLeavesAHealthyActivePointerAlone() throws {
-        let store = try seededTransactionStore(active: "kong-team")
+        let store = try seededTransactionStore(active: "sampleorg-team")
         let before = store.snapshot()
 
         let deleted = try store.deleteProfile(id: "spare", expectedRevision: before.revision)
 
-        XCTAssertEqual(deleted.activeProfileID, "kong-team")
-        XCTAssertEqual(deleted.document.profiles.map(\.id), ["personal-default", "kong-team"])
+        XCTAssertEqual(deleted.activeProfileID, "sampleorg-team")
+        XCTAssertEqual(deleted.document.profiles.map(\.id), ["personal-default", "sampleorg-team"])
         XCTAssertNil(deleted.document.profile(id: "spare"))
         XCTAssertEqual(store.snapshot(), deleted)
         XCTAssertNotEqual(deleted.revision, before.revision)
-        XCTAssertEqual(deleted.document.profile(id: "kong-team")?.updatedAt, before.document.profile(id: "kong-team")?.updatedAt)
+        XCTAssertEqual(deleted.document.profile(id: "sampleorg-team")?.updatedAt, before.document.profile(id: "sampleorg-team")?.updatedAt)
     }
 
     func testDeletingTheActiveProfileSwitchesToPersonalDefaultInOneWrite() throws {
-        let store = try seededTransactionStore(active: "kong-team")
+        let store = try seededTransactionStore(active: "sampleorg-team")
         let before = store.snapshot()
 
-        let deleted = try store.deleteProfile(id: "kong-team", expectedRevision: before.revision)
+        let deleted = try store.deleteProfile(id: "sampleorg-team", expectedRevision: before.revision)
 
         XCTAssertEqual(deleted.activeProfileID, ProfilesDocument.defaultProfileID)
         XCTAssertEqual(deleted.document.profiles.map(\.id), ["personal-default", "spare"])
@@ -1738,7 +1738,7 @@ final class ProfileStoreTests: XCTestCase {
     }
 
     func testDeleteRefusesTheDefaultUnknownTargetReadOnlyAndStaleRevisionWithoutWriting() throws {
-        let store = try seededTransactionStore(active: "kong-team")
+        let store = try seededTransactionStore(active: "sampleorg-team")
         let before = store.snapshot()
         let bytes = try XCTUnwrap(fileBytes())
 
@@ -1766,7 +1766,7 @@ final class ProfileStoreTests: XCTestCase {
             XCTAssertEqual(expected, before.revision)
             XCTAssertEqual(actual, switched.revision)
         }
-        XCTAssertThrowsError(try store.duplicateProfile(id: "kong-team", expectedRevision: before.revision)) { error in
+        XCTAssertThrowsError(try store.duplicateProfile(id: "sampleorg-team", expectedRevision: before.revision)) { error in
             guard case ProfilesStoreError.revisionConflict(let expected, let actual) = error else {
                 return XCTFail("expected a revision conflict, got \(error)")
             }
@@ -1777,12 +1777,12 @@ final class ProfileStoreTests: XCTestCase {
 
         try Data("not json".utf8).write(to: profilesURL)
         XCTAssertThrowsError(
-            try store.deleteProfile(id: "kong-team", expectedRevision: store.snapshot().revision)
+            try store.deleteProfile(id: "sampleorg-team", expectedRevision: store.snapshot().revision)
         ) { error in
             XCTAssertEqual(error as? ProfilesStoreError, .readOnly)
         }
         XCTAssertThrowsError(
-            try store.duplicateProfile(id: "kong-team", expectedRevision: store.snapshot().revision)
+            try store.duplicateProfile(id: "sampleorg-team", expectedRevision: store.snapshot().revision)
         ) { error in
             XCTAssertEqual(error as? ProfilesStoreError, .readOnly)
         }
@@ -1809,8 +1809,8 @@ final class ProfileStoreTests: XCTestCase {
         let store = try seededStore()
         let before = store.snapshot()
         XCTAssertEqual(before.activeProfileID, "personal-default")
-        var edited = try XCTUnwrap(before.document.profile(id: "kong-team"))
-        edited.name = "Kong Platform"
+        var edited = try XCTUnwrap(before.document.profile(id: "sampleorg-team"))
+        edited.name = "SampleOrg Platform"
         edited.icon = "🛠"
         edited.accent = "#123456"
         edited.views = [
@@ -1827,18 +1827,18 @@ final class ProfileStoreTests: XCTestCase {
 
         let result = try store.applyProfile(
             packageData(for: edited),
-            id: "kong-team",
+            id: "sampleorg-team",
             expectedRevision: before.revision
         )
 
         XCTAssertTrue(result.changed)
         XCTAssertNotEqual(result.snapshot.revision, before.revision, "the write moved the revision")
         XCTAssertEqual(result.snapshot.activeProfileID, "personal-default", "apply never switches")
-        let landed = try XCTUnwrap(result.snapshot.document.profile(id: "kong-team"))
-        XCTAssertEqual(landed.id, "kong-team")
+        let landed = try XCTUnwrap(result.snapshot.document.profile(id: "sampleorg-team"))
+        XCTAssertEqual(landed.id, "sampleorg-team")
         XCTAssertEqual(landed.kind, .team, "kind is identity")
-        XCTAssertEqual(landed.createdAt, before.document.profile(id: "kong-team")?.createdAt)
-        XCTAssertEqual(landed.name, "Kong Platform")
+        XCTAssertEqual(landed.createdAt, before.document.profile(id: "sampleorg-team")?.createdAt)
+        XCTAssertEqual(landed.name, "SampleOrg Platform")
         XCTAssertEqual(landed.icon, "🛠")
         XCTAssertEqual(landed.accent, "#123456")
         XCTAssertEqual(landed.views, edited.views)
@@ -1853,7 +1853,7 @@ final class ProfileStoreTests: XCTestCase {
         )
         // What was written is what a fresh store reads back.
         let reread = ProfileStore(directory: directory, clock: { self.now }).snapshot()
-        XCTAssertEqual(reread.document.profile(id: "kong-team"), landed)
+        XCTAssertEqual(reread.document.profile(id: "sampleorg-team"), landed)
     }
 
     /// A dry run runs the lock, the revision check and the whole validation, then stops: the file
@@ -1863,23 +1863,23 @@ final class ProfileStoreTests: XCTestCase {
         let store = try seededStore()
         let before = store.snapshot()
         let bytesBefore = try XCTUnwrap(fileBytes())
-        var edited = try XCTUnwrap(before.document.profile(id: "kong-team"))
-        edited.name = "Kong Platform"
+        var edited = try XCTUnwrap(before.document.profile(id: "sampleorg-team"))
+        edited.name = "SampleOrg Platform"
 
         let dry = try store.applyProfile(
             packageData(for: edited),
-            id: "kong-team",
+            id: "sampleorg-team",
             expectedRevision: before.revision,
             dryRun: true
         )
         XCTAssertTrue(dry.changed)
         XCTAssertEqual(dry.snapshot.revision, before.revision)
         XCTAssertEqual(try XCTUnwrap(fileBytes()), bytesBefore)
-        XCTAssertEqual(store.snapshot().document.profile(id: "kong-team")?.name, "Kong team")
+        XCTAssertEqual(store.snapshot().document.profile(id: "sampleorg-team")?.name, "SampleOrg team")
 
         let unchangedDry = try store.applyProfile(
-            packageData(for: try XCTUnwrap(before.document.profile(id: "kong-team"))),
-            id: "kong-team",
+            packageData(for: try XCTUnwrap(before.document.profile(id: "sampleorg-team"))),
+            id: "sampleorg-team",
             expectedRevision: before.revision,
             dryRun: true
         )
@@ -1891,11 +1891,11 @@ final class ProfileStoreTests: XCTestCase {
         let store = try seededStore()
         let before = store.snapshot()
         let bytesBefore = try XCTUnwrap(fileBytes())
-        let same = try XCTUnwrap(before.document.profile(id: "kong-team"))
+        let same = try XCTUnwrap(before.document.profile(id: "sampleorg-team"))
 
         let result = try store.applyProfile(
             packageData(for: same),
-            id: "kong-team",
+            id: "sampleorg-team",
             expectedRevision: before.revision
         )
         XCTAssertFalse(result.changed)
@@ -1908,8 +1908,8 @@ final class ProfileStoreTests: XCTestCase {
     func testApplyWithAStaleRevisionConflictsAndLeavesTheFileAlone() throws {
         let store = try seededStore()
         let before = store.snapshot()
-        var edited = try XCTUnwrap(before.document.profile(id: "kong-team"))
-        edited.name = "Kong Platform"
+        var edited = try XCTUnwrap(before.document.profile(id: "sampleorg-team"))
+        edited.name = "SampleOrg Platform"
         let package = try packageData(for: edited)
 
         // Move the file with an unrelated write: the earlier read is now stale.
@@ -1919,7 +1919,7 @@ final class ProfileStoreTests: XCTestCase {
         let bytesBefore = try XCTUnwrap(fileBytes())
 
         XCTAssertThrowsError(
-            try store.applyProfile(package, id: "kong-team", expectedRevision: before.revision)
+            try store.applyProfile(package, id: "sampleorg-team", expectedRevision: before.revision)
         ) { error in
             guard case ProfilesStoreError.revisionConflict(let expected, let actual) = error else {
                 return XCTFail("expected a revision conflict, got \(error)")
@@ -1928,7 +1928,7 @@ final class ProfileStoreTests: XCTestCase {
             XCTAssertEqual(actual, store.revision())
         }
         XCTAssertEqual(try XCTUnwrap(fileBytes()), bytesBefore)
-        XCTAssertEqual(store.snapshot().document.profile(id: "kong-team")?.name, "Kong team")
+        XCTAssertEqual(store.snapshot().document.profile(id: "sampleorg-team")?.name, "SampleOrg team")
     }
 
     /// A package carries the id it was exported from. Applying it to a different id is refused:
@@ -1936,7 +1936,7 @@ final class ProfileStoreTests: XCTestCase {
     func testApplyRefusesAPackageBuiltForAnotherProfile() throws {
         let store = try seededStore()
         let before = store.snapshot()
-        var other = try XCTUnwrap(before.document.profile(id: "kong-team"))
+        var other = try XCTUnwrap(before.document.profile(id: "sampleorg-team"))
         other.name = "Renamed"
 
         XCTAssertThrowsError(
@@ -1951,7 +1951,7 @@ final class ProfileStoreTests: XCTestCase {
             }
             XCTAssertEqual(
                 violations,
-                [.identityMismatch(target: "personal-default", package: "kong-team")]
+                [.identityMismatch(target: "personal-default", package: "sampleorg-team")]
             )
         }
         XCTAssertEqual(store.snapshot().document, before.document)
@@ -1993,14 +1993,14 @@ final class ProfileStoreTests: XCTestCase {
         let store = try seededStore()
         let before = store.snapshot()
         let bytesBefore = try XCTUnwrap(fileBytes())
-        var edited = try XCTUnwrap(before.document.profile(id: "kong-team"))
+        var edited = try XCTUnwrap(before.document.profile(id: "sampleorg-team"))
         edited.name = "Personal" // taken by personal-default
         edited.views = [SavedViewDefinition(id: "ok-view", name: "OK", kind: .search)]
 
         XCTAssertThrowsError(
             try store.applyProfile(
                 packageData(for: edited),
-                id: "kong-team",
+                id: "sampleorg-team",
                 expectedRevision: before.revision
             )
         ) { error in
@@ -2011,11 +2011,11 @@ final class ProfileStoreTests: XCTestCase {
         }
         XCTAssertEqual(try XCTUnwrap(fileBytes()), bytesBefore)
 
-        var unreadable = try XCTUnwrap(before.document.profile(id: "kong-team"))
+        var unreadable = try XCTUnwrap(before.document.profile(id: "sampleorg-team"))
         unreadable.name = "Another"
         let newerSchema = try packageData(for: unreadable, schemaVersion: 3)
         XCTAssertThrowsError(
-            try store.applyProfile(newerSchema, id: "kong-team", expectedRevision: before.revision)
+            try store.applyProfile(newerSchema, id: "sampleorg-team", expectedRevision: before.revision)
         ) { error in
             guard case ProfilesStoreError.importRejected(let violations) = error else {
                 return XCTFail("expected an import rejection, got \(error)")
@@ -2023,7 +2023,7 @@ final class ProfileStoreTests: XCTestCase {
             XCTAssertEqual(violations, [.unsupportedPackageVersion(found: 3)])
         }
         XCTAssertThrowsError(
-            try store.applyProfile(Data("not json".utf8), id: "kong-team", expectedRevision: before.revision)
+            try store.applyProfile(Data("not json".utf8), id: "sampleorg-team", expectedRevision: before.revision)
         ) { error in
             XCTAssertEqual(error as? ProfilesStoreError, .importRejected([.unreadablePackage]))
         }
@@ -2037,7 +2037,7 @@ final class ProfileStoreTests: XCTestCase {
         let store = try seededStore()
         let before = store.snapshot()
         let bytesBefore = try XCTUnwrap(fileBytes())
-        let package = try store.exportPackage(profileID: "kong-team")
+        let package = try store.exportPackage(profileID: "sampleorg-team")
 
         XCTAssertThrowsError(
             try store.importProfile(package, expectedRevision: before.revision &+ 1)
@@ -2048,11 +2048,11 @@ final class ProfileStoreTests: XCTestCase {
             XCTAssertEqual(expected, before.revision &+ 1)
             XCTAssertEqual(actual, before.revision)
         }
-        XCTAssertEqual(store.snapshot().document.profiles.map(\.id), ["personal-default", "kong-team"])
+        XCTAssertEqual(store.snapshot().document.profiles.map(\.id), ["personal-default", "sampleorg-team"])
         XCTAssertEqual(try XCTUnwrap(fileBytes()), bytesBefore)
 
         let accepted = try store.importProfile(package, expectedRevision: before.revision)
-        XCTAssertEqual(accepted.importedID, "kong-team-imported")
+        XCTAssertEqual(accepted.importedID, "sampleorg-team-imported")
         XCTAssertEqual(accepted.replacedRevision, before.revision)
         XCTAssertNotEqual(accepted.snapshot.revision, before.revision)
     }

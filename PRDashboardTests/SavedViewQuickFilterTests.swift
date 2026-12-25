@@ -6,7 +6,7 @@ final class SavedViewQuickFilterTests: XCTestCase {
 
     private func matches(
         _ filter: SavedViewQuickFilter,
-        repository: String = "kong/kong",
+        repository: String = "sampleorg/sampleorg",
         number: Int = 42,
         title: String = "fix: improve the thing",
         authorLogin: String? = "alice",
@@ -106,7 +106,7 @@ final class SavedViewQuickFilterTests: XCTestCase {
     func testTextMatchesTitleAuthorAndAddress() {
         XCTAssertTrue(matches(SavedViewQuickFilter(text: "IMPROVE"), title: "fix: improve the thing"))
         XCTAssertTrue(matches(SavedViewQuickFilter(text: "alice"), authorLogin: "alice"))
-        XCTAssertTrue(matches(SavedViewQuickFilter(text: "kong/kong#42")))
+        XCTAssertTrue(matches(SavedViewQuickFilter(text: "sampleorg/sampleorg#42")))
         XCTAssertFalse(matches(SavedViewQuickFilter(text: "zzz")))
     }
 

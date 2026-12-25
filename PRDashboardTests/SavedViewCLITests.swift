@@ -64,8 +64,8 @@ final class SavedViewCLITests: XCTestCase {
             .milestone(target: "release-3-10", risksOnly: true, format: .table, limit: nil, refresh: false)
         )
         XCTAssertEqual(
-            try parse("milestone", ["Kong/kong:3.10.0", "--refresh"]),
-            .milestone(target: "Kong/kong:3.10.0", risksOnly: false, format: .table, limit: nil, refresh: true)
+            try parse("milestone", ["SampleOrg/sampleorg:3.10.0", "--refresh"]),
+            .milestone(target: "SampleOrg/sampleorg:3.10.0", risksOnly: false, format: .table, limit: nil, refresh: true)
         )
     }
 
@@ -110,9 +110,9 @@ final class SavedViewCLITests: XCTestCase {
     }
 
     func testAnAdHocMilestoneBecomesRepositoryAndTitle() {
-        let request = SavedViewCLI.request(for: try! parse("milestone", ["Kong/kong:3.10.0"]))
+        let request = SavedViewCLI.request(for: try! parse("milestone", ["SampleOrg/sampleorg:3.10.0"]))
         XCTAssertEqual(request.command, "milestone_summary")
-        XCTAssertEqual(request.repository, "Kong/kong")
+        XCTAssertEqual(request.repository, "SampleOrg/sampleorg")
         XCTAssertEqual(request.milestone, "3.10.0")
         XCTAssertNil(request.viewID)
     }
@@ -139,7 +139,7 @@ final class SavedViewCLITests: XCTestCase {
     func testAViewTableShowsStageAndBlockingReasonsOnly() throws {
         let response = LocalAPIResponse.success(viewQuery: queryPayload())
         let text = try SavedViewCLI.render(response, for: try parse("view", ["v"]))
-        XCTAssertTrue(text.contains("Kong/kong#1  blocked  ci_failed  Fix proxy cache race"), text)
+        XCTAssertTrue(text.contains("SampleOrg/sampleorg#1  blocked  ci_failed  Fix proxy cache race"), text)
         XCTAssertFalse(text.contains("awaiting_review"), text)
     }
 
@@ -157,7 +157,7 @@ final class SavedViewCLITests: XCTestCase {
         ## My plate — Standup 2026-12-09
 
         ### Waiting on me (2)
-        - [Kong/kong#1](https://github.com/Kong/kong/pull/1) Needs my review · @alice
+        - [SampleOrg/sampleorg#1](https://github.com/SampleOrg/sampleorg/pull/1) Needs my review · @alice
 
         _Showing 2 of 7._
         """
@@ -184,7 +184,7 @@ final class SavedViewCLITests: XCTestCase {
             for: try parse("view", ["v", "--format", "md"])
         )
         XCTAssertTrue(markdown.hasPrefix("## Mine"), markdown)
-        XCTAssertTrue(markdown.contains("- [Kong/kong#1]"), markdown)
+        XCTAssertTrue(markdown.contains("- [SampleOrg/sampleorg#1]"), markdown)
         // A standup would answer a question nobody asked here.
         XCTAssertFalse(markdown.contains("Standup"), markdown)
         XCTAssertFalse(markdown.contains("Waiting on"), markdown)
@@ -206,18 +206,18 @@ final class SavedViewCLITests: XCTestCase {
     func testGroupByCollectsNonAdjacentRowsIntoOneSection() throws {
         let payload = SavedViewAPIViewQuery(
             view: queryPayload().view, generatedAt: generatedAt,
-            items: [item(repo: "Kong/a"), item(repo: "Kong/b"), item(repo: "Kong/a")],
+            items: [item(repo: "SampleOrg/a"), item(repo: "SampleOrg/b"), item(repo: "SampleOrg/a")],
             viewTotalCount: 3, matchedCount: 3, truncated: false, incompleteSources: []
         )
         let table = try SavedViewCLI.render(
             LocalAPIResponse.success(viewQuery: payload),
             for: try parse("view", ["v", "--group-by", "repo"])
         )
-        XCTAssertEqual(table.components(separatedBy: "[Kong/a]").count - 1, 1, table)
-        XCTAssertEqual(table.components(separatedBy: "[Kong/b]").count - 1, 1, table)
-        let firstA = try XCTUnwrap(table.range(of: "[Kong/a]"))
-        let lastA = try XCTUnwrap(table.range(of: "[Kong/a]", options: .backwards))
-        let b = try XCTUnwrap(table.range(of: "[Kong/b]"))
+        XCTAssertEqual(table.components(separatedBy: "[SampleOrg/a]").count - 1, 1, table)
+        XCTAssertEqual(table.components(separatedBy: "[SampleOrg/b]").count - 1, 1, table)
+        let firstA = try XCTUnwrap(table.range(of: "[SampleOrg/a]"))
+        let lastA = try XCTUnwrap(table.range(of: "[SampleOrg/a]", options: .backwards))
+        let b = try XCTUnwrap(table.range(of: "[SampleOrg/b]"))
         XCTAssertTrue(lastA.lowerBound < b.lowerBound && firstA.lowerBound == lastA.lowerBound, table)
     }
 
@@ -321,8 +321,8 @@ final class SavedViewCLITests: XCTestCase {
             items: [
                 item(),
                 SavedViewAPIItem(
-                    repository: "Kong/kong", number: 2, title: "Needs my review", authorLogin: "bob",
-                    url: URL(string: "https://github.com/Kong/kong/pull/2")!,
+                    repository: "SampleOrg/sampleorg", number: 2, title: "Needs my review", authorLogin: "bob",
+                    url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/2")!,
                     stage: "in_review", primaryActor: "me",
                     blockers: [SavedViewAPIBlocker(
                         kind: "awaiting_review", isBlocking: false, severity: 10, count: nil, since: nil
@@ -346,15 +346,15 @@ final class SavedViewCLITests: XCTestCase {
             ("views", ["list"]),
             ("view", ["v"]),
             ("milestone", ["v"]),
-            ("milestone", ["Kong/kong:3.10.0"]),
+            ("milestone", ["SampleOrg/sampleorg:3.10.0"]),
             ("digest", ["v"]),
             ("query", ["is:open"])
         ]
         for (subcommand, arguments) in commands {
             let command = try parse(subcommand, arguments)
             XCTAssertEqual(
-                SavedViewCLI.request(for: command, profileID: "team-kong").profileID,
-                "team-kong",
+                SavedViewCLI.request(for: command, profileID: "team-sampleorg").profileID,
+                "team-sampleorg",
                 "\(subcommand) \(arguments) lost the profile"
             )
             XCTAssertNil(
@@ -368,14 +368,14 @@ final class SavedViewCLITests: XCTestCase {
     /// flag list and `--profile` is accepted everywhere rather than only where it was remembered.
     func testTheProfileOptionIsStrippedBeforeParsingAndTravelsOnTheRequest() throws {
         let extracted = try SavedViewCLI.extractProfileOption(
-            from: ["v", "--filter", "ci_failed", "--profile", "team-kong", "--refresh"]
+            from: ["v", "--filter", "ci_failed", "--profile", "team-sampleorg", "--refresh"]
         )
 
-        XCTAssertEqual(extracted.profileID, "team-kong")
+        XCTAssertEqual(extracted.profileID, "team-sampleorg")
         XCTAssertEqual(extracted.arguments, ["v", "--filter", "ci_failed", "--refresh"])
 
         let command = try parse("view", extracted.arguments)
-        XCTAssertEqual(SavedViewCLI.request(for: command, profileID: extracted.profileID).profileID, "team-kong")
+        XCTAssertEqual(SavedViewCLI.request(for: command, profileID: extracted.profileID).profileID, "team-sampleorg")
     }
 
     func testTheProfileOptionAcceptsTheEqualsForm() throws {
@@ -392,13 +392,13 @@ final class SavedViewCLITests: XCTestCase {
     }
 
     private func item(
-        repo: String = "Kong/kong",
+        repo: String = "SampleOrg/sampleorg",
         number: Int = 1,
         blockers: [SavedViewAPIBlocker]? = nil
     ) -> SavedViewAPIItem {
         SavedViewAPIItem(
             repository: repo, number: number, title: "Fix proxy cache race", authorLogin: "alice",
-            url: URL(string: "https://github.com/Kong/kong/pull/\(number)")!,
+            url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/\(number)")!,
             stage: "blocked", primaryActor: "me",
             blockers: blockers ?? [
                 SavedViewAPIBlocker(kind: "ci_failed", isBlocking: true, severity: 90, count: 2, since: nil),

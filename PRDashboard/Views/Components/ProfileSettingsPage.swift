@@ -1902,7 +1902,7 @@ struct ProfilesSettingsWorkspace: View {
                             .foregroundStyle(.secondary)
                         ProfileLabeledRow("Organization", required: true) {
                             CandidateField(
-                                prompt: "e.g. Kong",
+                                prompt: "e.g. SampleOrg",
                                 text: Binding(
                                     get: { context.githubTeam?.org ?? "" },
                                     set: { setTeamOrganization($0, context: context) }

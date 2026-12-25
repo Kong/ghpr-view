@@ -860,7 +860,7 @@ struct TeamMembersSettingsPage: View {
                     // projections the milestone editor uses — no keystroke asks GitHub.
                     LabeledContent("Organization") {
                         CandidateField(
-                            prompt: "org (e.g. Kong)",
+                            prompt: "org (e.g. SampleOrg)",
                             text: Binding(
                                 get: { draft.org },
                                 set: { model.setOrg($0) }

@@ -16,15 +16,15 @@ final class ProfileCLITests: XCTestCase {
             .list(json: true)
         )
         XCTAssertEqual(
-            try ProfileCLI.parse(family: "profile", arguments: ["use", "team-kong"]),
-            .use(profileID: "team-kong", expectedRevision: nil, json: false)
+            try ProfileCLI.parse(family: "profile", arguments: ["use", "team-sampleorg"]),
+            .use(profileID: "team-sampleorg", expectedRevision: nil, json: false)
         )
         XCTAssertEqual(
             try ProfileCLI.parse(
                 family: "profile",
-                arguments: ["use", "team-kong", "--revision", "7", "--json"]
+                arguments: ["use", "team-sampleorg", "--revision", "7", "--json"]
             ),
-            .use(profileID: "team-kong", expectedRevision: 7, json: true)
+            .use(profileID: "team-sampleorg", expectedRevision: 7, json: true)
         )
         XCTAssertEqual(
             try ProfileCLI.parse(family: "team", arguments: ["load"]),
@@ -68,14 +68,14 @@ final class ProfileCLITests: XCTestCase {
     /// family goes through `SavedViewCLI` and is covered there; this is the other path.
     func testTheGlobalProfileFlagIsParsedForSnapshotAndPRReads() throws {
         let snapshot = try GHPRCLI.parse(
-            arguments: ["status", "--profile", "team-kong"],
+            arguments: ["status", "--profile", "team-sampleorg"],
             environment: [:]
         )
-        XCTAssertEqual(snapshot.profileID, "team-kong")
+        XCTAssertEqual(snapshot.profileID, "team-sampleorg")
         XCTAssertEqual(snapshot.command, .status, "status and prs are read as a snapshot later")
 
         let pr = try GHPRCLI.parse(
-            arguments: ["pr", "--repo", "Kong/kong", "--number", "7", "--profile=work"],
+            arguments: ["pr", "--repo", "SampleOrg/sampleorg", "--number", "7", "--profile=work"],
             environment: [:]
         )
         XCTAssertEqual(pr.profileID, "work")
@@ -246,11 +246,11 @@ final class ProfileCLITests: XCTestCase {
         XCTAssertEqual(
             try ProfileCLI.parse(
                 family: "profile",
-                arguments: ["apply", "team.ghpr-profile.json", "--id", "team-kong", "--revision", "9"]
+                arguments: ["apply", "team.ghpr-profile.json", "--id", "team-sampleorg", "--revision", "9"]
             ),
             .apply(
                 path: "team.ghpr-profile.json",
-                profileID: "team-kong",
+                profileID: "team-sampleorg",
                 expectedRevision: 9,
                 dryRun: false,
                 json: false
@@ -259,11 +259,11 @@ final class ProfileCLITests: XCTestCase {
         XCTAssertEqual(
             try ProfileCLI.parse(
                 family: "profile",
-                arguments: ["apply", "-", "--dry-run", "--json", "--revision", "9", "--id", "team-kong"]
+                arguments: ["apply", "-", "--dry-run", "--json", "--revision", "9", "--id", "team-sampleorg"]
             ),
             .apply(
                 path: "-",
-                profileID: "team-kong",
+                profileID: "team-sampleorg",
                 expectedRevision: 9,
                 dryRun: true,
                 json: true
@@ -271,12 +271,12 @@ final class ProfileCLITests: XCTestCase {
         )
         // No id means no target; no revision means no answer to "did anything change since the
         // preview?" — neither may be guessed from the active profile or the file.
-        assertUsage(["apply", "p.json", "--id", "team-kong"], family: "profile")
+        assertUsage(["apply", "p.json", "--id", "team-sampleorg"], family: "profile")
         assertUsage(["apply", "p.json", "--revision", "9"], family: "profile")
-        assertUsage(["apply", "--id", "team-kong", "--revision", "9"], family: "profile")
+        assertUsage(["apply", "--id", "team-sampleorg", "--revision", "9"], family: "profile")
         assertUsage(["apply", "p.json", "--id", "", "--revision", "9"], family: "profile")
-        assertUsage(["apply", "p.json", "--id", "team-kong", "--revision", "-1"], family: "profile")
-        assertUsage(["apply", "p.json", "--id", "team-kong", "--revision", "9", "--force"], family: "profile")
+        assertUsage(["apply", "p.json", "--id", "team-sampleorg", "--revision", "-1"], family: "profile")
+        assertUsage(["apply", "p.json", "--id", "team-sampleorg", "--revision", "9", "--force"], family: "profile")
     }
 
     /// The agent's first command is `ghpr profile --help`. It must be a normal help answer (exit
@@ -288,7 +288,7 @@ final class ProfileCLITests: XCTestCase {
             ["profile", "-h"],
             ["profile", "apply", "--help"],
             ["profile", "edit", "--help"],
-            ["profile", "edit", "team-kong", "--help"],
+            ["profile", "edit", "team-sampleorg", "--help"],
             ["profile", "list", "--help"],
             ["team", "--help"],
         ] {
@@ -326,20 +326,20 @@ final class ProfileCLITests: XCTestCase {
         XCTAssertEqual(
             try ProfileCLI.parse(
                 family: "profile",
-                arguments: ["edit", "team-kong", "--name", "--help", "--revision", "7"]
+                arguments: ["edit", "team-sampleorg", "--name", "--help", "--revision", "7"]
             ),
             .edit(
-                profileID: "team-kong", name: "--help", icon: nil, accent: nil,
+                profileID: "team-sampleorg", name: "--help", icon: nil, accent: nil,
                 notificationMode: nil, expectedRevision: 7, json: false
             )
         )
         XCTAssertEqual(
             try ProfileCLI.parse(
                 family: "profile",
-                arguments: ["edit", "team-kong", "--name", "-h"]
+                arguments: ["edit", "team-sampleorg", "--name", "-h"]
             ),
             .edit(
-                profileID: "team-kong", name: "-h", icon: nil, accent: nil,
+                profileID: "team-sampleorg", name: "-h", icon: nil, accent: nil,
                 notificationMode: nil, expectedRevision: nil, json: false
             )
         )
@@ -360,7 +360,7 @@ final class ProfileCLITests: XCTestCase {
             ["--help"],
             ["-h"],
             ["edit", "--help"],
-            ["edit", "team-kong", "--help"],
+            ["edit", "team-sampleorg", "--help"],
             ["use", "--help"],
             ["list", "--help"],
             ["import", "x.json", "--help"],
@@ -380,7 +380,7 @@ final class ProfileCLITests: XCTestCase {
         var stdout = ""
         var stderr = ""
         let code = GHPRCLI.run(
-            arguments: ["profile", "edit", "team-kong", "--name", "--help", "--revision", "7"],
+            arguments: ["profile", "edit", "team-sampleorg", "--name", "--help", "--revision", "7"],
             environment: [
                 LocalSocketPath.environmentVariable:
                     "/tmp/ghpr-no-such-socket-\(UUID().uuidString).sock"
@@ -447,14 +447,14 @@ final class ProfileCLITests: XCTestCase {
         XCTAssertEqual(
             ProfileCLI.request(
                 for: .apply(
-                    path: "x.json", profileID: "team-kong", expectedRevision: 9,
+                    path: "x.json", profileID: "team-sampleorg", expectedRevision: 9,
                     dryRun: false, json: false
                 ),
                 packageText: #"{"schemaVersion":2}"#
             ),
             LocalAPIRequest(
                 command: .profileApply,
-                profileID: "team-kong",
+                profileID: "team-sampleorg",
                 expectedRevision: 9,
                 package: #"{"schemaVersion":2}"#
             )
@@ -462,14 +462,14 @@ final class ProfileCLITests: XCTestCase {
         XCTAssertEqual(
             ProfileCLI.request(
                 for: .apply(
-                    path: "x.json", profileID: "team-kong", expectedRevision: 9,
+                    path: "x.json", profileID: "team-sampleorg", expectedRevision: 9,
                     dryRun: true, json: false
                 ),
                 packageText: #"{"schemaVersion":2}"#
             ),
             LocalAPIRequest(
                 command: .profileApply,
-                profileID: "team-kong",
+                profileID: "team-sampleorg",
                 expectedRevision: 9,
                 package: #"{"schemaVersion":2}"#,
                 dryRun: true
@@ -524,42 +524,42 @@ final class ProfileCLITests: XCTestCase {
         let dryChanged = try ProfileCLI.render(
             .success(profiles: payload(revision: 7), changed: true),
             for: .apply(
-                path: "-", profileID: "team-kong", expectedRevision: 7, dryRun: true, json: false
+                path: "-", profileID: "team-sampleorg", expectedRevision: 7, dryRun: true, json: false
             )
         )
         XCTAssertEqual(
             dryChanged,
-            "Dry run: team-kong is valid, would change (revision 7, expected 7). Nothing written."
+            "Dry run: team-sampleorg is valid, would change (revision 7, expected 7). Nothing written."
         )
         let dryUnchanged = try ProfileCLI.render(
             .success(profiles: payload(revision: 7), changed: false),
             for: .apply(
-                path: "-", profileID: "team-kong", expectedRevision: 7, dryRun: true, json: false
+                path: "-", profileID: "team-sampleorg", expectedRevision: 7, dryRun: true, json: false
             )
         )
         XCTAssertEqual(
             dryUnchanged,
-            "Dry run: team-kong is valid, already matches (revision 7, expected 7). Nothing written."
+            "Dry run: team-sampleorg is valid, already matches (revision 7, expected 7). Nothing written."
         )
         let written = try ProfileCLI.render(
             .success(profiles: payload(revision: 8), changed: true),
             for: .apply(
-                path: "-", profileID: "team-kong", expectedRevision: 7, dryRun: false, json: false
+                path: "-", profileID: "team-sampleorg", expectedRevision: 7, dryRun: false, json: false
             )
         )
-        XCTAssertEqual(written, "Applied team-kong (revision 8).")
+        XCTAssertEqual(written, "Applied team-sampleorg (revision 8).")
         let unchanged = try ProfileCLI.render(
             .success(profiles: payload(revision: 7), changed: false),
             for: .apply(
-                path: "-", profileID: "team-kong", expectedRevision: 7, dryRun: false, json: false
+                path: "-", profileID: "team-sampleorg", expectedRevision: 7, dryRun: false, json: false
             )
         )
-        XCTAssertEqual(unchanged, "team-kong already matches the package (revision 7). Nothing written.")
+        XCTAssertEqual(unchanged, "team-sampleorg already matches the package (revision 7). Nothing written.")
 
         let json = try ProfileCLI.render(
             .success(profiles: payload(revision: 7), changed: false),
             for: .apply(
-                path: "-", profileID: "team-kong", expectedRevision: 7, dryRun: true, json: true
+                path: "-", profileID: "team-sampleorg", expectedRevision: 7, dryRun: true, json: true
             )
         )
         let decoded = try XCTUnwrap(
@@ -573,7 +573,7 @@ final class ProfileCLITests: XCTestCase {
             try ProfileCLI.render(
                 .success(profiles: payload(revision: 7)),
                 for: .apply(
-                    path: "-", profileID: "team-kong", expectedRevision: 7, dryRun: false, json: false
+                    path: "-", profileID: "team-sampleorg", expectedRevision: 7, dryRun: false, json: false
                 )
             )
         ) { error in
@@ -653,7 +653,7 @@ final class ProfileCLITests: XCTestCase {
         XCTAssertEqual(lines[0], "revision 7 · active personal-default · read-write")
         XCTAssertTrue(lines[1].hasPrefix("* personal-default"), lines[1])
         XCTAssertTrue(lines[1].hasSuffix("updated —"), lines[1])
-        XCTAssertTrue(lines[2].hasPrefix("  team-kong"), lines[2])
+        XCTAssertTrue(lines[2].hasPrefix("  team-sampleorg"), lines[2])
         XCTAssertTrue(lines[2].hasSuffix("updated 2026-12-10T09:00:00Z"), lines[2])
     }
 
@@ -683,21 +683,21 @@ final class ProfileCLITests: XCTestCase {
         XCTAssertEqual(unchanged, "personal-default is already active (revision 7). Nothing written.")
 
         let switched = try ProfileCLI.render(
-            .success(profiles: payload(revision: 8, active: "team-kong")),
-            for: .use(profileID: "team-kong", expectedRevision: 7, json: false)
+            .success(profiles: payload(revision: 8, active: "team-sampleorg")),
+            for: .use(profileID: "team-sampleorg", expectedRevision: 7, json: false)
         )
-        XCTAssertEqual(switched, "Now using team-kong (revision 8).")
+        XCTAssertEqual(switched, "Now using team-sampleorg (revision 8).")
     }
 
     func testTeamPrintsTheAppsMarkdownUnchanged() throws {
         let markdown = "## Cards\nactive 4 · blocked unknown\n"
         let response = LocalAPIResponse.success(
-            team: LocalAPITeamPayload(profileID: "team-kong", revision: 12, markdown: markdown)
+            team: LocalAPITeamPayload(profileID: "team-sampleorg", revision: 12, markdown: markdown)
         )
         XCTAssertEqual(try ProfileCLI.render(response, for: .teamLoad(json: false)), markdown)
         let json = try ProfileCLI.render(response, for: .teamBottlenecks(json: true))
         XCTAssertTrue(json.contains(#""revision" : 12"#), json)
-        XCTAssertTrue(json.contains(#""profileID" : "team-kong""#), json)
+        XCTAssertTrue(json.contains(#""profileID" : "team-sampleorg""#), json)
     }
 
     /// The other half of the MCP exact-revision fix: the CLI parses `--revision` from text and sends
@@ -708,11 +708,11 @@ final class ProfileCLITests: XCTestCase {
         for revision: UInt64 in [9_007_199_254_740_993, UInt64.max] {
             let parsed = try ProfileCLI.parse(
                 family: "profile",
-                arguments: ["use", "team-kong", "--revision", "\(revision)"]
+                arguments: ["use", "team-sampleorg", "--revision", "\(revision)"]
             )
             XCTAssertEqual(
                 ProfileCLI.request(for: parsed),
-                LocalAPIRequest(command: .profileUse, profileID: "team-kong", expectedRevision: revision),
+                LocalAPIRequest(command: .profileUse, profileID: "team-sampleorg", expectedRevision: revision),
                 "the parsed pin keeps every digit"
             )
 
@@ -781,8 +781,8 @@ final class ProfileCLITests: XCTestCase {
                     updatedAt: nil
                 ),
                 LocalAPIProfileSummary(
-                    id: "team-kong",
-                    name: "Kong",
+                    id: "team-sampleorg",
+                    name: "SampleOrg",
                     kind: "team",
                     pinnedViewIDs: [],
                     memberCount: 12,

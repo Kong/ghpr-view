@@ -3,7 +3,7 @@ import Foundation
 /// One PR as the menu bar badge sees it. The badge never needs the whole snapshot, only the
 /// three fields that decide whether this PR should be counted.
 struct BadgePR: Equatable, Sendable {
-    /// Stable identity, e.g. `Kong/kong#14201`. Used to count a PR once even when several
+    /// Stable identity, e.g. `SampleOrg/sampleorg#42`. Used to count a PR once even when several
     /// views list it.
     let id: String
     let stage: PRStage

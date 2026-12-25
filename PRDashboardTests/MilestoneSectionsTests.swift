@@ -9,7 +9,7 @@ final class MilestoneSectionsTests: XCTestCase {
 
     private func row(
         _ number: Int,
-        repository: String = "Kong/kong",
+        repository: String = "SampleOrg/sampleorg",
         state: String = "OPEN",
         milestone: String? = "3.10.0",
         evidenceKnown: Bool? = true,
@@ -125,44 +125,44 @@ final class MilestoneSectionsTests: XCTestCase {
 
     func testRepositorySpellingIsNotAnIdentity() {
         let result = MilestoneSections.build(rows: [
-            row(1, repository: "Kong/kong"),
-            row(1, repository: "KONG/Kong")
+            row(1, repository: "SampleOrg/sampleorg"),
+            row(1, repository: "SAMPLEORG/SampleOrg")
         ])
         XCTAssertEqual(result.sections.count, 1)
         XCTAssertEqual(result.sections[0].rows.count, 1)
-        XCTAssertEqual(result.sections[0].repository, "Kong/kong", "the first spelling is the one shown")
+        XCTAssertEqual(result.sections[0].repository, "SampleOrg/sampleorg", "the first spelling is the one shown")
     }
 
     // MARK: - Milestone identity
 
     func testTheSameMilestoneTitleInTwoRepositoriesStaysTwoSections() {
         let result = MilestoneSections.build(rows: [
-            row(1, repository: "Kong/kong"),
-            row(2, repository: "Kong/gateway-operator")
+            row(1, repository: "SampleOrg/sampleorg"),
+            row(2, repository: "SampleOrg/service-operator")
         ])
         XCTAssertEqual(result.sections.count, 2)
         XCTAssertEqual(Set(result.sections.map(\.repository)),
-                       ["Kong/kong", "Kong/gateway-operator"])
+                       ["SampleOrg/sampleorg", "SampleOrg/service-operator"])
     }
 
     func testATrackedMilestoneAndADiscoveredOneAreTheSameSection() {
         let result = MilestoneSections.build(
             rows: [row(1), row(2)],
-            tracked: [.init(repository: "kong/kong", title: "3.10.0", number: 9)]
+            tracked: [.init(repository: "sampleorg/sampleorg", title: "3.10.0", number: 9)]
         )
         XCTAssertEqual(result.sections.count, 1)
         let section = result.sections[0]
         XCTAssertTrue(section.isTracked)
         XCTAssertEqual(section.number, 9)
         XCTAssertEqual(section.rows.map(\.number), [1, 2])
-        XCTAssertEqual(section.id, "milestone:kong/kong#9")
+        XCTAssertEqual(section.id, "milestone:sampleorg/sampleorg#9")
     }
 
     func testATrackedMilestoneWithNoCollectedRowsStillHasASection() {
         let result = MilestoneSections.build(
             rows: [],
-            tracked: [.init(repository: "Kong/kong", title: "3.10.0", number: 9)],
-            progress: ["Kong/kong#9": progress("Kong/kong", "3.10.0", openCount: 12)]
+            tracked: [.init(repository: "SampleOrg/sampleorg", title: "3.10.0", number: 9)],
+            progress: ["SampleOrg/sampleorg#9": progress("SampleOrg/sampleorg", "3.10.0", openCount: 12)]
         )
         XCTAssertEqual(result.sections.count, 1)
         XCTAssertEqual(result.sections[0].openCount, 0)
@@ -174,8 +174,8 @@ final class MilestoneSectionsTests: XCTestCase {
         // collected on either side of the rename belong to one milestone, because the number does.
         let result = MilestoneSections.build(
             rows: [row(1, milestone: "3.10.0"), row(2, milestone: "3.10.0 GA")],
-            tracked: [.init(repository: "Kong/kong", title: "3.10.0", number: 9)],
-            progress: ["Kong/kong#9": progress("Kong/kong", "3.10.0 GA", dueOn: day(5))]
+            tracked: [.init(repository: "SampleOrg/sampleorg", title: "3.10.0", number: 9)],
+            progress: ["SampleOrg/sampleorg#9": progress("SampleOrg/sampleorg", "3.10.0 GA", dueOn: day(5))]
         )
         XCTAssertEqual(result.sections.count, 1)
         XCTAssertEqual(result.sections[0].title, "3.10.0 GA", "the read's title wins over a stale binding")
@@ -185,9 +185,9 @@ final class MilestoneSectionsTests: XCTestCase {
     func testATitleOnlyBindingUsesATitleBasedStableIdentifier() {
         let result = MilestoneSections.build(
             rows: [row(1)],
-            tracked: [.init(repository: "Kong/kong", title: "3.10.0")]
+            tracked: [.init(repository: "SampleOrg/sampleorg", title: "3.10.0")]
         )
-        XCTAssertEqual(result.sections[0].id, "milestone:kong/kong#title:3.10.0")
+        XCTAssertEqual(result.sections[0].id, "milestone:sampleorg/sampleorg#title:3.10.0")
         XCTAssertNil(result.sections[0].number)
     }
 
@@ -195,12 +195,12 @@ final class MilestoneSectionsTests: XCTestCase {
         let result = MilestoneSections.build(
             rows: [row(1)],
             tracked: [
-                .init(repository: "Kong/kong", title: "3.10.0", number: 9),
-                .init(repository: "Kong/kong", title: "3.10.0")
+                .init(repository: "SampleOrg/sampleorg", title: "3.10.0", number: 9),
+                .init(repository: "SampleOrg/sampleorg", title: "3.10.0")
             ]
         )
         XCTAssertEqual(result.sections.count, 1)
-        XCTAssertEqual(result.sections[0].id, "milestone:kong/kong#9", "the number is the identity that survives")
+        XCTAssertEqual(result.sections[0].id, "milestone:sampleorg/sampleorg#9", "the number is the identity that survives")
         XCTAssertEqual(result.sections[0].rows.map(\.number), [1])
         XCTAssertTrue(result.sections[0].isTracked)
     }
@@ -209,8 +209,8 @@ final class MilestoneSectionsTests: XCTestCase {
         let result = MilestoneSections.build(
             rows: [row(1), row(2)],
             tracked: [
-                .init(repository: "Kong/kong", title: "3.10.0", number: 9),
-                .init(repository: "Kong/kong", title: "3.10.0", number: 11)
+                .init(repository: "SampleOrg/sampleorg", title: "3.10.0", number: 9),
+                .init(repository: "SampleOrg/sampleorg", title: "3.10.0", number: 11)
             ]
         )
         XCTAssertEqual(result.sections.count, 2, "two numbers are two milestones; merging them would invent a link")
@@ -223,8 +223,8 @@ final class MilestoneSectionsTests: XCTestCase {
     func testAClosedMilestoneIsLeftOutAndReported() {
         let result = MilestoneSections.build(
             rows: [row(1, milestone: "3.9.0")],
-            tracked: [.init(repository: "Kong/kong", title: "3.9.0", number: 4)],
-            progress: ["Kong/kong#4": progress("Kong/kong", "3.9.0", state: .closed)]
+            tracked: [.init(repository: "SampleOrg/sampleorg", title: "3.9.0", number: 4)],
+            progress: ["SampleOrg/sampleorg#4": progress("SampleOrg/sampleorg", "3.9.0", state: .closed)]
         )
         XCTAssertEqual(result.sections.count, 0)
         XCTAssertEqual(result.excludedClosedMilestones, 1)
@@ -233,8 +233,8 @@ final class MilestoneSectionsTests: XCTestCase {
     func testAnUnreadStateDoesNotCloseAMilestone() {
         let result = MilestoneSections.build(
             rows: [row(1)],
-            tracked: [.init(repository: "Kong/kong", title: "3.10.0", number: 9)],
-            progress: ["Kong/kong#9": progress("Kong/kong", "3.10.0")]
+            tracked: [.init(repository: "SampleOrg/sampleorg", title: "3.10.0", number: 9)],
+            progress: ["SampleOrg/sampleorg#9": progress("SampleOrg/sampleorg", "3.10.0")]
         )
         XCTAssertEqual(result.sections.count, 1, "not read is not closed")
         XCTAssertEqual(result.excludedClosedMilestones, 0)
@@ -280,8 +280,8 @@ final class MilestoneSectionsTests: XCTestCase {
         let due = day(3)
         let result = MilestoneSections.build(
             rows: [],
-            tracked: [.init(repository: "kong/kong", title: "3.10.0", number: 9)],
-            progress: ["Kong/kong#9": progress("Kong/kong", "3.10.0", dueOn: due, openCount: 4, state: .open)]
+            tracked: [.init(repository: "sampleorg/sampleorg", title: "3.10.0", number: 9)],
+            progress: ["SampleOrg/sampleorg#9": progress("SampleOrg/sampleorg", "3.10.0", dueOn: due, openCount: 4, state: .open)]
         )
         XCTAssertEqual(result.sections[0].dueOn, due, "a spelling difference must not lose the reading")
         XCTAssertEqual(result.sections[0].cachedOpenCount, 4)
@@ -290,17 +290,17 @@ final class MilestoneSectionsTests: XCTestCase {
 
     func testTheNewestReadingWinsACaseCollision() {
         let stale = SavedViewMilestoneProgress(
-            repository: "Kong/kong", title: "3.10.0", dueOn: day(9),
+            repository: "SampleOrg/sampleorg", title: "3.10.0", dueOn: day(9),
             state: .open, mergedCount: nil, openCount: 1, fetchedAt: t0
         )
         let fresh = SavedViewMilestoneProgress(
-            repository: "kong/kong", title: "3.10.0", dueOn: day(2),
+            repository: "sampleorg/sampleorg", title: "3.10.0", dueOn: day(2),
             state: .closed, mergedCount: nil, openCount: 2, fetchedAt: day(1)
         )
         let result = MilestoneSections.build(
             rows: [row(1)],
-            tracked: [.init(repository: "kong/kong", title: "3.10.0", number: 9)],
-            progress: ["Kong/kong#9": stale, "kong/kong#9": fresh]
+            tracked: [.init(repository: "sampleorg/sampleorg", title: "3.10.0", number: 9)],
+            progress: ["SampleOrg/sampleorg#9": stale, "sampleorg/sampleorg#9": fresh]
         )
         XCTAssertEqual(result.sections.count, 0, "the newer reading said closed")
         XCTAssertEqual(result.excludedClosedMilestones, 1)
@@ -311,12 +311,12 @@ final class MilestoneSectionsTests: XCTestCase {
         let result = MilestoneSections.build(
             rows: [row(1, milestone: "Release")],
             tracked: [
-                .init(repository: "Kong/kong", title: "Release", number: 9),
-                .init(repository: "Kong/kong", title: "Release", number: 10)
+                .init(repository: "SampleOrg/sampleorg", title: "Release", number: 9),
+                .init(repository: "SampleOrg/sampleorg", title: "Release", number: 10)
             ],
             progress: [
-                "Kong/kong#9": progress("Kong/kong", "Release (old)", state: .closed),
-                "Kong/kong#10": progress("Kong/kong", "Release", openCount: 3, state: .open)
+                "SampleOrg/sampleorg#9": progress("SampleOrg/sampleorg", "Release (old)", state: .closed),
+                "SampleOrg/sampleorg#10": progress("SampleOrg/sampleorg", "Release", openCount: 3, state: .open)
             ]
         )
         XCTAssertEqual(result.sections.count, 1)
@@ -330,8 +330,8 @@ final class MilestoneSectionsTests: XCTestCase {
         let result = MilestoneSections.build(
             rows: [row(1, milestone: "Release")],
             tracked: [
-                .init(repository: "Kong/kong", title: "Release", number: 9),
-                .init(repository: "Kong/kong", title: "Release", number: 10)
+                .init(repository: "SampleOrg/sampleorg", title: "Release", number: 9),
+                .init(repository: "SampleOrg/sampleorg", title: "Release", number: 10)
             ]
         )
         XCTAssertEqual(result.sections.count, 2, "both milestones stay separate")
@@ -343,8 +343,8 @@ final class MilestoneSectionsTests: XCTestCase {
         let result = MilestoneSections.build(
             rows: [row(1, milestone: "Release")],
             progress: [
-                "Kong/kong#9": progress("Kong/kong", "Release", dueOn: day(1), state: .closed),
-                "Kong/kong#10": progress("Kong/kong", "Release", dueOn: day(5), state: .open)
+                "SampleOrg/sampleorg#9": progress("SampleOrg/sampleorg", "Release", dueOn: day(1), state: .closed),
+                "SampleOrg/sampleorg#10": progress("SampleOrg/sampleorg", "Release", dueOn: day(5), state: .open)
             ]
         )
         XCTAssertEqual(result.sections.count, 1)
@@ -364,7 +364,7 @@ final class MilestoneSectionsTests: XCTestCase {
         let result = MilestoneSections.build(
             rows: [row(1)],
             // Keyed with the snapshot's own spelling: identity in the aggregate is normalised.
-            evaluations: ["Kong/kong#1": input],
+            evaluations: ["SampleOrg/sampleorg#1": input],
             isBlocked: { _ in false }
         )
         let member = result.sections[0].rows[0]
@@ -452,10 +452,10 @@ final class MilestoneSectionsTests: XCTestCase {
         let result = MilestoneSections.build(
             rows: [row(1, milestone: "3.10.0 GA"), row(2, milestone: "3.10.0")],
             tracked: [
-                .init(repository: "Kong/kong", title: "3.10.0", number: 9),
-                .init(repository: "Kong/kong", title: "3.10.0")
+                .init(repository: "SampleOrg/sampleorg", title: "3.10.0", number: 9),
+                .init(repository: "SampleOrg/sampleorg", title: "3.10.0")
             ],
-            progress: ["Kong/kong#9": progress("Kong/kong", "3.10.0 GA", dueOn: day(5))]
+            progress: ["SampleOrg/sampleorg#9": progress("SampleOrg/sampleorg", "3.10.0 GA", dueOn: day(5))]
         )
         XCTAssertEqual(result.sections.count, 1, "the numbered and title-only bindings are one milestone")
         XCTAssertEqual(result.sections[0].title, "3.10.0 GA", "the cache's renamed title survives the fold")
@@ -470,11 +470,11 @@ final class MilestoneSectionsTests: XCTestCase {
         let known = row(1, milestone: "3.10.0")
         let ungroupable = row(2, milestone: nil, evidenceKnown: nil)
         let evaluations: [String: SavedViewEvaluationInput] = [
-            "Kong/kong#1": SavedViewEvaluationInput(stageRaw: "ready", actorRaw: "reviewer", blockers: [])
+            "SampleOrg/sampleorg#1": SavedViewEvaluationInput(stageRaw: "ready", actorRaw: "reviewer", blockers: [])
         ]
         let result = MilestoneSections.build(
             rows: [known, ungroupable],
-            tracked: [.init(repository: "Kong/kong", title: "3.10.0", number: 9)],
+            tracked: [.init(repository: "SampleOrg/sampleorg", title: "3.10.0", number: 9)],
             evaluations: evaluations
         )
         XCTAssertEqual(result.unplacedRowCount, 1, "the unread row is unknown, reported as unplaced")
@@ -505,7 +505,7 @@ final class MilestoneSectionsTests: XCTestCase {
         let due = day(10)
         let result = MilestoneSections.build(
             rows: [row(1)],
-            progress: ["Kong/kong#1": progress("Kong/kong", "3.10.0", dueOn: due)]
+            progress: ["SampleOrg/sampleorg#1": progress("SampleOrg/sampleorg", "3.10.0", dueOn: due)]
         )
         XCTAssertEqual(result.sections[0].dueOn, due)
     }
@@ -515,20 +515,20 @@ final class MilestoneSectionsTests: XCTestCase {
     func testSectionsSortByDueThenBlockedThenStableTieBreak() {
         let result = MilestoneSections.build(
             rows: [
-                row(1, repository: "Kong/a", milestone: "later"),
-                row(2, repository: "Kong/b", milestone: "undated"),
-                row(3, repository: "Kong/c", milestone: "soon"),
-                row(4, repository: "Kong/d", milestone: "soon", updatedAt: t0)
+                row(1, repository: "SampleOrg/a", milestone: "later"),
+                row(2, repository: "SampleOrg/b", milestone: "undated"),
+                row(3, repository: "SampleOrg/c", milestone: "soon"),
+                row(4, repository: "SampleOrg/d", milestone: "soon", updatedAt: t0)
             ],
             progress: [
-                "Kong/a#1": progress("Kong/a", "later", dueOn: day(30)),
-                "Kong/c#1": progress("Kong/c", "soon", dueOn: day(2)),
-                "Kong/d#1": progress("Kong/d", "soon", dueOn: day(2))
+                "SampleOrg/a#1": progress("SampleOrg/a", "later", dueOn: day(30)),
+                "SampleOrg/c#1": progress("SampleOrg/c", "soon", dueOn: day(2)),
+                "SampleOrg/d#1": progress("SampleOrg/d", "soon", dueOn: day(2))
             ],
-            isBlocked: { $0.repository == "Kong/d" }
+            isBlocked: { $0.repository == "SampleOrg/d" }
         )
         XCTAssertEqual(result.sections.map(\.title), ["soon", "soon", "later", "undated"])
-        XCTAssertEqual(result.sections.map(\.repository), ["Kong/d", "Kong/c", "Kong/a", "Kong/b"],
+        XCTAssertEqual(result.sections.map(\.repository), ["SampleOrg/d", "SampleOrg/c", "SampleOrg/a", "SampleOrg/b"],
                        "same due date: the blocked section first, then the spelling tie-break")
     }
 

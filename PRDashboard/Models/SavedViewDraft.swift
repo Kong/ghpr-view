@@ -208,7 +208,7 @@ struct SavedViewDraft: Equatable, Sendable {
     /// to, and the identifier itself.
     ///
     /// The repository is compared case-insensitively because filtering compares repository names
-    /// that way — `Kong/Aigw` and `kong/aigw` are the same milestone's home, and retyping the case
+    /// that way — `SampleOrg/Client` and `sampleorg/client` are the same milestone's home, and retyping the case
     /// must not throw away a number that is still correct.
     static func milestoneResolutionKey(repo: String, identifier: String) -> String {
         let trimmedRepo = repo.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

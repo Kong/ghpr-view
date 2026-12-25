@@ -54,8 +54,8 @@ final class SavedViewMCPTests: XCTestCase {
     func testTheDetailToolIsTheOnlyOneWithHeavyFields() throws {
         // Compact items carry reasons, not check names or thread bodies.
         let item = SavedViewAPIItem(
-            repository: "Kong/kong", number: 1, title: "Fix", authorLogin: "alice",
-            url: URL(string: "https://github.com/Kong/kong/pull/1")!,
+            repository: "SampleOrg/sampleorg", number: 1, title: "Fix", authorLogin: "alice",
+            url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/1")!,
             stage: "blocked", primaryActor: "me",
             blockers: [SavedViewAPIBlocker(kind: "ci_failed", isBlocking: true, severity: 90, count: 2, since: nil)],
             updatedAt: Date(timeIntervalSince1970: 0)
@@ -115,7 +115,7 @@ final class SavedViewMCPTests: XCTestCase {
         XCTAssertEqual(try call("search_prs", ["query": .string("is:open")]).command, "prs_search")
         // The detail tool is the same command, scoped to one PR, so its rules are the view's.
         let blockers = try call("get_pr_blockers", [
-            "view_id": .string("v"), "repository": .string("Kong/kong"), "number": .integer(7)
+            "view_id": .string("v"), "repository": .string("SampleOrg/sampleorg"), "number": .integer(7)
         ])
         XCTAssertEqual(blockers.command, "view_query")
         XCTAssertEqual(blockers.detailLevel, "full")
@@ -168,7 +168,7 @@ final class SavedViewMCPTests: XCTestCase {
             SavedViewAPIThread(path: "f\($0).swift", summary: String(repeating: "why ", count: 120), url: nil)
         }
         let request = try! call("get_pr_blockers", [
-            "view_id": .string("v"), "repository": .string("Kong/kong"), "number": .integer(7)
+            "view_id": .string("v"), "repository": .string("SampleOrg/sampleorg"), "number": .integer(7)
         ])
         let response = LocalAPIHandler.response(
             for: request,
@@ -179,8 +179,8 @@ final class SavedViewMCPTests: XCTestCase {
                     view: nil,
                     generatedAt: Date(timeIntervalSince1970: 0),
                     items: [SavedViewAPIItem(
-                        repository: "Kong/kong", number: 7, title: "Fix", authorLogin: "alice",
-                        url: URL(string: "https://github.com/Kong/kong/pull/7")!,
+                        repository: "SampleOrg/sampleorg", number: 7, title: "Fix", authorLogin: "alice",
+                        url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/7")!,
                         stage: "blocked", primaryActor: "me", blockers: [], updatedAt: Date(timeIntervalSince1970: 0),
                         detail: SavedViewAPIPRDetail(
                             checks: SavedViewAPICheckPage(items: checks, total: 60, truncated: true),
@@ -217,7 +217,7 @@ final class SavedViewMCPTests: XCTestCase {
         case "get_milestone_status": return ["view_id": .string("v")]
         case "search_prs": return ["query": .string("is:open")]
         case "get_pr_blockers": return [
-            "view_id": .string("v"), "repository": .string("Kong/kong"), "number": .integer(7)
+            "view_id": .string("v"), "repository": .string("SampleOrg/sampleorg"), "number": .integer(7)
         ]
         case "get_digest": return ["view_id": .string("v"), "template": .string("release")]
         default: return [:]
@@ -251,8 +251,8 @@ final class SavedViewMCPTests: XCTestCase {
         // ignored the target would happily return PR number 1.
         let items = [1, 7, 9].map { number in
             SavedViewAPIItem(
-                repository: "Kong/kong", number: number, title: "Fix \(number)", authorLogin: "alice",
-                url: URL(string: "https://github.com/Kong/kong/pull/\(number)")!,
+                repository: "SampleOrg/sampleorg", number: number, title: "Fix \(number)", authorLogin: "alice",
+                url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/\(number)")!,
                 stage: "blocked", primaryActor: "me",
                 blockers: [SavedViewAPIBlocker(kind: "ci_failed", isBlocking: true, severity: 90, count: 1, since: nil)],
                 updatedAt: Date(timeIntervalSince1970: 0)
@@ -264,7 +264,7 @@ final class SavedViewMCPTests: XCTestCase {
         }
 
         let request = try call("get_pr_blockers", [
-            "view_id": .string("v"), "repository": .string("Kong/kong"), "number": .integer(7)
+            "view_id": .string("v"), "repository": .string("SampleOrg/sampleorg"), "number": .integer(7)
         ])
         let response = LocalAPIHandler.response(
             for: request,
@@ -303,8 +303,8 @@ final class SavedViewMCPTests: XCTestCase {
 
     func testAListProjectionDropsHeavyFields() {
         let withDetail = SavedViewAPIItem(
-            repository: "Kong/kong", number: 1, title: "Fix", authorLogin: "alice",
-            url: URL(string: "https://github.com/Kong/kong/pull/1")!,
+            repository: "SampleOrg/sampleorg", number: 1, title: "Fix", authorLogin: "alice",
+            url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/1")!,
             stage: "blocked", primaryActor: "me", blockers: [], updatedAt: Date(timeIntervalSince1970: 0),
             detail: SavedViewAPIDetailBuilder.detail(
                 checks: [SavedViewAPICheck(name: "c", status: "failure", url: nil)], threads: []
@@ -320,14 +320,14 @@ final class SavedViewMCPTests: XCTestCase {
         // must be an error naming the PR, not an empty list.
         let items = [1, 9].map { number in
             SavedViewAPIItem(
-                repository: "Kong/kong", number: number, title: "Fix", authorLogin: "alice",
-                url: URL(string: "https://github.com/Kong/kong/pull/\(number)")!,
+                repository: "SampleOrg/sampleorg", number: number, title: "Fix", authorLogin: "alice",
+                url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/\(number)")!,
                 stage: "blocked", primaryActor: "me", blockers: [],
                 updatedAt: Date(timeIntervalSince1970: 0)
             )
         }
         let request = try call("get_pr_blockers", [
-            "view_id": .string("v"), "repository": .string("Kong/kong"), "number": .integer(7)
+            "view_id": .string("v"), "repository": .string("SampleOrg/sampleorg"), "number": .integer(7)
         ])
         let provider: SavedViewsProvider = { request, _ in
             guard case .success(let parsed) = SavedViewAPIRequests.query(from: request, surface: .mcp),
@@ -351,7 +351,7 @@ final class SavedViewMCPTests: XCTestCase {
         )
         XCTAssertFalse(response.ok)
         XCTAssertEqual(response.error?.code, "not_found")
-        XCTAssertEqual(response.error?.details?.repository, "Kong/kong")
+        XCTAssertEqual(response.error?.details?.repository, "SampleOrg/sampleorg")
         XCTAssertEqual(response.error?.details?.number, 7)
     }
 }

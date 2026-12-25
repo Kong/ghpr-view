@@ -62,6 +62,9 @@ struct SavedViewEvaluationPR: Equatable, Sendable {
     let updatedAt: Date
     /// Real merge time. Without #18 this is unknown, and unknown is not "just now".
     let mergedAt: Date?
+    /// This row's own CI rollup from the round's read (`SUCCESS`, `FAILURE`, …). Nil when the
+    /// row was read without checks; a view-level gap does not erase a rollup this row carries.
+    var ciStatus: String? = nil
 }
 
 struct SavedViewSearchInput: Equatable, Sendable {

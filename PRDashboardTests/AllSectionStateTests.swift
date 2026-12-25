@@ -183,11 +183,11 @@ final class AllSectionStateTests: XCTestCase {
             pinning: ["blocked-view"],
             evaluations: [
                 BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [
-                    row("kong/gateway", 1), row("kong/gateway", 2)
+                    row("sampleorg/gateway", 1), row("sampleorg/gateway", 2)
                 ]),
-                "blocked-view": evaluation("blocked-view", [row("kong/gateway", 2), row("kong/gateway", 3)]),
+                "blocked-view": evaluation("blocked-view", [row("sampleorg/gateway", 2), row("sampleorg/gateway", 3)]),
                 // In the cache this round, in no All section.
-                "custom-ready": evaluation("custom-ready", [row("kong/gateway", 99)])
+                "custom-ready": evaluation("custom-ready", [row("sampleorg/gateway", 99)])
             ]
         )
 
@@ -198,9 +198,9 @@ final class AllSectionStateTests: XCTestCase {
         XCTAssertFalse(reading.hasSubFilter, "All has no sub-filter, so clicking its number cannot narrow anything")
         XCTAssertEqual(
             reading.countedIdentities,
-            [PullRequestIdentity(repository: "kong/gateway", number: 1),
-             PullRequestIdentity(repository: "kong/gateway", number: 2),
-             PullRequestIdentity(repository: "kong/gateway", number: 3)]
+            [PullRequestIdentity(repository: "sampleorg/gateway", number: 1),
+             PullRequestIdentity(repository: "sampleorg/gateway", number: 2),
+             PullRequestIdentity(repository: "sampleorg/gateway", number: 3)]
         )
     }
 
@@ -209,8 +209,8 @@ final class AllSectionStateTests: XCTestCase {
         let overview = project(
             pinning: ["blocked-view"],
             evaluations: [
-                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 7)]),
-                "blocked-view": evaluation("blocked-view", [row("Kong/Gateway", 7), row("kong/gateway", 8)])
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("sampleorg/gateway", 7)]),
+                "blocked-view": evaluation("blocked-view", [row("SampleOrg/Gateway", 7), row("sampleorg/gateway", 8)])
             ]
         )
 
@@ -223,8 +223,8 @@ final class AllSectionStateTests: XCTestCase {
         let partial = project(
             pinning: ["blocked-view"],
             evaluations: [
-                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 1)]),
-                "blocked-view": evaluation("blocked-view", [row("kong/gateway", 2)], incompleteSources: ["search"])
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("sampleorg/gateway", 1)]),
+                "blocked-view": evaluation("blocked-view", [row("sampleorg/gateway", 2)], incompleteSources: ["search"])
             ]
         )
         let partialReading = AllSlotReading.reading(for: partial)
@@ -235,7 +235,7 @@ final class AllSectionStateTests: XCTestCase {
         let unknown = project(
             pinning: ["blocked-view"],
             evaluations: [
-                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 1)]),
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("sampleorg/gateway", 1)]),
                 "blocked-view": evaluation("blocked-view", [], membershipKnown: false)
             ]
         )
@@ -267,8 +267,8 @@ final class AllSectionStateTests: XCTestCase {
         let complete = project(
             pinning: ["blocked-view"],
             evaluations: [
-                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 1)]),
-                "blocked-view": evaluation("blocked-view", [row("kong/gateway", 2)])
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("sampleorg/gateway", 1)]),
+                "blocked-view": evaluation("blocked-view", [row("sampleorg/gateway", 2)])
             ]
         )
         XCTAssertEqual(allSlotText(complete), "2")
@@ -276,8 +276,8 @@ final class AllSectionStateTests: XCTestCase {
         let partial = project(
             pinning: ["blocked-view"],
             evaluations: [
-                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 1)]),
-                "blocked-view": evaluation("blocked-view", [row("kong/gateway", 2)], incompleteSources: ["search"])
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("sampleorg/gateway", 1)]),
+                "blocked-view": evaluation("blocked-view", [row("sampleorg/gateway", 2)], incompleteSources: ["search"])
             ]
         )
         XCTAssertEqual(allSlotText(partial), "2+")
@@ -285,7 +285,7 @@ final class AllSectionStateTests: XCTestCase {
         let unknown = project(
             pinning: ["blocked-view"],
             evaluations: [
-                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 1)]),
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("sampleorg/gateway", 1)]),
                 "blocked-view": evaluation("blocked-view", [], membershipKnown: false)
             ]
         )
@@ -297,7 +297,7 @@ final class AllSectionStateTests: XCTestCase {
             evaluations: [
                 "blocked-view": evaluation(
                     "blocked-view",
-                    (1...100).map { row("kong/gateway", $0) },
+                    (1...100).map { row("sampleorg/gateway", $0) },
                     incompleteSources: ["search"]
                 )
             ]
@@ -314,9 +314,9 @@ final class AllSectionStateTests: XCTestCase {
             pinning: ["blocked-view"],
             evaluations: [
                 BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [
-                    row("kong/gateway", 1), row("kong/gateway", 2)
+                    row("sampleorg/gateway", 1), row("sampleorg/gateway", 2)
                 ]),
-                "blocked-view": evaluation("blocked-view", [row("kong/gateway", 2), row("kong/gateway", 3)])
+                "blocked-view": evaluation("blocked-view", [row("sampleorg/gateway", 2), row("sampleorg/gateway", 3)])
             ]
         )
 
@@ -335,8 +335,8 @@ final class AllSectionStateTests: XCTestCase {
         let overview = project(
             pinning: ["blocked-view"],
             evaluations: [
-                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 1)]),
-                "blocked-view": evaluation("blocked-view", [row("kong/other", 9)])
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("sampleorg/gateway", 1)]),
+                "blocked-view": evaluation("blocked-view", [row("sampleorg/other", 9)])
             ]
         )
 
@@ -355,7 +355,7 @@ final class AllSectionStateTests: XCTestCase {
         let overview = project(
             pinning: [],
             evaluations: [
-                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 7)])
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("sampleorg/gateway", 7)])
             ]
         )
         let live = pullRequest(number: 7, title: "Refactor the limiter")
@@ -374,7 +374,7 @@ final class AllSectionStateTests: XCTestCase {
         let overview = project(
             pinning: ["blocked-view"],
             evaluations: [
-                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 1)]),
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("sampleorg/gateway", 1)]),
                 "blocked-view": evaluation("blocked-view", [], membershipKnown: false)
             ]
         )
@@ -393,7 +393,7 @@ final class AllSectionStateTests: XCTestCase {
             pinning: [],
             evaluations: [
                 BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [
-                    row("kong/gateway", 7), row("kong/gateway", 8)
+                    row("sampleorg/gateway", 7), row("sampleorg/gateway", 8)
                 ])
             ]
         )
@@ -428,8 +428,8 @@ final class AllSectionStateTests: XCTestCase {
         let overview = project(
             pinning: ["blocked-view"],
             evaluations: [
-                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 1)]),
-                "blocked-view": evaluation("blocked-view", [row("kong/other", 9)], incompleteSources: ["search"])
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("sampleorg/gateway", 1)]),
+                "blocked-view": evaluation("blocked-view", [row("sampleorg/other", 9)], incompleteSources: ["search"])
             ]
         )
 
@@ -450,8 +450,8 @@ final class AllSectionStateTests: XCTestCase {
                 BuiltinViews.milestonesID: evaluation(BuiltinViews.milestonesID, [])
             ],
             milestones: milestoneData([
-                milestoneRow("kong/gateway", 11, title: "Release A"),
-                milestoneRow("kong/gateway", 12, title: "Release B")
+                milestoneRow("sampleorg/gateway", 11, title: "Release A"),
+                milestoneRow("sampleorg/gateway", 12, title: "Release B")
             ])
         )
         XCTAssertEqual(overview.sections.first?.count.total, 2)
@@ -540,9 +540,9 @@ final class AllSectionStateTests: XCTestCase {
             title: title,
             author: "octocat",
             authorAvatarURL: nil,
-            repositoryOwner: "kong",
+            repositoryOwner: "sampleorg",
             repositoryName: "gateway",
-            url: URL(string: "https://github.com/kong/gateway/pull/\(number)")!,
+            url: URL(string: "https://github.com/sampleorg/gateway/pull/\(number)")!,
             state: .open,
             isDraft: false,
             createdAt: updatedAt.addingTimeInterval(-3_600),
@@ -612,8 +612,8 @@ final class AllSectionStateTests: XCTestCase {
         MilestoneViewData(
             sections: [
                 MilestoneSectionViewData(
-                    id: "kong/gateway#next-release",
-                    repository: "kong/gateway",
+                    id: "sampleorg/gateway#next-release",
+                    repository: "sampleorg/gateway",
                     title: "Next release",
                     dueOn: nil,
                     openCount: rows.count,

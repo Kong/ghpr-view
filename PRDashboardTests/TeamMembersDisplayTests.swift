@@ -83,7 +83,7 @@ final class SettingsTeamMembersModelTests: XCTestCase {
                 memberSource: source,
                 members: members.map(TeamMemberEntry.init(login:)),
                 githubTeam: GitHubTeamCache(
-                    org: "Kong",
+                    org: "SampleOrg",
                     slug: "gateway",
                     lastSyncedAt: lastSyncedAt,
                     logins: logins,
@@ -307,7 +307,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
         // nobody in it, so the page must refuse it before the click, not after.
         try seed([profile(id: "team", name: "Gateway", context: TeamContext(
             memberSource: .githubTeam,
-            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway", lastSyncedAt: now, logins: ["ann"])
+            githubTeam: GitHubTeamCache(org: "SampleOrg", slug: "gateway", lastSyncedAt: now, logins: ["ann"])
         ))], active: "team")
         let model = model()
 
@@ -330,13 +330,13 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
         let model = model()
 
         XCTAssertEqual(model.draft?.org, "", "a configuration gap starts with no org to show")
-        model.setOrg("Kong")
+        model.setOrg("SampleOrg")
         model.setSlug("gateway")
         XCTAssertTrue(model.issues.isEmpty)
         XCTAssertTrue(model.save())
 
         let context = store().snapshot().document.profiles.first { $0.id == "team" }?.teamContext
-        XCTAssertEqual(context?.githubTeam?.org, "Kong")
+        XCTAssertEqual(context?.githubTeam?.org, "SampleOrg")
         XCTAssertEqual(context?.githubTeam?.slug, "gateway")
     }
 
@@ -344,7 +344,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
         try seed([profile(id: "team", name: "Gateway", context: TeamContext(
             memberSource: .githubTeam,
             members: [TeamMemberEntry(login: "ann")],
-            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway", lastSyncedAt: now, logins: ["ann", "bob"])
+            githubTeam: GitHubTeamCache(org: "SampleOrg", slug: "gateway", lastSyncedAt: now, logins: ["ann", "bob"])
         ))], active: "team")
         let model = model()
 
@@ -361,7 +361,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
         try seed([profile(id: "team", name: "Gateway", context: TeamContext(
             memberSource: .githubTeam,
             githubTeam: GitHubTeamCache(
-                org: "Kong", slug: "gateway",
+                org: "SampleOrg", slug: "gateway",
                 lastSyncedAt: now.addingTimeInterval(-1800),
                 logins: ["ann", "bob"],
                 lastFailure: TeamSyncFailure(reason: "rate limited", at: now.addingTimeInterval(-60))
@@ -406,7 +406,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
     func testRefreshAsksForTheDraftsTeamAndReportsTheCount() async throws {
         try seed([profile(id: "team", name: "Gateway", context: TeamContext(
             memberSource: .githubTeam,
-            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+            githubTeam: GitHubTeamCache(org: "SampleOrg", slug: "gateway")
         ))], active: "team")
         let model = model()
         var seen: TeamRosterRequest?
@@ -417,7 +417,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
 
         await model.refresh()
 
-        XCTAssertEqual(seen?.org, "Kong", "the fetch is for the team on screen, not a guess")
+        XCTAssertEqual(seen?.org, "SampleOrg", "the fetch is for the team on screen, not a guess")
         XCTAssertEqual(seen?.slug, "gateway")
         XCTAssertEqual(model.message, "Synced 2 members.")
         XCTAssertFalse(model.isRefreshing)
@@ -426,7 +426,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
     func testASyncThatWroteTheRosterRecomputesTeamOps() async throws {
         try seed([profile(id: "team", name: "Gateway", context: TeamContext(
             memberSource: .githubTeam,
-            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+            githubTeam: GitHubTeamCache(org: "SampleOrg", slug: "gateway")
         ))], active: "team")
         let model = model()
         var pushes = 0
@@ -441,7 +441,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
     func testASyncThatWroteNothingDoesNotRecomputeTeamOps() async throws {
         try seed([profile(id: "team", name: "Gateway", context: TeamContext(
             memberSource: .githubTeam,
-            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+            githubTeam: GitHubTeamCache(org: "SampleOrg", slug: "gateway")
         ))], active: "team")
         let model = model()
         var pushes = 0
@@ -457,7 +457,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
     func testASyncFailureThatRecordedItselfRecomputesTeamOps() async throws {
         try seed([profile(id: "team", name: "Gateway", context: TeamContext(
             memberSource: .githubTeam,
-            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+            githubTeam: GitHubTeamCache(org: "SampleOrg", slug: "gateway")
         ))], active: "team")
         let model = model()
         var pushes = 0
@@ -475,7 +475,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
     func testARefusedSyncFailureWritesNothingAndDoesNotRecompute() async throws {
         try seed([profile(id: "team", name: "Gateway", context: TeamContext(
             memberSource: .githubTeam,
-            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+            githubTeam: GitHubTeamCache(org: "SampleOrg", slug: "gateway")
         ))], active: "team")
         let model = model()
         var pushes = 0
@@ -493,11 +493,11 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
         try seed([
             profile(id: "team-a", name: "Team A", context: TeamContext(
                 memberSource: .githubTeam,
-                githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+                githubTeam: GitHubTeamCache(org: "SampleOrg", slug: "gateway")
             )),
             profile(id: "team-b", name: "Team B", context: TeamContext(
                 memberSource: .githubTeam,
-                githubTeam: GitHubTeamCache(org: "Kong", slug: "other")
+                githubTeam: GitHubTeamCache(org: "SampleOrg", slug: "other")
             )),
         ], active: "team-a")
         let model = model()
@@ -546,7 +546,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
     func testTheRefreshRequestIsFrozenAtClickTimeWithTheProfilesRevision() async throws {
         try seed([profile(id: "team", name: "Gateway", context: TeamContext(
             memberSource: .githubTeam,
-            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+            githubTeam: GitHubTeamCache(org: "SampleOrg", slug: "gateway")
         ))], active: "team")
         let model = model()
         var seen: TeamRosterRequest?
@@ -567,7 +567,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
     func testARefreshAnswerLandingOnAMovedFileWritesNothing() async throws {
         try seed([profile(id: "team", name: "Gateway", context: TeamContext(
             memberSource: .githubTeam,
-            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+            githubTeam: GitHubTeamCache(org: "SampleOrg", slug: "gateway")
         ))], active: "team")
         let model = model()
         var recorded: TeamMemberSync.RecordResult?
@@ -605,12 +605,12 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
         try seed([profile(id: "team", name: "Gateway", context: TeamContext(
             memberSource: .githubTeam,
             members: [TeamMemberEntry(login: "carol")],
-            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+            githubTeam: GitHubTeamCache(org: "SampleOrg", slug: "gateway")
         ))], active: "team")
         let store = self.store()
         let recorded = try TeamMemberSync.recordFailure(
             reason: "could not read the team: rate limited",
-            org: "Kong",
+            org: "SampleOrg",
             slug: "gateway",
             at: now,
             store: store,
@@ -704,7 +704,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
     func testASyncKeepsUnsavedEditsAndTheDraftCanStillBeSaved() async throws {
         try seed([profile(id: "team", name: "Gateway", context: TeamContext(
             memberSource: .githubTeam,
-            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+            githubTeam: GitHubTeamCache(org: "SampleOrg", slug: "gateway")
         ))], active: "team")
         let model = model()
         XCTAssertTrue(model.addMember("carol"))
@@ -747,7 +747,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
     func testAWriteThatLandsAfterTheSyncsOwnWriteStillRefusesTheDraft() async throws {
         try seed([profile(id: "team", name: "Gateway", context: TeamContext(
             memberSource: .githubTeam,
-            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+            githubTeam: GitHubTeamCache(org: "SampleOrg", slug: "gateway")
         ))], active: "team")
         let model = model()
         XCTAssertTrue(model.addMember("carol"))
@@ -846,7 +846,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
     func testACleanPageKeepsItsBaseWhenAWriteFollowsTheSyncsOwnWrite() async throws {
         try seed([profile(id: "team", name: "Gateway", context: TeamContext(
             memberSource: .githubTeam,
-            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+            githubTeam: GitHubTeamCache(org: "SampleOrg", slug: "gateway")
         ))], active: "team")
         let model = model()
         XCTAssertFalse(model.hasChanges, "the page is clean: nothing typed, nothing to lose")
@@ -898,7 +898,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
     func testACleanPageDoesNotAdoptARevisionItDidNotWrite() async throws {
         try seed([profile(id: "team", name: "Gateway", context: TeamContext(
             memberSource: .githubTeam,
-            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+            githubTeam: GitHubTeamCache(org: "SampleOrg", slug: "gateway")
         ))], active: "team")
         let model = model()
         let store = self.store()
@@ -925,16 +925,16 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
     func testASaveShowsTheStoredConfigurationAndLeavesNothingUnsaved() throws {
         try seed([profile(id: "team", name: "Gateway", context: TeamContext(
             memberSource: .githubTeam,
-            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+            githubTeam: GitHubTeamCache(org: "SampleOrg", slug: "gateway")
         ))], active: "team")
         let model = model()
-        model.setOrg("  Kong  ")
+        model.setOrg("  SampleOrg  ")
         XCTAssertTrue(model.hasChanges)
 
         XCTAssertTrue(model.save())
 
         XCTAssertEqual(model.message, "Saved.")
-        XCTAssertEqual(model.draft?.org, "Kong", "the page shows what the file holds, not what was typed")
+        XCTAssertEqual(model.draft?.org, "SampleOrg", "the page shows what the file holds, not what was typed")
         XCTAssertEqual(model.draft?.slug, "gateway")
         XCTAssertFalse(model.hasChanges, "a save that just landed is not an unsaved edit")
     }
@@ -972,7 +972,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
     func testAFailureThatRecordedItselfStillLetsTheDraftBeSaved() async throws {
         try seed([profile(id: "team", name: "Gateway", context: TeamContext(
             memberSource: .githubTeam,
-            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+            githubTeam: GitHubTeamCache(org: "SampleOrg", slug: "gateway")
         ))], active: "team")
         let model = model()
         XCTAssertTrue(model.addMember("carol"))
@@ -1006,7 +1006,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
     func testAFailureTheTeamGuardRefusedLeavesTheSaveBaseAlone() async throws {
         try seed([profile(id: "team", name: "Gateway", context: TeamContext(
             memberSource: .githubTeam,
-            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+            githubTeam: GitHubTeamCache(org: "SampleOrg", slug: "gateway")
         ))], active: "team")
         let model = model()
         XCTAssertTrue(model.addMember("carol"))
@@ -1040,7 +1040,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
         try seed([profile(id: "team", name: "Gateway", context: TeamContext(
             memberSource: .githubTeam,
             members: [TeamMemberEntry(login: "ann")],
-            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+            githubTeam: GitHubTeamCache(org: "SampleOrg", slug: "gateway")
         ))], active: "team")
         let model = model()
         let started = expectation(description: "the read is out")
@@ -1068,7 +1068,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
     func testAnAnswerThatArrivesAfterADiscardDoesNotPutTheBaseBack() async throws {
         try seed([profile(id: "team", name: "Gateway", context: TeamContext(
             memberSource: .githubTeam,
-            githubTeam: GitHubTeamCache(org: "Kong", slug: "gateway")
+            githubTeam: GitHubTeamCache(org: "SampleOrg", slug: "gateway")
         ))], active: "team")
         let model = model()
         XCTAssertTrue(model.addMember("carol"))
@@ -1123,7 +1123,7 @@ final class SettingsTeamMembersEditingTests: XCTestCase {
             profile(id: "team-a", name: "Gateway", context: TeamContext(
                 memberSource: .githubTeam,
                 githubTeam: GitHubTeamCache(
-                    org: "Kong",
+                    org: "SampleOrg",
                     slug: "gateway",
                     lastSyncedAt: now,
                     logins: ["ann"]

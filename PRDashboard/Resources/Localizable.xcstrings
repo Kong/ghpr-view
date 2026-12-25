@@ -3514,12 +3514,12 @@
         }
       }
     },
-    "org (e.g. Kong)": {
+    "org (e.g. SampleOrg)": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "组织（例如 Kong）"
+            "value": "组织（例如 SampleOrg）"
           }
         }
       }
@@ -3544,12 +3544,12 @@
         }
       }
     },
-    "repository (e.g. kong)": {
+    "repository (e.g. sample-repo)": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "仓库（例如 kong）"
+            "value": "仓库（例如 sample-repo）"
           }
         }
       }
@@ -5574,12 +5574,12 @@
         }
       }
     },
-    "e.g. Kong": {
+    "e.g. SampleOrg": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "例如 Kong"
+            "value": "例如 SampleOrg"
           }
         }
       }
@@ -5614,12 +5614,12 @@
         }
       }
     },
-    "e.g. kong": {
+    "e.g. sampleorg": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "例如 kong"
+            "value": "例如 sampleorg"
           }
         }
       }
@@ -6630,6 +6630,356 @@
           "stringUnit": {
             "state": "translated",
             "value": "Claude Code、Codex、VS Code、OpenCode、Pi、OMP 以及更多。任何能运行 ghpr CLI 的 Coding Agent 都可以使用。"
+          }
+        }
+      }
+    },
+    "Command Palette": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令面板"
+          }
+        }
+      }
+    },
+    "Command Palette…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令面板…"
+          }
+        }
+      }
+    },
+    "Search views, milestones, or cached pull requests": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索视图、里程碑或缓存的 PR"
+          }
+        }
+      }
+    },
+    "↑↓ move": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "↑↓ 选择"
+          }
+        }
+      }
+    },
+    "⏎ open": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "⏎ 打开"
+          }
+        }
+      }
+    },
+    "esc close": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "esc 关闭"
+          }
+        }
+      }
+    },
+    "v view · ms milestone · @author ci:fail": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "v 视图 · ms 里程碑 · @author ci:fail"
+          }
+        }
+      }
+    },
+    "Type v <name> for a view, ms <milestone> for progress, or @author ci:fail to filter cached rows.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入 v <名称> 查找视图，ms <里程碑> 查看进度，或输入 @作者 ci:fail 筛选已缓存的 PR。"
+          }
+        }
+      }
+    },
+    "This profile has no views.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前 Profile 没有视图。"
+          }
+        }
+      }
+    },
+    "No view matches “%@”.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有匹配“%@”的视图。"
+          }
+        }
+      }
+    },
+    "No milestone matches “%@”.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有匹配“%@”的里程碑。"
+          }
+        }
+      }
+    },
+    "No milestone data cached yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未缓存里程碑数据。"
+          }
+        }
+      }
+    },
+    "No cached round yet. Open the panel or refresh to collect pull requests.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有缓存的轮次。打开面板或刷新以采集 PR。"
+          }
+        }
+      }
+    },
+    "No cached pull requests match.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有匹配的已缓存 PR。"
+          }
+        }
+      }
+    },
+    "Progress unknown": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "进度未知"
+          }
+        }
+      }
+    },
+    "Blocked unknown": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "阻塞数未知"
+          }
+        }
+      }
+    },
+    "No progress to show": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无可显示的进度"
+          }
+        }
+      }
+    },
+    "%lld%% · %lld merged / %lld total": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld%% · 已合入 %lld / 共 %lld"
+          }
+        }
+      }
+    },
+    "%lld open tracked": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跟踪 %lld 个开放项"
+          }
+        }
+      }
+    },
+    "%lld open on GitHub": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub 上 %lld 个开放项"
+          }
+        }
+      }
+    },
+    "%lld blocked": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个阻塞"
+          }
+        }
+      }
+    },
+    "blocked: ": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "阻塞："
+          }
+        }
+      }
+    },
+    "Built-in": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内置"
+          }
+        }
+      }
+    },
+    "Search": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索"
+          }
+        }
+      }
+    },
+    "Milestone": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "里程碑"
+          }
+        }
+      }
+    },
+    "@ needs a login, for example @octocat": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "@ 后需要 GitHub 用户名，例如 @octocat"
+          }
+        }
+      }
+    },
+    "Only one @author can be used at a time.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一次只能使用一个 @作者。"
+          }
+        }
+      }
+    },
+    "ci: accepts fail, pass or pending.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ci: 只接受 fail、pass 或 pending。"
+          }
+        }
+      }
+    },
+    "stage: needs a value.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "stage: 需要一个值。"
+          }
+        }
+      }
+    },
+    "This link belongs to another profile. Open Settings for the active profile and try again; nothing was changed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此链接属于另一个 Profile。请在当前激活 Profile 的 Settings 中重试；未做任何更改。"
+          }
+        }
+      }
+    },
+    "That profile no longer exists, so the imported view was not opened.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该 Profile 已不存在，因此未打开导入的视图。"
+          }
+        }
+      }
+    },
+    "Finish or cancel the view you are editing before importing another one.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先完成或取消正在编辑的视图，再导入新的视图。"
+          }
+        }
+      }
+    },
+    "Milestone: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Milestone：%@"
+          }
+        }
+      }
+    },
+    "Show All Milestones": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示全部 Milestone"
+          }
+        }
+      }
+    },
+    "The Milestones view is hidden.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Milestones 视图已隐藏。"
           }
         }
       }

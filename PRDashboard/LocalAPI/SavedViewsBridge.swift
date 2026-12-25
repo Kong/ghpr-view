@@ -294,7 +294,8 @@ enum SavedViewsBridge {
                     blockers: evaluation?.blockers ?? [],
                     updatedAt: pr.updatedAt,
                     // The snapshot does carry a real merge time; a state string cannot prove recency.
-                    mergedAt: pr.mergedAt
+                    mergedAt: pr.mergedAt,
+                    ciStatus: pr.ciStatus
                 ))
             }
             return result

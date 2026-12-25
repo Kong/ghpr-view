@@ -171,13 +171,13 @@ final class SavedViewUIStateTests: XCTestCase {
         var state = SavedViewUIState()
         state.setFilter(SavedViewQuickFilter(text: "a"), for: "alpha", in: profile)
         state.setFilter(SavedViewQuickFilter(text: "b"), for: "beta", in: profile)
-        state.setScrollAnchor(SavedViewRowRef(repository: "k/kong", number: 1), for: "alpha", in: profile)
-        state.setPinOrder(SavedViewPinOrder(pinned: [SavedViewRowRef(repository: "k/kong", number: 2)]), for: "beta", in: profile)
+        state.setScrollAnchor(SavedViewRowRef(repository: "k/sampleorg", number: 1), for: "alpha", in: profile)
+        state.setPinOrder(SavedViewPinOrder(pinned: [SavedViewRowRef(repository: "k/sampleorg", number: 2)]), for: "beta", in: profile)
 
         state.pruneViewsDeletedFromCatalog(keeping: ["alpha"], in: profile)
 
         XCTAssertEqual(state.filter(for: "alpha", in: profile).text, "a")
-        XCTAssertEqual(state.scrollAnchor(for: "alpha", in: profile), SavedViewRowRef(repository: "k/kong", number: 1))
+        XCTAssertEqual(state.scrollAnchor(for: "alpha", in: profile), SavedViewRowRef(repository: "k/sampleorg", number: 1))
         XCTAssertEqual(state.filter(for: "beta", in: profile), SavedViewQuickFilter())
         XCTAssertTrue(state.pinOrder(for: "beta", in: profile).isEmpty)
     }
@@ -302,8 +302,8 @@ final class SavedViewUIStateTests: XCTestCase {
         let legacy = LegacyV1Document(
             selectedBySurface: ["menuBar": "alpha", "workspace": "beta"],
             filterByView: ["alpha": SavedViewQuickFilter(text: "ci")],
-            pinOrderByView: ["beta": SavedViewPinOrder(pinned: [SavedViewRowRef(repository: "k/kong", number: 4)])],
-            scrollAnchorByView: ["beta": SavedViewRowRef(repository: "k/kong", number: 9)]
+            pinOrderByView: ["beta": SavedViewPinOrder(pinned: [SavedViewRowRef(repository: "k/sampleorg", number: 4)])],
+            scrollAnchorByView: ["beta": SavedViewRowRef(repository: "k/sampleorg", number: 9)]
         )
         let state = try JSONDecoder().decode(SavedViewUIState.self, from: JSONEncoder().encode(legacy))
 
@@ -335,7 +335,7 @@ final class SavedViewUIStateTests: XCTestCase {
         var state = SavedViewUIState()
         state.select("alpha", on: .menuBar, for: "team-a")
         state.setFilter(SavedViewQuickFilter(text: "a"), for: "alpha", in: "team-a")
-        state.setScrollAnchor(SavedViewRowRef(repository: "k/kong", number: 1), for: "alpha", in: "team-a")
+        state.setScrollAnchor(SavedViewRowRef(repository: "k/sampleorg", number: 1), for: "alpha", in: "team-a")
 
         state.select("beta", on: .workspace, for: "team-b")
         state.setFilter(SavedViewQuickFilter(text: "b"), for: "beta", in: "team-b")
@@ -388,13 +388,13 @@ final class SavedViewUIStateTests: XCTestCase {
         )
         state.setPinOrder(
             SavedViewPinOrder(pinned: [
-                SavedViewRowRef(repository: "k/kong", number: 12),
-                SavedViewRowRef(repository: "k/kong", number: 3),
+                SavedViewRowRef(repository: "k/sampleorg", number: 12),
+                SavedViewRowRef(repository: "k/sampleorg", number: 3),
             ]),
             for: "alpha",
             in: profile
         )
-        state.setScrollAnchor(SavedViewRowRef(repository: "k/kong", number: 3), for: "alpha", in: profile)
+        state.setScrollAnchor(SavedViewRowRef(repository: "k/sampleorg", number: 3), for: "alpha", in: profile)
 
         let data = try JSONEncoder().encode(state)
         let decoded = try JSONDecoder().decode(SavedViewUIState.self, from: data)
@@ -422,12 +422,12 @@ final class SavedViewUIStateTests: XCTestCase {
     // MARK: - Row references
 
     func testARowReferenceParsesTheIdentifierFormUsedByAnchorsAndPins() {
-        XCTAssertEqual(SavedViewRowRef(identifier: "kong/kong#123"), SavedViewRowRef(repository: "kong/kong", number: 123))
-        XCTAssertEqual(SavedViewRowRef(repository: "kong/kong", number: 123).identifier, "kong/kong#123")
-        XCTAssertNil(SavedViewRowRef(identifier: "kong/kong"))
-        XCTAssertNil(SavedViewRowRef(identifier: "kong/kong#0"))
+        XCTAssertEqual(SavedViewRowRef(identifier: "sampleorg/sampleorg#123"), SavedViewRowRef(repository: "sampleorg/sampleorg", number: 123))
+        XCTAssertEqual(SavedViewRowRef(repository: "sampleorg/sampleorg", number: 123).identifier, "sampleorg/sampleorg#123")
+        XCTAssertNil(SavedViewRowRef(identifier: "sampleorg/sampleorg"))
+        XCTAssertNil(SavedViewRowRef(identifier: "sampleorg/sampleorg#0"))
         XCTAssertNil(SavedViewRowRef(identifier: "#12"))
-        XCTAssertNil(SavedViewRowRef(identifier: "kong/kong#abc"))
+        XCTAssertNil(SavedViewRowRef(identifier: "sampleorg/sampleorg#abc"))
     }
 
     func testRowReferencesSortByRepositoryThenNumerically() {

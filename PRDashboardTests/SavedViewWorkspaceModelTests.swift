@@ -50,7 +50,7 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
         model.setTeamOpsRound(SavedViewWorkspaceModel.TeamOpsRound(
             profileID: "team",
             teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")]),
-            allPRs: [PRSnapshot(repo: "kong/kong", number: 1), PRSnapshot(repo: "kong/kong", number: 2)],
+            allPRs: [PRSnapshot(repo: "sampleorg/sampleorg", number: 1), PRSnapshot(repo: "sampleorg/sampleorg", number: 2)],
             openSetComplete: true,
             rules: BlockerRules(),
             syncOutcome: .notAttempted,
@@ -73,7 +73,7 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
         model.setTeamOpsRound(SavedViewWorkspaceModel.TeamOpsRound(
             profileID: "team",
             teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")]),
-            allPRs: [PRSnapshot(repo: "kong/kong", number: 1)],
+            allPRs: [PRSnapshot(repo: "sampleorg/sampleorg", number: 1)],
             openSetComplete: true,
             rules: BlockerRules(),
             syncOutcome: .notAttempted,
@@ -111,7 +111,7 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
         model.setTeamOpsRound(SavedViewWorkspaceModel.TeamOpsRound(
             profileID: "team",
             teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")]),
-            allPRs: [PRSnapshot(repo: "kong/kong", number: 1)],
+            allPRs: [PRSnapshot(repo: "sampleorg/sampleorg", number: 1)],
             openSetComplete: true,
             rules: BlockerRules(),
             syncOutcome: .notAttempted,
@@ -268,11 +268,11 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
             lastSyncedAt: Date(timeIntervalSince1970: 1_700_000_500),
             prs: prs.map { number in
                 SavedViewEvaluationPR(
-                    repository: "kong/kong",
+                    repository: "sampleorg/sampleorg",
                     number: number,
                     title: "PR \(number)",
                     authorLogin: "alice",
-                    url: URL(string: "https://github.com/kong/kong/pull/\(number)")!,
+                    url: URL(string: "https://github.com/sampleorg/sampleorg/pull/\(number)")!,
                     stageRaw: PRStage.inReview.rawValue,
                     actorRaw: NextActor.reviewer.rawValue,
                     blockers: blockersAt.contains(number)
@@ -293,7 +293,7 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
     }
 
     private func ref(_ number: Int) -> SavedViewRowRef {
-        SavedViewRowRef(repository: "kong/kong", number: number)
+        SavedViewRowRef(repository: "sampleorg/sampleorg", number: number)
     }
 
     // MARK: - The three columns
@@ -447,6 +447,102 @@ final class SavedViewWorkspaceModelTests: XCTestCase {
 
         model.setTeamOpsRound(nil)
         XCTAssertNil(model.teamOpsSetup)
+    }
+
+    /// The Command Palette filters cached rows with the same quick filter the workspace draws
+    /// with, so the row it hands over always opens a detail in the view that owns the hit.
+    func testPaletteRowOpensADetailInTheOwningViewWithTheQuickFilterApplied() {
+        let (model, coordinator, controller) = makeModel()
+        let views = [definition("alpha"), definition("beta")]
+        let alphaEvaluation = evaluation("alpha", prs: [1, 2])
+        let betaEvaluation = evaluation("beta", prs: [1, 2])
+        coordinator.update(
+            views: views,
+            evaluation: round([alphaEvaluation, betaEvaluation]),
+            load: .received
+        )
+        controller.setFilter(SavedViewQuickFilter(text: "2"), for: "alpha")
+
+        let filters = Dictionary(
+            uniqueKeysWithValues: views.map { ($0.id, controller.filter(for: $0.id)) }
+        )
+        let input = SavedViewPaletteInput(
+            views: views,
+            evaluations: ["alpha": alphaEvaluation, "beta": betaEvaluation],
+            filters: filters
+        )
+        let result = SavedViewCommandPalette.resolve("PR 1", input: input)
+        XCTAssertEqual(result.entries.count, 1)
+        guard case .openPR(let viewID, let repository, let number) = result.entries.first?.action else {
+            return XCTFail("expected a PR result, got \(String(describing: result.entries.first?.action))")
+        }
+        XCTAssertEqual(viewID, "beta", "alpha's quick filter hides #1, so beta owns the hit")
+
+        // The real wiring: the palette's action opens a detail through the workspace model.
+        let opened = SavedViewRowRef(repository: repository, number: number)
+        model.selectWorkspace(viewID)
+        model.open(opened, in: viewID)
+        XCTAssertEqual(model.columns(for: viewID)?.detail?.ref, opened)
+
+        model.open(opened, in: "alpha")
+        XCTAssertNil(
+            model.columns(for: "alpha")?.detail,
+            "alpha hides #1 behind its quick filter — the reason the palette did not hand it alpha"
+        )
+    }
+
+    /// A palette `ms` hit on a cached-only milestone narrows the aggregate to that section; any
+    /// other view selection clears the focus again.
+    func testMilestoneSectionFocusNarrowsTheAggregateAndClearsOnAnotherView() {
+        let (model, _, _) = makeModel()
+        let first = MilestoneSectionViewData(
+            id: "milestone:sampleorg/sampleorg#1", repository: "SampleOrg/sampleorg", title: "1.0", dueOn: nil,
+            openCount: 1, cachedOpenCount: nil, rows: [], isTracked: true
+        )
+        let second = MilestoneSectionViewData(
+            id: "milestone:sampleorg/sampleorg#2", repository: "SampleOrg/sampleorg", title: "2.0", dueOn: nil,
+            openCount: 0, cachedOpenCount: nil, rows: [], isTracked: false
+        )
+        model.setMilestones(
+            MilestoneViewData(
+                sections: [first, second],
+                unplacedRowCount: 0,
+                droppedTrackedMilestones: 0,
+                excludedClosedMilestones: 0
+            ),
+            profileID: "profile-a"
+        )
+        XCTAssertEqual(model.milestones(for: BuiltinViews.milestonesID)?.sections.map(\.id), [first.id, second.id])
+
+        model.focusMilestoneSection(sectionID: second.id, title: second.title)
+        XCTAssertEqual(model.milestones(for: BuiltinViews.milestonesID)?.sections.map(\.id), [second.id])
+        XCTAssertEqual(
+            model.milestoneSectionFocus,
+            SavedViewWorkspaceModel.MilestoneSectionFocus(sectionID: second.id, title: second.title)
+        )
+        XCTAssertTrue(model.hasMilestoneFilter(for: BuiltinViews.milestonesID))
+
+        model.clearMilestoneSectionFocus()
+        XCTAssertEqual(model.milestones(for: BuiltinViews.milestonesID)?.sections.count, 2)
+        XCTAssertFalse(model.hasMilestoneFilter(for: BuiltinViews.milestonesID))
+
+        model.focusMilestoneSection(sectionID: second.id, title: second.title)
+        model.selectWorkspace("alpha")
+        XCTAssertNil(model.milestoneSectionFocus, "selecting a view starts a fresh landing")
+        XCTAssertEqual(model.milestones(for: BuiltinViews.milestonesID)?.sections.count, 2)
+
+        model.focusMilestoneSection(sectionID: second.id, title: second.title)
+        model.setMilestones(
+            MilestoneViewData(
+                sections: [first, second],
+                unplacedRowCount: 0,
+                droppedTrackedMilestones: 0,
+                excludedClosedMilestones: 0
+            ),
+            profileID: "profile-b"
+        )
+        XCTAssertNil(model.milestoneSectionFocus, "another profile's section must not narrow this profile's aggregate")
+        XCTAssertEqual(model.milestones(for: BuiltinViews.milestonesID)?.sections.map(\.id), [first.id, second.id])
     }
 
 }

@@ -6,8 +6,8 @@ final class NotificationTimelineTests: XCTestCase {
     private func at(_ seconds: Double) -> Date { t0.addingTimeInterval(seconds) }
 
     private let pr = NotificationEventPR(
-        identity: "kong/kong#42",
-        url: URL(string: "https://github.com/Kong/kong/pull/42")!,
+        identity: "sampleorg/sampleorg#42",
+        url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/42")!,
         title: "Fix it",
         author: "alice"
     )
@@ -541,7 +541,7 @@ final class NotificationTimelineTests: XCTestCase {
     ) -> MonitoredPR {
         var pr = MonitoredPR(
             prNodeID: "PR_42",
-            reference: PullRequestReference(owner: "Kong", repo: "ghpr-view", number: 42),
+            reference: PullRequestReference(owner: "SampleOrg", repo: "sample-dashboard", number: 42),
             origins: [.authored],
             lifecycle: .open,
             title: "Fix it",
@@ -566,7 +566,7 @@ final class NotificationTimelineTests: XCTestCase {
             state: state,
             isDraft: false,
             title: "Fix it",
-            url: URL(string: "https://github.com/Kong/ghpr-view/pull/42"),
+            url: URL(string: "https://github.com/SampleOrg/sample-dashboard/pull/42"),
             headOID: "sha1",
             baseRefName: "main",
             headRefName: "fix",
@@ -661,7 +661,7 @@ final class NotificationTimelineTests: XCTestCase {
         let pr = monitoredPR(header: header(state: .merged))
         let facts = NotificationCacheFactsBuilder.facts(prs: [pr])
 
-        XCTAssertEqual(Array(facts.keys), ["kong/ghpr-view#42"])
+        XCTAssertEqual(Array(facts.keys), ["sampleorg/sample-dashboard#42"])
     }
 
 }

@@ -87,6 +87,37 @@ final class SavedViewsAppContext {
             pinnedReadings: menuBarSlots.pinnedViewIDs().map { lastSlotReadings[$0] }
         )
     }
+
+    /// What the Command Palette reads: this profile's views and the round already on screen.
+    /// Nothing here fetches, and an unread round contributes no rows rather than zero rows.
+    func paletteInput(
+        milestoneProgress: [String: SavedViewMilestoneProgress] = [:]
+    ) -> SavedViewPaletteInput {
+        let evaluations = Dictionary(
+            (lastEvaluation?.views ?? []).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        // Each view's stored quick filter travels with the input: the palette offers what the
+        // workspace would actually show, so opening a result always lands on a row with a detail.
+        let filters = Dictionary(
+            views.map { ($0.id, controller.filter(for: $0.id)) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return SavedViewPaletteInput(
+            views: views,
+            evaluations: evaluations,
+            milestones: lastMilestones,
+            filters: filters,
+            milestoneProgress: milestoneProgress
+        )
+    }
+
+    /// Records one view as the active one on both surfaces, so the popover and the workspace
+    /// never disagree about which view the Command Palette just selected.
+    func selectView(_ viewID: String) {
+        controller.select(viewID, on: .menuBar)
+        controller.select(viewID, on: .workspace)
+    }
     private var loadState: SavedViewLoadState = .notYetRequested
     /// The activation rounds are judged against. The app moves this when a profile is activated; a
     /// round that carries an older generation is dropped here rather than reaching either surface.
@@ -451,7 +482,7 @@ enum SavedViewsFixtureMode: String, CaseIterable {
         let unknown = self == .membershipUnknown
         let counts: (merged: Int, open: Int) = self == .zeroOfZero ? (0, 0) : (2, 1)
         let progress = SavedViewMilestoneProgress(
-            repository: "kong/kong",
+            repository: "sampleorg/sampleorg",
             title: "Milestone 1.0",
             mergedCount: counts.merged,
             openCount: counts.open,

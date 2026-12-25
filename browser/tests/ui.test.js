@@ -14,6 +14,8 @@ const {
   isConversationSurface,
   isFilesChangedSurface,
   filesChangedRevisionRef,
+  buildSavedViewImportURL,
+  parseSavedViewImportPage,
   parseGitHubPage,
   semanticTargets
 } = globalThis.GhprUserscript;
@@ -1132,6 +1134,166 @@ test("stays silent when ghpr-view is offline", async () => {
   assert.equal(window.document.getElementById("ghpr-github-root"), null);
   assert.equal(window.document.getElementById("ghpr-header-entry"), null);
   assert.equal(window.document.querySelector("[data-ghpr-managed]"), null);
+
+  app.stop();
+  window.close();
+});
+
+test("offers a prefilled ghpr view link on a GitHub PR search page", async () => {
+  const query = 'is:pr is:open label:"good first issue" author:octocat 中文 a+b & #1';
+  const search = new URLSearchParams({ q: query }).toString();
+  const window = createWindow(`/SampleOrg/sampleorg/pulls?${search}`);
+  const gm = new FakeGM();
+  const app = createGhprApp({ window, document: window.document, gm });
+  await app.start();
+  await app.refresh();
+
+  const links = window.document.querySelectorAll("#ghpr-view-import-entry");
+  assert.equal(links.length, 1);
+  const link = links[0];
+  assert.equal(link.textContent, "Save search as ghpr View");
+  const url = link.getAttribute("href");
+  assert.ok(url.startsWith("ghpr://view/import?source=github-pull-search&repository=SampleOrg%2Fsampleorg&query="));
+  const parsed = new URL(url);
+  assert.equal(parsed.searchParams.get("query"), query);
+
+  app.stop();
+  window.close();
+});
+
+test("offers a milestone-number import link on a GitHub milestone page", async () => {
+  const window = createWindow("/SampleOrg/sampleorg/milestone/42");
+  const gm = new FakeGM();
+  const app = createGhprApp({ window, document: window.document, gm });
+  await app.start();
+  await app.refresh();
+
+  const link = window.document.getElementById("ghpr-view-import-entry");
+  assert.ok(link);
+  assert.equal(link.textContent, "Save milestone as ghpr View");
+  assert.equal(
+    link.getAttribute("href"),
+    "ghpr://view/import?source=github-milestone&repository=SampleOrg%2Fsampleorg&milestone=42"
+  );
+  assert.equal(window.document.querySelectorAll("#ghpr-view-import-entry").length, 1);
+
+  app.stop();
+  window.close();
+});
+
+test("parses only supported GitHub search and milestone URLs", () => {
+  const search = parseSavedViewImportPage({
+    origin: "https://github.com",
+    pathname: "/SampleOrg/sampleorg/pulls",
+    search: `?${new URLSearchParams({ q: "is:pr is:open" }).toString()}`
+  });
+  assert.equal(search.source, "github-pull-search");
+  assert.equal(search.repository, "SampleOrg/sampleorg");
+  assert.equal(search.query, "is:pr is:open");
+  assert.equal(
+    search.url,
+    "ghpr://view/import?source=github-pull-search&repository=SampleOrg%2Fsampleorg&query=is%3Apr%20is%3Aopen"
+  );
+
+  assert.equal(parseSavedViewImportPage({
+    origin: "https://github.com",
+    pathname: "/SampleOrg/sampleorg/pulls",
+    search: ""
+  }), null, "a search page without q has nothing to prefill");
+  assert.equal(parseSavedViewImportPage({
+    origin: "https://github.com",
+    pathname: "/SampleOrg/sampleorg/milestone/0",
+    search: ""
+  }), null);
+  assert.equal(parseSavedViewImportPage({
+    origin: "https://github.com",
+    pathname: "/SampleOrg/sampleorg/milestone/01",
+    search: ""
+  }), null);
+  assert.equal(parseSavedViewImportPage({
+    origin: "https://github.com",
+    pathname: "/SampleOrg/sampleorg/pull/42",
+    search: ""
+  }), null);
+  assert.equal(parseSavedViewImportPage({
+    origin: "https://example.com",
+    pathname: "/SampleOrg/sampleorg/pulls",
+    search: "?q=is%3Apr"
+  }), null);
+  assert.equal(parseSavedViewImportPage({
+    origin: "https://github.com",
+    pathname: "/own%ZZ/repo/pulls",
+    search: "?q=is%3Aopen"
+  }), null, "a malformed percent escape is not a repository and must not throw");
+  assert.equal(parseSavedViewImportPage({
+    origin: "https://github.com",
+    pathname: "/SampleOrg/sampleorg%ZZ/milestone/42",
+    search: ""
+  }), null, "a malformed percent escape on a milestone page is ignored too");
+  assert.equal(parseSavedViewImportPage({
+    origin: "https://github.com",
+    pathname: "/SampleOrg%2Fother/sampleorg/pulls",
+    search: "?q=is%3Aopen"
+  }), null, "a decoded slash does not stay one repository component");
+});
+
+test("buildSavedViewImportURL encodes spaces as %20 and keeps literal plus signs", () => {
+  const url = buildSavedViewImportURL({
+    source: "github-pull-search",
+    repository: "SampleOrg/sampleorg",
+    query: "is:pr label:a+b \"x y\""
+  });
+  assert.equal(url.includes("+"), false, "no form-encoded plus signs in the query string");
+  assert.equal(new URL(url).searchParams.get("query"), "is:pr label:a+b \"x y\"");
+});
+
+test("keeps the existing PR page free of the view import link", async () => {
+  const window = createWindow("/example-org/example-repo/pull/1238/checks");
+  const gm = new FakeGM();
+  const app = createGhprApp({ window, document: window.document, gm });
+  await app.start();
+
+  assert.equal(window.document.getElementById("ghpr-view-import-entry"), null);
+  assert.ok(window.document.getElementById("ghpr-header-entry"));
+
+  app.stop();
+  window.close();
+});
+
+test("updates the view import link across search, milestone, and PR navigation", async () => {
+  const search = new URLSearchParams({ q: "is:pr is:open" }).toString();
+  const window = createWindow(`/SampleOrg/sampleorg/pulls?${search}`);
+  const gm = new FakeGM();
+  const app = createGhprApp({ window, document: window.document, gm });
+  await app.start();
+  await app.refresh();
+
+  let link = window.document.getElementById("ghpr-view-import-entry");
+  assert.ok(link);
+  assert.equal(link.textContent, "Save search as ghpr View");
+
+  window.history.pushState({}, "", "/SampleOrg/sampleorg/milestone/42");
+  await app.refresh();
+  link = window.document.getElementById("ghpr-view-import-entry");
+  assert.equal(window.document.querySelectorAll("#ghpr-view-import-entry").length, 1);
+  assert.equal(link.textContent, "Save milestone as ghpr View");
+  assert.equal(
+    link.getAttribute("href"),
+    "ghpr://view/import?source=github-milestone&repository=SampleOrg%2Fsampleorg&milestone=42"
+  );
+
+  window.history.pushState({}, "", "/SampleOrg/sampleorg/pull/1238/checks");
+  await app.refresh();
+  assert.equal(window.document.getElementById("ghpr-view-import-entry"), null);
+  assert.ok(window.document.getElementById("ghpr-header-entry"));
+
+  window.history.pushState({}, "", `/SampleOrg/sampleorg/pulls?${search}`);
+  await app.refresh();
+  assert.equal(window.document.querySelectorAll("#ghpr-view-import-entry").length, 1);
+
+  window.history.pushState({}, "", "/SampleOrg/sampleorg/actions/runs/12345");
+  await app.refresh();
+  assert.equal(window.document.getElementById("ghpr-view-import-entry"), null);
 
   app.stop();
   window.close();

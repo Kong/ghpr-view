@@ -29,7 +29,7 @@ final class TeamViewsPackageTests: XCTestCase {
             name: name,
             kind: .search,
             scope: scope,
-            source: SavedViewSource(query: "org:Kong is:pr is:open"),
+            source: SavedViewSource(query: "org:SampleOrg is:pr is:open"),
             blockerRules: ViewBlockerRules(staleHours: 24),
             display: ViewDisplay(pinned: pinned, groupBy: .repo, sortBy: .createdAsc),
             refreshPolicy: ViewRefreshPolicy(mode: .background, intervalSeconds: 600, maxItems: 30),
@@ -269,7 +269,7 @@ final class TeamViewsPackageTests: XCTestCase {
 
     func testMilestoneViewWithUnusableBindingIsRejectedInAPackage() throws {
         try assertPackageRejectedForOneBadView(
-            #"{ "id": "bad", "name": "Bad", "kind": "milestone", "source": { "milestone": { "repo": "kong", "title": "3.10" } } }"#
+            #"{ "id": "bad", "name": "Bad", "kind": "milestone", "source": { "milestone": { "repo": "sampleorg", "title": "3.10" } } }"#
         )
     }
 
@@ -303,13 +303,13 @@ final class TeamViewsPackageTests: XCTestCase {
             #"{ "id": "bad", "name": "Bad", "kind": "search", "source": { "query": "is:pr" }, "blockerRules": { "staleHours": "old" } }"#
         )
         try assertPackageRejectedForOneBadView(
-            #"{ "id": "bad", "name": "Bad", "kind": "milestone", "source": { "milestone": { "repo": "kong/kong", "title": "3.10", "number": "7" } } }"#
+            #"{ "id": "bad", "name": "Bad", "kind": "milestone", "source": { "milestone": { "repo": "sampleorg/sampleorg", "title": "3.10", "number": "7" } } }"#
         )
         try assertPackageRejectedForOneBadView(
-            #"{ "id": "bad", "name": "Bad", "kind": "milestone", "source": { "milestone": { "repo": "kong/kong", "title": "3.10", "includeMerged": "yes" } } }"#
+            #"{ "id": "bad", "name": "Bad", "kind": "milestone", "source": { "milestone": { "repo": "sampleorg/sampleorg", "title": "3.10", "includeMerged": "yes" } } }"#
         )
         try assertPackageRejectedForOneBadView(
-            #"{ "id": "bad", "name": "Bad", "kind": "milestone", "source": { "milestone": { "repo": "kong/kong", "title": "3.10", "additionalQuery": 5 } } }"#
+            #"{ "id": "bad", "name": "Bad", "kind": "milestone", "source": { "milestone": { "repo": "sampleorg/sampleorg", "title": "3.10", "additionalQuery": 5 } } }"#
         )
     }
 
@@ -340,10 +340,10 @@ final class TeamViewsPackageTests: XCTestCase {
         // Parsed from JSON text on purpose: a hand-built [String: Any] does not reproduce
         // the NSNumber bridging this rejects.
         try assertPackageRejectedForOneBadView(
-            #"{ "id": "bad", "name": "Bad", "kind": "milestone", "source": { "milestone": { "repo": "kong/kong", "title": "3.10", "number": true } } }"#
+            #"{ "id": "bad", "name": "Bad", "kind": "milestone", "source": { "milestone": { "repo": "sampleorg/sampleorg", "title": "3.10", "number": true } } }"#
         )
         try assertPackageRejectedForOneBadView(
-            #"{ "id": "bad", "name": "Bad", "kind": "milestone", "source": { "milestone": { "repo": "kong/kong", "title": "3.10", "includeMerged": 1 } } }"#
+            #"{ "id": "bad", "name": "Bad", "kind": "milestone", "source": { "milestone": { "repo": "sampleorg/sampleorg", "title": "3.10", "includeMerged": 1 } } }"#
         )
         try assertPackageRejectedForOneBadView(
             #"{ "id": "bad", "name": "Bad", "kind": "search", "source": { "query": "is:pr" }, "display": { "pinToMenuBar": 1 } }"#
@@ -367,19 +367,19 @@ final class TeamViewsPackageTests: XCTestCase {
     func testMilestoneNumberIsCheckedAtTheIntegerBoundaries() throws {
         // Int.max is a valid integer, one past it is not: the value must not wrap to Int.min.
         try assertPackageRejectedForOneBadView(
-            #"{ "id": "bad", "name": "Bad", "kind": "milestone", "source": { "milestone": { "repo": "kong/kong", "title": "3.10", "number": 9223372036854775808 } } }"#,
+            #"{ "id": "bad", "name": "Bad", "kind": "milestone", "source": { "milestone": { "repo": "sampleorg/sampleorg", "title": "3.10", "number": 9223372036854775808 } } }"#,
             violation: .wrongType(field: "source.milestone.number")
         )
 
         try assertPackageRejectedForOneBadView(
-            #"{ "id": "bad", "name": "Bad", "kind": "milestone", "source": { "milestone": { "repo": "kong/kong", "title": "3.10", "number": -9223372036854775809 } } }"#,
+            #"{ "id": "bad", "name": "Bad", "kind": "milestone", "source": { "milestone": { "repo": "sampleorg/sampleorg", "title": "3.10", "number": -9223372036854775809 } } }"#,
             violation: .wrongType(field: "source.milestone.number")
         )
 
         let data = Data("""
         { "version": 1, "views": [
             { "id": "big", "name": "Big", "kind": "milestone",
-              "source": { "milestone": { "repo": "kong/kong", "title": "3.10", "number": 9223372036854775807 } } }
+              "source": { "milestone": { "repo": "sampleorg/sampleorg", "title": "3.10", "number": 9223372036854775807 } } }
         ] }
         """.utf8)
         let target = store()
@@ -392,7 +392,7 @@ final class TeamViewsPackageTests: XCTestCase {
         let data = Data("""
         { "version": 1, "views": [
             { "id": "sled", "name": "Sled", "kind": "milestone",
-              "source": { "milestone": { "repo": "kong/kong", "title": "3.10", "number": 7, "includeMerged": false } },
+              "source": { "milestone": { "repo": "sampleorg/sampleorg", "title": "3.10", "number": 7, "includeMerged": false } },
               "display": { "pinToMenuBar": true },
               "refreshPolicy": { "intervalSeconds": 600, "maxItems": 120 },
               "isHidden": true }
@@ -490,7 +490,7 @@ final class TeamViewsPackageTests: XCTestCase {
         let reloaded = store().load().document
         let imported = try XCTUnwrap(reloaded.view(id: "shared"))
         XCTAssertEqual(imported.scope, .teamImported)
-        XCTAssertEqual(imported.source.query, "org:Kong is:pr is:open")
+        XCTAssertEqual(imported.source.query, "org:SampleOrg is:pr is:open")
         XCTAssertEqual(imported.display.groupBy, .repo)
         XCTAssertEqual(imported.display.sortBy, .createdAsc)
         XCTAssertEqual(imported.blockerRules.staleHours, 24)

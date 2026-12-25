@@ -52,11 +52,11 @@ final class SavedViewsUICoordinatorTests: XCTestCase {
             lastSyncedAt: Date(timeIntervalSince1970: 1_700_000_500),
             prs: prs.map { number in
                 SavedViewEvaluationPR(
-                    repository: "kong/kong",
+                    repository: "sampleorg/sampleorg",
                     number: number,
                     title: "PR \(number)",
                     authorLogin: "alice",
-                    url: URL(string: "https://github.com/kong/kong/pull/\(number)")!,
+                    url: URL(string: "https://github.com/sampleorg/sampleorg/pull/\(number)")!,
                     stageRaw: PRStage.inReview.rawValue,
                     actorRaw: NextActor.reviewer.rawValue,
                     blockers: [],

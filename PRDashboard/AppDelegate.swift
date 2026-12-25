@@ -1,10 +1,12 @@
 import Cocoa
+import Carbon
 import Combine
 import CryptoKit
 import OSLog
 import SwiftUI
 
 private let rosterSyncLogger = Logger(subsystem: "com.prdashboard", category: "TeamRosterSync")
+private let viewImportLogger = Logger(subsystem: "com.prdashboard", category: "SavedViewImport")
 
 @MainActor
 class AppDelegate: NSObject, NSApplicationDelegate {
@@ -101,6 +103,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var extensionPlatformUITestWindow: NSWindow?
     private var jiraClient: JiraAPIClient?
     private var cancellables = Set<AnyCancellable>()
+    private let commandPaletteController = CommandPaletteWindowController()
+    private var commandPaletteHotKey: CommandPaletteHotKey?
+    private var pendingIncomingURLs: [URL] = []
+    private var didCompleteLaunch = false
 
 
 
@@ -120,6 +126,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         #endif
+        installIncomingURLHandler()
         NotificationCenter.default.publisher(for: ProfileStore.didMaterialiseNotification)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
@@ -349,6 +356,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onMarkAllAsRead: { [weak self] in
                 self?.prManager?.markAllAuthoredReviewCommentsRead()
+            },
+            onOpenCommandPalette: { [weak self] in
+                self?.showCommandPalette()
             }
         )
         // The status-item right-click shares the panel's list: one set of items, one active mark,
@@ -570,9 +580,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         updateManager?.start()
 
         configureExtensionPlatformUITestIfRequested(viewModel: viewModel)
+        configureCommandPalette()
+        didCompleteLaunch = true
+        flushPendingIncomingURLs()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        NSAppleEventManager.shared().removeEventHandler(
+            forEventClass: AEEventClass(kInternetEventClass),
+            andEventID: AEEventID(kAEGetURL)
+        )
+        commandPaletteHotKey?.unregister()
+        commandPaletteHotKey = nil
         PRCache.shared.waitForPendingWrites()
         #if GHPR_PROFILE
         let exported = DispatchSemaphore(value: 0)
@@ -801,6 +820,132 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         openSavedViewsWorkspace(viewID: nil)
     }
 
+    // MARK: - Command Palette
+
+    private func configureCommandPalette() {
+        commandPaletteController.model.inputProvider = { [weak self] in
+            guard let self else { return SavedViewPaletteInput(views: [], evaluations: [:]) }
+            return self.savedViewsContext.paletteInput(
+                milestoneProgress: self.savedViewsRuntime.milestoneProgressByMilestoneKey()
+            )
+        }
+        commandPaletteController.model.onAction = { [weak self] action in
+            self?.performCommandPaletteAction(action)
+        }
+        let hotKey = CommandPaletteHotKey()
+        _ = hotKey.register { [weak self] in
+            Task { @MainActor in self?.toggleCommandPalette() }
+        }
+        commandPaletteHotKey = hotKey
+    }
+
+    func toggleCommandPalette() {
+        if commandPaletteController.isVisible {
+            commandPaletteController.hide()
+        } else {
+            showCommandPalette()
+        }
+    }
+
+    func showCommandPalette() {
+        statusBarController?.closeMenu()
+        commandPaletteController.show()
+    }
+
+    /// Performs the palette's chosen item. Selecting a view records it for both surfaces so the
+    /// popover and the workspace show the same view; opening a row also opens its detail column.
+    private func performCommandPaletteAction(_ action: SavedViewPaletteAction) {
+        commandPaletteController.hide()
+        switch action {
+        case .selectView(let viewID):
+            savedViewsContext.selectView(viewID)
+            openSavedViewsWorkspace(viewID: viewID)
+        case .openMilestoneSection(let sectionID, let title):
+            savedViewsContext.selectView(BuiltinViews.milestonesID)
+            openSavedViewsWorkspace(viewID: BuiltinViews.milestonesID)
+            savedViewsContext.workspace.focusMilestoneSection(sectionID: sectionID, title: title)
+        case .openPR(let viewID, let repository, let number):
+            savedViewsContext.selectView(viewID)
+            savedViewsContext.workspace.open(
+                SavedViewRowRef(repository: repository, number: number),
+                in: viewID
+            )
+            openSavedViewsWorkspace(viewID: viewID)
+        }
+    }
+
+    // MARK: - ghpr:// URL routing (browser view import)
+
+    private func installIncomingURLHandler() {
+        NSAppleEventManager.shared().setEventHandler(
+            self,
+            andSelector: #selector(handleGetURLEvent(_:withReplyEvent:)),
+            forEventClass: AEEventClass(kInternetEventClass),
+            andEventID: AEEventID(kAEGetURL)
+        )
+    }
+
+    @objc private func handleGetURLEvent(
+        _ event: NSAppleEventDescriptor,
+        withReplyEvent replyEvent: NSAppleEventDescriptor
+    ) {
+        guard let raw = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
+              let url = URL(string: raw) else {
+            viewImportLogger.error("Ignoring a ghpr URL event with no readable URL")
+            return
+        }
+        guard didCompleteLaunch else {
+            pendingIncomingURLs.append(url)
+            return
+        }
+        handleIncomingURL(url)
+    }
+
+    private func flushPendingIncomingURLs() {
+        let urls = pendingIncomingURLs
+        pendingIncomingURLs.removeAll()
+        for url in urls { handleIncomingURL(url) }
+    }
+
+    /// Routes an incoming `ghpr://` URL. Only `ghpr://view/import` is acted on and only when the
+    /// link passes `SavedViewImportURL.parse`; anything else is logged and ignored, with no window
+    /// opened and no write. A valid link opens a prefilled editor in the active profile; nothing
+    /// is saved until the person presses Save there.
+    @discardableResult
+    func handleIncomingURL(_ url: URL) -> Bool {
+        switch SavedViewImportRouting.request(
+            url,
+            navigation: settingsNavigation,
+            snapshot: profileStore.snapshot()
+        ) {
+        case .requested:
+            guard let viewModel else {
+                // No window can present it; drop the attempt so it cannot replay on a later open.
+                settingsNavigation.cancelPendingViewImport()
+                settingsNavigation.cancelPendingProfileSettingsRoute()
+                viewImportLogger.error("Cannot open view import: the app is not ready")
+                return false
+            }
+            settingsNavigation.profileExists = { [weak self] profileID in
+                guard let self else { return false }
+                return self.profileStore.snapshot().document.profile(id: profileID) != nil
+            }
+            settingsNavigation.activeProfileID = { [weak self] in
+                self?.profileStore.snapshot().document.activeProfileID
+            }
+            // Keep the tab where it is: the route takes the window through its dirty-draft guard
+            // and enters Profiles itself once it lands, and only then is the editor prefilled.
+            openSettingsWindow(viewModel: viewModel, tab: settingsNavigation.tab)
+            return true
+        case .ignored(let error):
+            viewImportLogger.error("Ignored ghpr URL: \(error.localizedDescription, privacy: .public)")
+            return false
+        case .noActiveProfile:
+            viewImportLogger.error("Cannot open view import: the active profile does not exist")
+            return false
+        }
+    }
+
     private func openActivityWindow(digestBatchID: String? = nil) {
         guard let viewModel else { return }
         activityNavigation.digestBatchID = digestBatchID
@@ -915,6 +1060,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         promoteDockIcon()
 
         if settingsWindow == nil {
+            // Apply the requested tab before creating the window. A pending profile route (or a
+            // view import travelling with one) lands inside the new window's `onAppear`; writing
+            // this captured value afterwards would overwrite the tab the route just reached.
+            settingsNavigation.tab = tab
             let settingsView = SettingsView(
                 viewModel: viewModel,
                 onboardingManager: onboardingManager,
@@ -1100,9 +1249,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             window.isReleasedWhenClosed = false
             window.delegate = self
             settingsWindow = window
+        } else {
+            settingsNavigation.tab = tab
         }
 
-        settingsNavigation.tab = tab
         settingsWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -1219,6 +1369,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             profileKind: document.profile(id: document.activeProfileID)?.kind ?? .personal
         )
         if switched {
+            // The palette may still be open on the previous profile's entries; recompute now so
+            // nothing it shows can be chosen against the new profile.
+            commandPaletteController.model.refresh()
             // The badge counts the round on screen, and the activation just cleared that round: it
             // must not keep the previous profile's number until the new one lands.
             statusBarController?.updateSavedViewsBadge(count: savedViewsContext.statusItemBadgeCount)
@@ -1653,6 +1806,7 @@ extension AppDelegate: NSWindowDelegate {
         guard sender === settingsWindow else { return true }
         settingsNavigation.cancelPendingProfileSettingsRoute()
         settingsNavigation.cancelPendingRecommendedViewsApply()
+        settingsNavigation.cancelPendingViewImport()
         let hasProfileWork = settingsNavigation.hasUnsavedProfileWork()
         let hasWorkspaceWork = settingsNavigation.hasUnsavedWorkspaceWork()
         guard hasProfileWork || hasWorkspaceWork else { return true }
@@ -1703,6 +1857,7 @@ extension AppDelegate: NSWindowDelegate {
             // The model outlives a tab switch but not the window: drop it so a reopen re-reads.
             settingsNavigation.cancelPendingProfileSettingsRoute()
             settingsNavigation.cancelPendingRecommendedViewsApply()
+            settingsNavigation.cancelPendingViewImport()
             settingsNavigation.releaseViewsModel()
             settingsNavigation.releaseWindowHandlers()
             settingsWindow = nil

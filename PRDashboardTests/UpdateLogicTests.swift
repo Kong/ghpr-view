@@ -3227,8 +3227,9 @@ final class UpdateLogicTests: XCTestCase {
             onCheckForUpdates: {},
             onMarkAllAsRead: { markAllInvocations += 1 }
         )
-        // Layout: version, separator, Check for Updates, separator, Mark All…, separator, Quit.
-        let markAllIndex = 4
+        // Layout: version, separator, Check for Updates, separator, Command Palette…, separator,
+        // Mark All…, separator, Quit.
+        let markAllIndex = 6
 
         let unread = makePullRequest(
             id: 950,
@@ -3246,7 +3247,7 @@ final class UpdateLogicTests: XCTestCase {
             )
         )
         let enabledMenu = controller.makeContextMenu()
-        XCTAssertEqual(enabledMenu.items.count, 7, "The status menu keeps its existing items and separators")
+        XCTAssertEqual(enabledMenu.items.count, 9, "The status menu keeps its existing items and separators")
         XCTAssertTrue(
             enabledMenu.items[markAllIndex].isEnabled,
             "Authored unread threads must enable the bulk action in the status menu"
@@ -3682,7 +3683,7 @@ final class UpdateLogicTests: XCTestCase {
     /// request that has been taken off it.
     func testPlaceholderDropsACachedMilestoneTheIndexNoLongerReports() {
         var cached = makePullRequest(id: 18002, number: 18002, category: .authored)
-        cached.githubMilestone = GitHubMilestone(title: "aigw-2.4.1")
+        cached.githubMilestone = GitHubMilestone(title: "api-2.4.1")
         cached.milestoneEvidence = .known
 
         let indexed = makeIndexedPR(
@@ -3703,7 +3704,7 @@ final class UpdateLogicTests: XCTestCase {
     /// reports unknown instead of quietly dropping the pull request.
     func testPlaceholderKeepsTheRowUnknownWhenTheMilestoneFieldWasNotAnswered() {
         var cached = makePullRequest(id: 18003, number: 18003, category: .authored)
-        cached.githubMilestone = GitHubMilestone(title: "aigw-2.4.1")
+        cached.githubMilestone = GitHubMilestone(title: "api-2.4.1")
         cached.milestoneEvidence = .known
 
         let indexed = makeIndexedPR(
@@ -3715,7 +3716,7 @@ final class UpdateLogicTests: XCTestCase {
 
         let placeholder = indexed.placeholderPullRequest(using: cached)
 
-        XCTAssertEqual(placeholder.githubMilestone?.title, "aigw-2.4.1", "the old title is still the best label")
+        XCTAssertEqual(placeholder.githubMilestone?.title, "api-2.4.1", "the old title is still the best label")
         XCTAssertEqual(placeholder.milestoneEvidence, .unknown, "but nothing confirmed it this round")
     }
 

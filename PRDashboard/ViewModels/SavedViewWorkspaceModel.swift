@@ -62,6 +62,14 @@ final class SavedViewWorkspaceModel: ObservableObject {
     private var teamOpsRound: TeamOpsRound?
     private var milestoneData: MilestoneViewData = .empty
     private var milestoneProfileID: String = ""
+    /// A milestone section the Command Palette jumped to: the Milestones view shows just this
+    /// section until it is cleared or another view is selected.
+    private(set) var milestoneSectionFocus: MilestoneSectionFocus?
+
+    struct MilestoneSectionFocus: Equatable, Sendable {
+        let sectionID: String
+        let title: String
+    }
     /// Built by the app context from the same evaluation/milestone round as the panel. A provider
     /// keeps the overview current when the shared filter, pin order, or profile changes.
     var allOverviewProvider: (() -> AllOverview?)?
@@ -95,6 +103,11 @@ final class SavedViewWorkspaceModel: ObservableObject {
     /// A profile switch clears them before the new round arrives (`SavedViewsAppContext`), so the
     /// window never shows the previous profile's milestones while the next round is in flight.
     func setMilestones(_ data: MilestoneViewData, profileID: String) {
+        if profileID != milestoneProfileID {
+            // A focus names a section in one profile's round; it must not narrow another profile's
+            // aggregate or show the old profile's section title there.
+            milestoneSectionFocus = nil
+        }
         milestoneData = data
         milestoneProfileID = profileID
         revision &+= 1
@@ -108,10 +121,30 @@ final class SavedViewWorkspaceModel: ObservableObject {
     /// every section's rows. Other views have no sections here and answer `nil`.
     func milestones(for viewID: String) -> MilestoneViewData? {
         guard viewID == BuiltinViews.milestonesID else { return nil }
-        return milestoneData.filtered(
+        let filtered = milestoneData.filtered(
             by: coordinator.filter(for: viewID),
             pinOrder: coordinator.pinOrder(for: viewID)
         )
+        guard let focus = milestoneSectionFocus else { return filtered }
+        return filtered.filteringSections([focus.sectionID])
+    }
+
+    /// Narrows the Milestones view to the section a Command Palette `ms` result named. The
+    /// stored quick filter still applies on top; clearing the focus brings every section back.
+    func focusMilestoneSection(sectionID: String, title: String) {
+        milestoneSectionFocus = MilestoneSectionFocus(sectionID: sectionID, title: title)
+        revision &+= 1
+    }
+
+    func clearMilestoneSectionFocus() {
+        guard milestoneSectionFocus != nil else { return }
+        milestoneSectionFocus = nil
+        revision &+= 1
+    }
+
+    /// True when the Milestones view is narrowed by anything, so its empty state says so.
+    func hasMilestoneFilter(for viewID: String) -> Bool {
+        !coordinator.filter(for: viewID).isEmpty || milestoneSectionFocus != nil
     }
 
     func milestoneFilter(for viewID: String) -> SavedViewQuickFilter {
@@ -194,7 +227,14 @@ final class SavedViewWorkspaceModel: ObservableObject {
     }
 
     /// Select a view for the workspace in the active profile.
-    func selectWorkspace(_ viewID: String?) { coordinator.selectWorkspace(viewID) }
+    func selectWorkspace(_ viewID: String?) {
+        coordinator.selectWorkspace(viewID)
+        // A view selection is a fresh landing: a previous palette focus is not part of it.
+        if milestoneSectionFocus != nil {
+            milestoneSectionFocus = nil
+            revision &+= 1
+        }
+    }
 
     /// Open a row in the third column.
     func open(_ ref: SavedViewRowRef, in viewID: String) {

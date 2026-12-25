@@ -30,7 +30,7 @@ final class SavedViewsTests: XCTestCase {
             id: id,
             name: name,
             kind: .search,
-            source: SavedViewSource(query: "org:Kong is:pr is:open"),
+            source: SavedViewSource(query: "org:SampleOrg is:pr is:open"),
             display: ViewDisplay(pinned: pinned)
         )
     }
@@ -77,7 +77,7 @@ final class SavedViewsTests: XCTestCase {
           "version": 1,
           "views": [
             { "id": "mine", "name": "我的视图", "kind": "search", "source": { "query": "is:pr is:open" } },
-            { "id": "ms", "name": "发版", "kind": "milestone", "source": { "milestone": { "repo": "Kong/kong", "title": "3.10.0" } } }
+            { "id": "ms", "name": "发版", "kind": "milestone", "source": { "milestone": { "repo": "SampleOrg/sampleorg", "title": "3.10.0" } } }
           ]
         }
         """)
@@ -447,16 +447,16 @@ final class SavedViewsTests: XCTestCase {
         XCTAssertEqual(issues.first { $0 == .missingName }?.code, "missing_name")
         XCTAssertFalse(try! XCTUnwrap(issues.first { $0 == .missingName }).message.isEmpty)
 
-        let milestone = SavedViewDraft(name: "发版", kind: .milestone, milestoneRepo: "kong", milestoneIdentifier: "")
+        let milestone = SavedViewDraft(name: "发版", kind: .milestone, milestoneRepo: "sampleorg", milestoneIdentifier: "")
         guard case .invalid(let milestoneIssues) = SavedViewsDraftValidator.validate(milestone, existing: nil) else {
             return XCTFail("expected invalid")
         }
-        XCTAssertTrue(milestoneIssues.contains(.invalidRepo("kong")))
+        XCTAssertTrue(milestoneIssues.contains(.invalidRepo("sampleorg")))
         XCTAssertTrue(milestoneIssues.contains(.missingMilestoneTitle))
     }
 
     func testDraftValidationProducesAStoreableDefinitionWithWarnings() throws {
-        let draft = SavedViewDraft(name: "待认领 外部 PR", kind: .search, query: "org:Kong is:open")
+        let draft = SavedViewDraft(name: "待认领 外部 PR", kind: .search, query: "org:SampleOrg is:open")
         guard case .ok(let definition, let warnings) = SavedViewsDraftValidator.validate(draft, existing: nil) else {
             return XCTFail("expected ok")
         }
@@ -543,11 +543,11 @@ final class SavedViewsTests: XCTestCase {
     ) -> SavedViewEvaluation {
         let prs = (1...max(count, 1)).prefix(count).map { number in
             SavedViewEvaluationPR(
-                repository: "kong/insomnia",
+                repository: "sampleorg/client",
                 number: number,
                 title: "PR \(number)",
                 authorLogin: nil,
-                url: URL(string: "https://github.com/kong/insomnia/pull/\(number)")!,
+                url: URL(string: "https://github.com/sampleorg/client/pull/\(number)")!,
                 stageRaw: "open",
                 actorRaw: "reviewer",
                 blockers: [],
@@ -678,7 +678,7 @@ final class SavedViewsTests: XCTestCase {
         model.beginEdit("custom-1")
 
         XCTAssertEqual(model.editor?.existingID, "custom-1", "the editor edits the view it was asked for")
-        XCTAssertEqual(model.editor?.query, "org:Kong is:pr is:open", "the query comes back with the editor")
+        XCTAssertEqual(model.editor?.query, "org:SampleOrg is:pr is:open", "the query comes back with the editor")
         XCTAssertFalse(model.hasChanges, "opening the editor for an unchanged view is not an edit yet")
     }
 
@@ -711,7 +711,7 @@ final class SavedViewsTests: XCTestCase {
             model.beginNewView(kind: kind)
             model.editor?.name = "Normal \(kind.rawValue)"
             model.editor?.query = "is:pr"
-            model.editor?.milestoneRepo = "Kong/kong"
+            model.editor?.milestoneRepo = "SampleOrg/sampleorg"
             model.editor?.milestoneIdentifier = "Next"
             model.commitEditing()
             XCTAssertNil(model.editor, "a valid \(kind) needs no template label")
@@ -1989,17 +1989,17 @@ final class MilestoneIdentifierTests: XCTestCase {
     }
 
     private func milestoneDefinition(
-        id: String = "release", name: String = "Release", title: String = "aigw-2.4.1", number: Int? = 42
+        id: String = "release", name: String = "Release", title: String = "api-2.4.1", number: Int? = 42
     ) -> SavedViewDefinition {
         SavedViewDefinition(
             id: id, name: name, kind: .milestone,
-            source: SavedViewSource(milestone: MilestoneBinding(repo: "Kong/kong", title: title, number: number))
+            source: SavedViewSource(milestone: MilestoneBinding(repo: "SampleOrg/sampleorg", title: title, number: number))
         )
     }
 
     func testANumberWithNoKnownTitleIsRefused() {
         let draft = SavedViewDraft(
-            name: "Release", kind: .milestone, milestoneRepo: "Kong/kong", milestoneIdentifier: "42"
+            name: "Release", kind: .milestone, milestoneRepo: "SampleOrg/sampleorg", milestoneIdentifier: "42"
         )
 
         guard case .invalid(let issues) = SavedViewsDraftValidator.validate(draft, existing: nil) else {
@@ -2016,14 +2016,14 @@ final class MilestoneIdentifierTests: XCTestCase {
         })
         model.beginNewView(kind: .milestone)
         model.editor?.name = "Release"
-        model.editor?.milestoneRepo = "Kong/kong"
-        model.editor?.milestoneIdentifier = "aigw-2.4.1"
+        model.editor?.milestoneRepo = "SampleOrg/sampleorg"
+        model.editor?.milestoneIdentifier = "api-2.4.1"
 
         model.commitEditing()
 
         XCTAssertNil(model.editor, "a title is the fact filtering compares, so nothing was missing")
         let saved = model.draft.first { $0.id == "release" }
-        XCTAssertEqual(saved?.source.milestone?.title, "aigw-2.4.1")
+        XCTAssertEqual(saved?.source.milestone?.title, "api-2.4.1")
         XCTAssertNil(saved?.source.milestone?.number, "a title alone names no number")
         XCTAssertEqual(lookups, 0)
     }
@@ -2039,14 +2039,14 @@ final class MilestoneIdentifierTests: XCTestCase {
         })
 
         model.beginEdit("release")
-        XCTAssertEqual(model.editor?.milestoneIdentifier, "aigw-2.4.1")
+        XCTAssertEqual(model.editor?.milestoneIdentifier, "api-2.4.1")
         model.editor?.name = "New name"
         model.commitEditing()
 
         XCTAssertNil(model.editor)
         let saved = model.draft.first { $0.id == "release" }
         XCTAssertEqual(saved?.name, "New name")
-        XCTAssertEqual(saved?.source.milestone?.title, "aigw-2.4.1")
+        XCTAssertEqual(saved?.source.milestone?.title, "api-2.4.1")
         XCTAssertEqual(saved?.source.milestone?.number, 42)
         XCTAssertEqual(lookups, 0, "the identifier did not change, so nothing needed looking up")
     }
@@ -2058,14 +2058,14 @@ final class MilestoneIdentifierTests: XCTestCase {
         let model = SettingsViewsModel(store: store(with: [milestoneDefinition()]))
 
         model.beginEdit("release")
-        model.editor?.milestoneRepo = "Kong/other"
+        model.editor?.milestoneRepo = "SampleOrg/other"
         model.commitEditing()
 
         XCTAssertNil(model.editor)
         let saved = model.draft.first { $0.id == "release" }
-        XCTAssertEqual(saved?.source.milestone?.repo, "Kong/other")
-        XCTAssertEqual(saved?.source.milestone?.title, "aigw-2.4.1", "the title is still what filtering compares")
-        XCTAssertNil(saved?.source.milestone?.number, "42 was read in Kong/kong, not in Kong/other")
+        XCTAssertEqual(saved?.source.milestone?.repo, "SampleOrg/other")
+        XCTAssertEqual(saved?.source.milestone?.title, "api-2.4.1", "the title is still what filtering compares")
+        XCTAssertNil(saved?.source.milestone?.number, "42 was read in SampleOrg/sampleorg, not in SampleOrg/other")
     }
 
     /// The same, for digits: `42` means nothing until it is looked up in the repository that is now
@@ -2073,30 +2073,30 @@ final class MilestoneIdentifierTests: XCTestCase {
     func testATypedNumberIsRefusedAfterTheRepositoryChanges() {
         var draft = SavedViewDraft(
             name: "Release", kind: .milestone,
-            milestoneRepo: "Kong/kong", milestoneIdentifier: "42",
-            milestoneTitle: "aigw-2.4.1", milestoneNumber: 42
+            milestoneRepo: "SampleOrg/sampleorg", milestoneIdentifier: "42",
+            milestoneTitle: "api-2.4.1", milestoneNumber: 42
         )
         guard case .ok = SavedViewsDraftValidator.validate(draft, existing: nil) else {
-            return XCTFail("42 was resolved in Kong/kong, so this draft is valid as it stands")
+            return XCTFail("42 was resolved in SampleOrg/sampleorg, so this draft is valid as it stands")
         }
 
-        draft.milestoneRepo = "Kong/other"
+        draft.milestoneRepo = "SampleOrg/other"
         guard case .invalid(let issues) = SavedViewsDraftValidator.validate(draft, existing: nil) else {
-            return XCTFail("42 was never looked up in Kong/other")
+            return XCTFail("42 was never looked up in SampleOrg/other")
         }
         XCTAssertTrue(issues.contains(.milestoneNumberUnresolved(42)))
 
         // A fresh lookup for the new repository is what makes it valid again, with that
         // repository's number.
         draft.milestoneResolvedFor = SavedViewDraft.milestoneResolutionKey(
-            repo: "Kong/other", identifier: "42"
+            repo: "SampleOrg/other", identifier: "42"
         )
         draft.milestoneNumber = 7
         guard case .ok(let definition, _) = SavedViewsDraftValidator.validate(draft, existing: nil) else {
             return XCTFail("a number looked up in the named repository is an answer")
         }
         XCTAssertEqual(definition.source.milestone?.number, 7)
-        XCTAssertEqual(definition.source.milestone?.repo, "Kong/other")
+        XCTAssertEqual(definition.source.milestone?.repo, "SampleOrg/other")
     }
 
     /// The suggestions answer for the repository the field names, so they change with it; and
@@ -2105,28 +2105,28 @@ final class MilestoneIdentifierTests: XCTestCase {
         let model = SettingsViewsModel(
             store: store(with: [milestoneDefinition()]),
             milestoneSuggestions: { repo in
-                repo.lowercased() == "kong/other" ? ["aigw-2.4.1", "aigw-2.5.0"] : []
+                repo.lowercased() == "sampleorg/other" ? ["api-2.4.1", "api-2.5.0"] : []
             }
         )
 
         model.beginEdit("release")
-        XCTAssertEqual(model.milestoneSuggestions, [], "nothing has been collected for Kong/kong")
+        XCTAssertEqual(model.milestoneSuggestions, [], "nothing has been collected for SampleOrg/sampleorg")
 
         // The field is the way in: the repository has to be typed and confirmed before anything is
         // offered for it, which is the same gate the person goes through.
         model.setMilestoneRepositoryName("other")
         model.confirmMilestoneRepository()
-        XCTAssertEqual(model.editor?.milestoneRepo, "Kong/other")
-        XCTAssertEqual(model.milestoneSuggestions, ["aigw-2.4.1", "aigw-2.5.0"],
+        XCTAssertEqual(model.editor?.milestoneRepo, "SampleOrg/other")
+        XCTAssertEqual(model.milestoneSuggestions, ["api-2.4.1", "api-2.5.0"],
                        "the list is for the repository the field names now")
         XCTAssertEqual(model.editor?.milestoneIdentifier, "",
                        "the milestone chosen for the previous repository went with it")
 
-        model.chooseMilestoneSuggestion("aigw-2.5.0")
+        model.chooseMilestoneSuggestion("api-2.5.0")
         model.commitEditing()
 
         let saved = model.draft.first { $0.id == "release" }
-        XCTAssertEqual(saved?.source.milestone?.title, "aigw-2.5.0")
+        XCTAssertEqual(saved?.source.milestone?.title, "api-2.5.0")
         XCTAssertNil(saved?.source.milestone?.number, "a title-only choice cannot keep 42")
     }
 
@@ -2140,7 +2140,7 @@ final class MilestoneIdentifierTests: XCTestCase {
         )
         model.beginNewView(kind: .milestone)
         model.editor?.name = "Release"
-        model.editor?.milestoneRepo = "Kong/kong"
+        model.editor?.milestoneRepo = "SampleOrg/sampleorg"
 
         model.chooseMilestoneSuggestion("2026")
         XCTAssertFalse(model.editorIssues.contains(.milestoneNumberUnresolved(2026)),
@@ -2177,7 +2177,7 @@ final class MilestoneIdentifierTests: XCTestCase {
         model.beginEdit("release")
 
         XCTAssertEqual(model.editor?.resolvedNumberForDisplay, 42)
-        XCTAssertEqual(model.milestoneLookup, .resolved(42, title: "aigw-2.4.1"))
+        XCTAssertEqual(model.milestoneLookup, .resolved(42, title: "api-2.4.1"))
         XCTAssertEqual(model.editor?.currentMilestoneResolutionKey, model.editor?.milestoneResolvedFor,
                        "the stored answer belongs to this repository and identifier")
     }
@@ -2193,8 +2193,8 @@ final class MilestoneIdentifierTests: XCTestCase {
             id: "preview", name: "Preview", kind: kind, scope: "personal",
             isPinned: false, isHidden: false, lastSyncedAt: nil,
             prs: [SavedViewEvaluationPR(
-                repository: "Kong/kong", number: 1, title: "A PR",
-                authorLogin: "author", url: URL(string: "https://github.com/Kong/kong/pull/1")!,
+                repository: "SampleOrg/sampleorg", number: 1, title: "A PR",
+                authorLogin: "author", url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/1")!,
                 stageRaw: "ready", actorRaw: "author", blockers: [],
                 updatedAt: Date(timeIntervalSince1970: 1_713_666_000), mergedAt: nil
             )],
@@ -2234,8 +2234,8 @@ final class MilestoneIdentifierTests: XCTestCase {
         )
         model.beginNewView(kind: .milestone)
         model.editor?.name = "Release"
-        model.editor?.milestoneRepo = "Kong/kong"
-        model.editor?.milestoneIdentifier = "aigw-2.4.1"
+        model.editor?.milestoneRepo = "SampleOrg/sampleorg"
+        model.editor?.milestoneIdentifier = "api-2.4.1"
 
         model.requestPreview()
 
@@ -2269,13 +2269,13 @@ final class MilestoneIdentifierTests: XCTestCase {
 
     func testATypedNumberIsLookedUpBeforeItCanBeSaved() async throws {
         let model = SettingsViewsModel(store: store(), milestoneResolver: { repo, number in
-            XCTAssertEqual(repo, "Kong/kong")
+            XCTAssertEqual(repo, "SampleOrg/sampleorg")
             XCTAssertEqual(number, 42)
-            return .success("aigw-2.4.1")
+            return .success("api-2.4.1")
         })
         model.beginNewView(kind: .milestone)
         model.editor?.name = "Release"
-        model.editor?.milestoneRepo = "Kong/kong"
+        model.editor?.milestoneRepo = "SampleOrg/sampleorg"
         model.editor?.milestoneIdentifier = "42"
 
         model.commitEditing()
@@ -2286,11 +2286,11 @@ final class MilestoneIdentifierTests: XCTestCase {
             try await Task.sleep(nanoseconds: 2_000_000)
         }
 
-        XCTAssertEqual(model.editor?.milestoneTitle, "aigw-2.4.1")
+        XCTAssertEqual(model.editor?.milestoneTitle, "api-2.4.1")
         model.commitEditing()
         XCTAssertNil(model.editor)
         let saved = model.draft.first { $0.id == "release" }
-        XCTAssertEqual(saved?.source.milestone?.title, "aigw-2.4.1")
+        XCTAssertEqual(saved?.source.milestone?.title, "api-2.4.1")
         XCTAssertEqual(saved?.source.milestone?.number, 42)
     }
 
@@ -2315,8 +2315,8 @@ final class MilestoneIdentifierTests: XCTestCase {
         }
         model.beginNewView(kind: .milestone)
         model.editor?.name = "Release"
-        model.editor?.milestoneRepo = "Kong/kong"
-        model.editor?.milestoneIdentifier = "aigw-2.4.1"
+        model.editor?.milestoneRepo = "SampleOrg/sampleorg"
+        model.editor?.milestoneIdentifier = "api-2.4.1"
 
         model.requestPreview()
 
@@ -2331,17 +2331,17 @@ final class MilestoneIdentifierTests: XCTestCase {
     func testChangingTheOrganizationKeepsTheNameAndDropsTheChosenMilestone() {
         let model = SettingsViewsModel(store: store(with: [milestoneDefinition()]))
         model.beginEdit("release")
-        XCTAssertEqual(model.milestoneOrganization, "Kong")
-        XCTAssertEqual(model.milestoneRepositoryName, "kong")
+        XCTAssertEqual(model.milestoneOrganization, "SampleOrg")
+        XCTAssertEqual(model.milestoneRepositoryName, "sampleorg")
 
         model.setMilestoneOrganization("acme")
 
-        XCTAssertEqual(model.editor?.milestoneRepo, "acme/kong",
+        XCTAssertEqual(model.editor?.milestoneRepo, "acme/sampleorg",
                        "one stored owner/name, written through both fields")
         XCTAssertEqual(model.milestoneOrganization, "acme")
-        XCTAssertEqual(model.milestoneRepositoryName, "kong")
+        XCTAssertEqual(model.milestoneRepositoryName, "sampleorg")
         XCTAssertEqual(model.editor?.milestoneIdentifier, "",
-                       "the milestone chosen in Kong/kong must not survive under acme/kong")
+                       "the milestone chosen in SampleOrg/sampleorg must not survive under acme/sampleorg")
         XCTAssertNil(model.editor?.milestoneTitle)
         XCTAssertNil(model.editor?.milestoneNumber)
     }
@@ -2352,10 +2352,10 @@ final class MilestoneIdentifierTests: XCTestCase {
         let model = SettingsViewsModel(store: store(with: [milestoneDefinition()]))
         model.beginEdit("release")
 
-        model.setMilestoneRepositoryName("acme/insomnia")
+        model.setMilestoneRepositoryName("acme/client")
 
         XCTAssertEqual(model.milestoneOrganization, "acme")
-        XCTAssertEqual(model.milestoneRepositoryName, "insomnia")
+        XCTAssertEqual(model.milestoneRepositoryName, "client")
         XCTAssertEqual(model.editor?.milestoneIdentifier, "")
     }
 
@@ -2363,9 +2363,9 @@ final class MilestoneIdentifierTests: XCTestCase {
         let model = SettingsViewsModel(store: store(with: [milestoneDefinition()]))
         model.beginEdit("release")
 
-        model.setMilestoneRepositoryName("insomnia")
+        model.setMilestoneRepositoryName("client")
 
-        XCTAssertEqual(model.editor?.milestoneRepo, "Kong/insomnia")
+        XCTAssertEqual(model.editor?.milestoneRepo, "SampleOrg/client")
     }
 
     /// Fixing the capitalisation of an owner is not a different repository, so it must not throw
@@ -2374,10 +2374,10 @@ final class MilestoneIdentifierTests: XCTestCase {
         let model = SettingsViewsModel(store: store(with: [milestoneDefinition()]))
         model.beginEdit("release")
 
-        model.setMilestoneOrganization("kong")
+        model.setMilestoneOrganization("sampleorg")
 
-        XCTAssertEqual(model.milestoneOrganization, "kong")
-        XCTAssertEqual(model.editor?.milestoneIdentifier, "aigw-2.4.1")
+        XCTAssertEqual(model.milestoneOrganization, "sampleorg")
+        XCTAssertEqual(model.editor?.milestoneIdentifier, "api-2.4.1")
         XCTAssertEqual(model.editor?.milestoneNumber, 42)
     }
 
@@ -2394,45 +2394,45 @@ final class MilestoneIdentifierTests: XCTestCase {
         XCTAssertEqual(model.milestoneRepositorySuggestions, [])
 
         model.setMilestoneOrganization("acme")
-        model.setMilestoneRepositoryName("insomnia")
-        model.editor?.milestoneIdentifier = "aigw-2.4.1"
+        model.setMilestoneRepositoryName("client")
+        model.editor?.milestoneIdentifier = "api-2.4.1"
         model.commitEditing()
 
         XCTAssertNil(model.editor, "typed values are valid without any suggestion behind them")
         let saved = model.draft.first { $0.id == "release" }
-        XCTAssertEqual(saved?.source.milestone?.repo, "acme/insomnia")
-        XCTAssertEqual(saved?.source.milestone?.title, "aigw-2.4.1")
+        XCTAssertEqual(saved?.source.milestone?.repo, "acme/client")
+        XCTAssertEqual(saved?.source.milestone?.title, "api-2.4.1")
     }
 
     func testRepositorySuggestionsFollowTheOrganizationField() {
         let model = SettingsViewsModel(
             store: store(),
-            milestoneOrganizations: { ["Kong", "acme"] },
+            milestoneOrganizations: { ["SampleOrg", "acme"] },
             milestoneRepositories: { organization in
-                organization.lowercased() == "kong" ? ["Kong/kong", "Kong/insomnia"] : ["acme/alpha"]
+                organization.lowercased() == "sampleorg" ? ["SampleOrg/sampleorg", "SampleOrg/client"] : ["acme/alpha"]
             }
         )
         model.beginNewView(kind: .milestone)
 
-        XCTAssertEqual(model.milestoneOrganizationSuggestions, ["Kong", "acme"])
+        XCTAssertEqual(model.milestoneOrganizationSuggestions, ["SampleOrg", "acme"])
         XCTAssertEqual(model.milestoneRepositorySuggestions, [],
                        "no organization yet, so there is nothing to narrow")
 
-        model.setMilestoneOrganization("Kong")
-        XCTAssertEqual(model.milestoneRepositorySuggestions, ["Kong/kong", "Kong/insomnia"])
+        model.setMilestoneOrganization("SampleOrg")
+        XCTAssertEqual(model.milestoneRepositorySuggestions, ["SampleOrg/sampleorg", "SampleOrg/client"])
 
         model.setMilestoneOrganization("acme")
         XCTAssertEqual(model.milestoneRepositorySuggestions, ["acme/alpha"])
     }
 
     /// Clearing the organization clears the repository with it. Keeping the bare name behind was the
-    /// regression: `joined(organization: "", name: "kong")` is just `"kong"`, which the getter then
+    /// regression: `joined(organization: "", name: "sampleorg")` is just `"sampleorg"`, which the getter then
     /// read back as an organization, so the field could never be emptied.
     func testClearingTheOrganizationAlsoClearsTheRepository() {
         let model = SettingsViewsModel(store: store(with: [milestoneDefinition()]))
         model.beginEdit("release")
-        XCTAssertEqual(model.milestoneOrganization, "Kong")
-        XCTAssertEqual(model.milestoneRepositoryName, "kong")
+        XCTAssertEqual(model.milestoneOrganization, "SampleOrg")
+        XCTAssertEqual(model.milestoneRepositoryName, "sampleorg")
 
         model.setMilestoneOrganization("")
 
@@ -2450,7 +2450,7 @@ final class MilestoneIdentifierTests: XCTestCase {
         let model = SettingsViewsModel(store: store())
         model.beginNewView(kind: .milestone)
 
-        model.setMilestoneRepositoryName("insomnia")
+        model.setMilestoneRepositoryName("client")
 
         XCTAssertEqual(model.editor?.milestoneRepo, "")
         XCTAssertEqual(model.milestoneOrganization, "")
@@ -2462,10 +2462,10 @@ final class MilestoneIdentifierTests: XCTestCase {
         let model = SettingsViewsModel(store: store())
         model.beginNewView(kind: .milestone)
 
-        model.setMilestoneOrganization("acme/insomnia")
+        model.setMilestoneOrganization("acme/client")
 
         XCTAssertEqual(model.milestoneOrganization, "acme")
-        XCTAssertEqual(model.milestoneRepositoryName, "insomnia")
+        XCTAssertEqual(model.milestoneRepositoryName, "client")
     }
 
     /// Switching the owner keeps the repository *name* on screen, but the pair is new: nothing is
@@ -2478,7 +2478,7 @@ final class MilestoneIdentifierTests: XCTestCase {
 
         model.setMilestoneOrganization("acme")
 
-        XCTAssertEqual(model.milestoneRepositoryName, "kong")
+        XCTAssertEqual(model.milestoneRepositoryName, "sampleorg")
         XCTAssertFalse(model.isMilestoneRepositoryConfirmed)
 
         model.confirmMilestoneRepository()
@@ -2502,15 +2502,15 @@ final class MilestoneIdentifierTests: XCTestCase {
         let model = SettingsViewsModel(
             store: store(with: [milestoneDefinition()]),
             milestoneSuggestions: { repo in
-                repo.lowercased() == "kong/kong" ? ["aigw-2.4.1"] : ["acme-release"]
+                repo.lowercased() == "sampleorg/sampleorg" ? ["api-2.4.1"] : ["acme-release"]
             }
         )
         model.beginEdit("release")
-        XCTAssertEqual(model.milestoneSuggestions, ["aigw-2.4.1"])
+        XCTAssertEqual(model.milestoneSuggestions, ["api-2.4.1"])
 
         model.setMilestoneOrganization("acme")
         XCTAssertEqual(model.milestoneSuggestions, [],
-                       "acme/kong has not been confirmed, so nothing is offered for it")
+                       "acme/sampleorg has not been confirmed, so nothing is offered for it")
 
         model.confirmMilestoneRepository()
         XCTAssertEqual(model.milestoneSuggestions, ["acme-release"])
@@ -2544,7 +2544,7 @@ final class MilestoneIdentifierTests: XCTestCase {
         let directory = directory(
             organizations: {
                 if failSecondAccount { throw InputDirectoryFailure("offline") }
-                return scope == "account-a" ? ["Kong"] : ["acme"]
+                return scope == "account-a" ? ["SampleOrg"] : ["acme"]
             },
             scope: { scope }
         )
@@ -2558,7 +2558,7 @@ final class MilestoneIdentifierTests: XCTestCase {
         for _ in 0..<200 where !directory.current.organizationsLoaded {
             try await Task.sleep(nanoseconds: 2_000_000)
         }
-        XCTAssertEqual(model.milestoneOrganizationSuggestions, ["Kong"])
+        XCTAssertEqual(model.milestoneOrganizationSuggestions, ["SampleOrg"])
 
         scope = "account-b"
         XCTAssertEqual(model.milestoneOrganizationSuggestions, [],
@@ -2585,12 +2585,12 @@ final class MilestoneIdentifierTests: XCTestCase {
     /// another repository and back: the candidates read the cache for the repository named now.
     func testSwitchingBackToAReadRepositoryOffersItsMilestonesAgain() async {
         let directory = directory(milestones: { repo in
-            repo.lowercased() == "kong/kong"
-                ? [OpenMilestone(title: "aigw-2.4.1", number: 42)]
-                : [OpenMilestone(title: "insomnia-1", number: 7)]
+            repo.lowercased() == "sampleorg/sampleorg"
+                ? [OpenMilestone(title: "api-2.4.1", number: 42)]
+                : [OpenMilestone(title: "client-1", number: 7)]
         })
-        _ = await directory.openMilestones(in: "Kong/kong")
-        _ = await directory.openMilestones(in: "Kong/insomnia")
+        _ = await directory.openMilestones(in: "SampleOrg/sampleorg")
+        _ = await directory.openMilestones(in: "SampleOrg/client")
 
         let model = SettingsViewsModel(
             store: store(),
@@ -2598,18 +2598,18 @@ final class MilestoneIdentifierTests: XCTestCase {
             directory: directory
         )
         model.beginNewView(kind: .milestone)
-        model.setMilestoneOrganization("Kong")
-        model.setMilestoneRepositoryName("kong")
+        model.setMilestoneOrganization("SampleOrg")
+        model.setMilestoneRepositoryName("sampleorg")
         model.confirmMilestoneRepository()
-        XCTAssertEqual(model.milestoneSuggestions, ["aigw-2.4.1"])
+        XCTAssertEqual(model.milestoneSuggestions, ["api-2.4.1"])
 
-        model.setMilestoneRepositoryName("insomnia")
+        model.setMilestoneRepositoryName("client")
         model.confirmMilestoneRepository()
-        XCTAssertEqual(model.milestoneSuggestions, ["insomnia-1"])
+        XCTAssertEqual(model.milestoneSuggestions, ["client-1"])
 
-        model.setMilestoneRepositoryName("kong")
+        model.setMilestoneRepositoryName("sampleorg")
         model.confirmMilestoneRepository()
-        XCTAssertEqual(model.milestoneSuggestions, ["aigw-2.4.1"],
+        XCTAssertEqual(model.milestoneSuggestions, ["api-2.4.1"],
                        "a repository read a minute ago comes back with its own milestones")
     }
 }

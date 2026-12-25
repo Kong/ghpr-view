@@ -23,7 +23,7 @@ final class SavedViewUIStateStoreTests: XCTestCase {
         state.select(selected, on: .menuBar, for: profile)
         state.setFilter(SavedViewQuickFilter(text: "ci"), for: selected, in: profile)
         state.setPinOrder(
-            SavedViewPinOrder(pinned: [SavedViewRowRef(repository: "kong/kong", number: 4)]),
+            SavedViewPinOrder(pinned: [SavedViewRowRef(repository: "sampleorg/sampleorg", number: 4)]),
             for: selected,
             in: profile
         )
@@ -242,7 +242,7 @@ final class SavedViewUIStateStoreTests: XCTestCase {
         controller.load()
         controller.viewsDidChange([SavedViewListItem(id: "beta", order: 0, isPinned: false, isHidden: false)])
         controller.setFilter(SavedViewQuickFilter(text: "keep"), for: "beta")
-        controller.togglePin(SavedViewRowRef(repository: "kong/kong", number: 1), in: "beta")
+        controller.togglePin(SavedViewRowRef(repository: "sampleorg/sampleorg", number: 1), in: "beta")
 
         controller.viewsDidChange([SavedViewListItem(id: "beta", order: 0, isPinned: false, isHidden: true)])
 
@@ -255,7 +255,7 @@ final class SavedViewUIStateStoreTests: XCTestCase {
         let store = SavedViewUIStateStore(directory: directory)
         let controller = SavedViewUIStateController(store: store)
         controller.load()
-        let anchor = SavedViewRowRef(repository: "kong/kong", number: 9)
+        let anchor = SavedViewRowRef(repository: "sampleorg/sampleorg", number: 9)
 
         controller.setScrollAnchor(anchor, for: "alpha")
 
@@ -278,7 +278,7 @@ final class SavedViewUIStateStoreTests: XCTestCase {
         controller.load()
 
         controller.select("alpha", on: .workspace)
-        controller.togglePin(SavedViewRowRef(repository: "kong/kong", number: 1), in: "alpha")
+        controller.togglePin(SavedViewRowRef(repository: "sampleorg/sampleorg", number: 1), in: "alpha")
 
         guard case .loaded(let persisted) = store.load() else {
             return XCTFail("expected a written document")
@@ -292,7 +292,7 @@ final class SavedViewUIStateStoreTests: XCTestCase {
         let store = SavedViewUIStateStore(directory: directory)
         let controller = SavedViewUIStateController(store: store)
         controller.load()
-        let ref = SavedViewRowRef(repository: "kong/kong", number: 1)
+        let ref = SavedViewRowRef(repository: "sampleorg/sampleorg", number: 1)
 
         controller.togglePin(ref, in: "alpha")
         controller.togglePin(ref, in: "alpha")
@@ -321,11 +321,11 @@ final class SavedViewUIStateStoreTests: XCTestCase {
             lastSyncedAt: nil,
             prs: [
                 SavedViewEvaluationPR(
-                    repository: "kong/kong",
+                    repository: "sampleorg/sampleorg",
                     number: 1,
                     title: "blocked",
                     authorLogin: nil,
-                    url: URL(string: "https://github.com/kong/kong/pull/1")!,
+                    url: URL(string: "https://github.com/sampleorg/sampleorg/pull/1")!,
                     stageRaw: PRStage.blocked.rawValue,
                     actorRaw: NextActor.author.rawValue,
                     blockers: [blocking],
@@ -333,11 +333,11 @@ final class SavedViewUIStateStoreTests: XCTestCase {
                     mergedAt: nil
                 ),
                 SavedViewEvaluationPR(
-                    repository: "kong/kong",
+                    repository: "sampleorg/sampleorg",
                     number: 2,
                     title: "clean",
                     authorLogin: nil,
-                    url: URL(string: "https://github.com/kong/kong/pull/2")!,
+                    url: URL(string: "https://github.com/sampleorg/sampleorg/pull/2")!,
                     stageRaw: PRStage.ready.rawValue,
                     actorRaw: NextActor.me.rawValue,
                     blockers: [],

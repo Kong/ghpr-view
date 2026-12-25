@@ -41,7 +41,7 @@ final class RecommendedViewsTests: XCTestCase {
             name: name,
             kind: .search,
             scope: .personal,
-            source: SavedViewSource(query: "is:pr is:open org:Kong label:bug"),
+            source: SavedViewSource(query: "is:pr is:open org:SampleOrg label:bug"),
             display: ViewDisplay(pinned: pinned)
         )
         view.notifications = ViewNotificationSettings(mode: .digest, triggers: [.ciFailed])
@@ -148,13 +148,13 @@ final class RecommendedViewsTests: XCTestCase {
 
     private func seed(_ store: ProfileStore, kind: ProfileKind = .team, rules: BlockerRules = BlockerRules()) throws -> Profile {
         let profile = Profile(
-            id: "team-kong",
-            name: "Kong",
+            id: "team-sampleorg",
+            name: "SampleOrg",
             kind: kind,
             views: BuiltinViews.normalized([]) + [custom(id: "my-triage", name: "My Triage")],
             defaultBlockerRules: rules,
             teamContext: kind == .team
-                ? TeamContext(memberSource: .hybrid, members: [TeamMemberEntry(login: "ann")], githubTeam: GitHubTeamCache(org: "kong", slug: "gateway"))
+                ? TeamContext(memberSource: .hybrid, members: [TeamMemberEntry(login: "ann")], githubTeam: GitHubTeamCache(org: "sampleorg", slug: "gateway"))
                 : nil
         )
         try store.applyProfiles(
@@ -169,7 +169,7 @@ final class RecommendedViewsTests: XCTestCase {
         let rules = BlockerRules(staleHours: 60, unassignedReviewHours: 30)
         _ = try seed(store, rules: rules)
         let revisionBefore = store.snapshot().revision
-        let viewsStore = ProfileViewsStore(store: store, profileID: { "team-kong" })
+        let viewsStore = ProfileViewsStore(store: store, profileID: { "team-sampleorg" })
         let model = SettingsViewsModel(store: viewsStore)
 
         let originalSaved = model.saved
@@ -199,7 +199,7 @@ final class RecommendedViewsTests: XCTestCase {
         let store = profileStore()
         _ = try seed(store)
         let revisionBefore = store.snapshot().revision
-        let viewsStore = ProfileViewsStore(store: store, profileID: { "team-kong" })
+        let viewsStore = ProfileViewsStore(store: store, profileID: { "team-sampleorg" })
         let model = SettingsViewsModel(store: viewsStore)
         let saved = model.saved
 
@@ -216,7 +216,7 @@ final class RecommendedViewsTests: XCTestCase {
     func testStaleDraftStillRefusesAfterARemoteWriteAndKeepsThePresetDraft() throws {
         let store = profileStore()
         _ = try seed(store)
-        let viewsStore = ProfileViewsStore(store: store, profileID: { "team-kong" })
+        let viewsStore = ProfileViewsStore(store: store, profileID: { "team-sampleorg" })
         let model = SettingsViewsModel(store: viewsStore)
         XCTAssertTrue(model.applyRecommendedViews())
 
@@ -241,7 +241,7 @@ final class RecommendedViewsTests: XCTestCase {
             return unpinned
         }
         _ = try store.applyProfiles(document, expectedRevision: store.snapshot().revision)
-        let viewsStore = ProfileViewsStore(store: store, profileID: { "team-kong" })
+        let viewsStore = ProfileViewsStore(store: store, profileID: { "team-sampleorg" })
         let model = SettingsViewsModel(store: viewsStore)
 
         XCTAssertTrue(model.applyRecommendedViews())
@@ -264,7 +264,7 @@ final class RecommendedViewsTests: XCTestCase {
         var document = store.snapshot().document
         document.schemaVersion = ProfilesDocument.currentVersion + 1
         try ProfilesCodec.encode(document).write(to: directory.appendingPathComponent(ProfilesDocument.fileName))
-        let model = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
+        let model = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-sampleorg" }))
 
         XCTAssertTrue(model.isReadOnly)
         XCTAssertFalse(model.applyRecommendedViews())
@@ -475,19 +475,19 @@ final class RecommendedViewsTests: XCTestCase {
     func testCancelledOrRefusedRecommendedRouteEndsWithoutChangingDraftOrReplaying() throws {
         let route = ProfileSettingsRoute(
             intent: .applyRecommendedViews,
-            profileID: "team-kong",
+            profileID: "team-sampleorg",
             section: .viewsAndMenuBar,
             recommendedPreset: .team
         )
         let store = profileStore()
         _ = try seed(store)
-        let views = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
+        let views = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-sampleorg" }))
         let savedDraft = views.draft
         let navigation = SettingsNavigation()
         let formIsDirty = true
         var saveCount = 0
-        navigation.profileExists = { $0 == "team-kong" }
-        navigation.activeProfileID = { "team-kong" }
+        navigation.profileExists = { $0 == "team-sampleorg" }
+        navigation.activeProfileID = { "team-sampleorg" }
         navigation.hasUnsavedProfileWork = { formIsDirty }
         navigation.saveProfileWork = {
             saveCount += 1
@@ -518,7 +518,7 @@ final class RecommendedViewsTests: XCTestCase {
             .superseded
         )
 
-        let reopened = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
+        let reopened = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-sampleorg" }))
         XCTAssertEqual(RecommendedViewsApplyHandler.handle(navigation, model: reopened), .noRequest)
         XCTAssertEqual(reopened.draft, savedDraft)
     }
@@ -529,17 +529,17 @@ final class RecommendedViewsTests: XCTestCase {
         _ = try seed(store)
         let route = ProfileSettingsRoute(
             intent: .applyRecommendedViews,
-            profileID: "team-kong",
+            profileID: "team-sampleorg",
             section: .viewsAndMenuBar,
             recommendedPreset: .team
         )
-        let views = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
+        let views = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-sampleorg" }))
         let savedDraft = views.draft
         let navigation = SettingsNavigation()
         var targetExists = true
         var saveCount = 0
-        navigation.profileExists = { $0 == "team-kong" && targetExists }
-        navigation.activeProfileID = { "team-kong" }
+        navigation.profileExists = { $0 == "team-sampleorg" && targetExists }
+        navigation.activeProfileID = { "team-sampleorg" }
         navigation.saveProfileWork = {
             saveCount += 1
             return true
@@ -572,7 +572,7 @@ final class RecommendedViewsTests: XCTestCase {
         )
         XCTAssertNil(navigation.pendingProfileSettingsRoute)
         XCTAssertNil(navigation.pendingRecommendedViewsApply)
-        let reopened = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
+        let reopened = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-sampleorg" }))
         XCTAssertEqual(RecommendedViewsApplyHandler.handle(navigation, model: reopened), .noRequest)
         XCTAssertEqual(reopened.draft, savedDraft)
     }
@@ -580,7 +580,7 @@ final class RecommendedViewsTests: XCTestCase {
     func testProfileSettingsRouteCancellationOnlyClearsItsOwnSerial() {
         let route = ProfileSettingsRoute(
             intent: .editViews,
-            profileID: "team-kong",
+            profileID: "team-sampleorg",
             section: .viewsAndMenuBar,
             recommendedPreset: nil
         )
@@ -637,19 +637,19 @@ final class RecommendedViewsTests: XCTestCase {
     func testRecommendedViewsApplyActivatesOnlyOnceAndDoesNotReplayOnReopen() throws {
         let store = profileStore()
         _ = try seed(store)
-        let model = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
+        let model = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-sampleorg" }))
         let navigation = SettingsNavigation()
-        navigation.requestApplyRecommendedViews(profileID: "team-kong")
-        XCTAssertEqual(navigation.pendingRecommendedViewsApply?.profileID, "team-kong")
+        navigation.requestApplyRecommendedViews(profileID: "team-sampleorg")
+        XCTAssertEqual(navigation.pendingRecommendedViewsApply?.profileID, "team-sampleorg")
 
         XCTAssertEqual(RecommendedViewsApplyHandler.handle(navigation, model: model),
-                       .applied(profileID: "team-kong"))
+                       .applied(profileID: "team-sampleorg"))
         XCTAssertEqual(model.draftSlots.occupants, teamSlots)
         XCTAssertNil(navigation.pendingRecommendedViewsApply, "the request is one-shot")
 
         // Closing and reopening Settings builds a fresh model over the same navigation; the
         // already-applied request must not run a second time on it.
-        let reopened = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
+        let reopened = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-sampleorg" }))
         let untouched = reopened.draft
         XCTAssertEqual(RecommendedViewsApplyHandler.handle(navigation, model: reopened), .noRequest)
         XCTAssertEqual(reopened.draft, untouched)
@@ -667,15 +667,15 @@ final class RecommendedViewsTests: XCTestCase {
         _ = try store.applyProfiles(document, expectedRevision: store.snapshot().revision)
 
         // Settings was opened on the first team profile, and it already holds an edit.
-        let pinnedA = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
-        XCTAssertEqual(pinnedA.editingProfileID, "team-kong")
+        let pinnedA = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-sampleorg" }))
+        XCTAssertEqual(pinnedA.editingProfileID, "team-sampleorg")
         XCTAssertTrue(pinnedA.applyRecommendedViews())
         let editedDraft = pinnedA.draft
 
         let navigation = SettingsNavigation()
         navigation.requestApplyRecommendedViews(profileID: "team-other")
         XCTAssertEqual(RecommendedViewsApplyHandler.handle(navigation, model: pinnedA),
-                       .profileMismatch(editingProfileID: "team-kong"))
+                       .profileMismatch(editingProfileID: "team-sampleorg"))
         XCTAssertEqual(pinnedA.draft, editedDraft, "the other profile's draft is left exactly as it was")
         XCTAssertEqual(pinnedA.errorMessage, RecommendedViewsApplyHandler.mismatchMessage)
         XCTAssertNil(navigation.pendingRecommendedViewsApply,
@@ -692,17 +692,17 @@ final class RecommendedViewsTests: XCTestCase {
     func testDeletedRecommendedViewsTargetEndsWithoutReplay() throws {
         let store = profileStore()
         _ = try seed(store)
-        let model = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
+        let model = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-sampleorg" }))
         let navigation = SettingsNavigation()
         navigation.profileExists = { _ in false }
-        navigation.requestApplyRecommendedViews(profileID: "team-kong", preset: .team)
+        navigation.requestApplyRecommendedViews(profileID: "team-sampleorg", preset: .team)
 
         XCTAssertEqual(
             RecommendedViewsApplyHandler.handle(navigation, model: model),
-            .profileRemoved(profileID: "team-kong")
+            .profileRemoved(profileID: "team-sampleorg")
         )
         XCTAssertNil(navigation.pendingRecommendedViewsApply)
-        let reopened = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-kong" }))
+        let reopened = SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { "team-sampleorg" }))
         let originalDraft = reopened.draft
         XCTAssertEqual(RecommendedViewsApplyHandler.handle(navigation, model: reopened), .noRequest)
         XCTAssertEqual(reopened.draft, originalDraft)
@@ -845,7 +845,7 @@ final class RecommendedViewsTests: XCTestCase {
     // MARK: - Team scope metadata, normalization and packages
 
     func testTeamPresetRecordsScopeOnlyOnTheTwoTeamBuiltins() {
-        let scope = SavedViewTeamScope(org: "kong", teamSlug: "gateway")
+        let scope = SavedViewTeamScope(org: "sampleorg", teamSlug: "gateway")
         let draft = RecommendedViews.applying(
             to: BuiltinViews.normalized([]),
             preset: .team,
@@ -866,7 +866,7 @@ final class RecommendedViewsTests: XCTestCase {
     }
 
     func testTeamPresetWithoutConfiguredOrgClearsAnyPreviousScope() {
-        let scoped = SavedViewTeamScope(org: "kong", teamSlug: "gateway")
+        let scoped = SavedViewTeamScope(org: "sampleorg", teamSlug: "gateway")
         let first = RecommendedViews.applying(
             to: BuiltinViews.normalized([]),
             preset: .team,
@@ -917,7 +917,7 @@ final class RecommendedViewsTests: XCTestCase {
             }
         }
         _ = try store.applyProfiles(document, expectedRevision: store.snapshot().revision)
-        let viewsStore = ProfileViewsStore(store: store, profileID: { "team-kong" })
+        let viewsStore = ProfileViewsStore(store: store, profileID: { "team-sampleorg" })
         let model = SettingsViewsModel(store: viewsStore)
 
         XCTAssertTrue(model.applyRecommendedViews())
@@ -940,17 +940,17 @@ final class RecommendedViewsTests: XCTestCase {
         XCTAssertNil(decoded.document.view(id: BuiltinViews.readyID)?.teamScope)
 
         var scoped = BuiltinViews.definitions.first { $0.id == BuiltinViews.unassignedID }!
-        scoped.teamScope = SavedViewTeamScope(org: "kong", teamSlug: "gateway")
+        scoped.teamScope = SavedViewTeamScope(org: "sampleorg", teamSlug: "gateway")
         scoped.display.pinned = true
         let encoded = try SavedViewsCodec.encode(SavedViewsDocument(views: [scoped]))
         let roundTrip = try SavedViewsDecoder.decode(encoded)
         let normalized = BuiltinViews.normalized(roundTrip.document.views)
         XCTAssertEqual(normalized.first { $0.id == BuiltinViews.unassignedID }?.teamScope,
-                       SavedViewTeamScope(org: "kong", teamSlug: "gateway"))
+                       SavedViewTeamScope(org: "sampleorg", teamSlug: "gateway"))
     }
 
     func testNormalizationStripsScopeFromViewsOutsideTheTwoTeamBuiltins() {
-        let scope = SavedViewTeamScope(org: "kong", teamSlug: "gateway")
+        let scope = SavedViewTeamScope(org: "sampleorg", teamSlug: "gateway")
         var ready = BuiltinViews.definitions.first { $0.id == BuiltinViews.readyID }!
         ready.teamScope = scope
         var blocked = BuiltinViews.definitions.first { $0.id == BuiltinViews.blockedID }!
@@ -964,7 +964,7 @@ final class RecommendedViewsTests: XCTestCase {
     }
 
     func testSharedViewsPackageDropsScopeButWholeProfilePackageKeepsIt() throws {
-        let scope = SavedViewTeamScope(org: "kong", teamSlug: "gateway")
+        let scope = SavedViewTeamScope(org: "sampleorg", teamSlug: "gateway")
         var view = custom(id: "team-blocked")
         view.scope = .teamImported
         view.teamScope = scope
@@ -979,20 +979,20 @@ final class RecommendedViewsTests: XCTestCase {
 
         let store = profileStore()
         var profile = Profile(
-            id: "team-kong",
-            name: "Kong",
+            id: "team-sampleorg",
+            name: "SampleOrg",
             kind: .team,
             teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "ann")])
         )
         profile.views = [view]
-        try store.applyProfiles(ProfilesDocument(activeProfileID: "team-kong", profiles: [profile]), expectedRevision: 0)
-        let exported = try store.exportPackage(profileID: "team-kong")
+        try store.applyProfiles(ProfilesDocument(activeProfileID: "team-sampleorg", profiles: [profile]), expectedRevision: 0)
+        let exported = try store.exportPackage(profileID: "team-sampleorg")
         let result = try store.importProfile(exported)
         XCTAssertEqual(
-            result.snapshot.document.profile(id: "team-kong")?.views.first { $0.id == "team-blocked" }?.teamScope,
+            result.snapshot.document.profile(id: "team-sampleorg")?.views.first { $0.id == "team-blocked" }?.teamScope,
             scope
         )
-        let imported = try XCTUnwrap(result.snapshot.document.profiles.first { $0.id != "team-kong" })
+        let imported = try XCTUnwrap(result.snapshot.document.profiles.first { $0.id != "team-sampleorg" })
         XCTAssertEqual(imported.views.first { $0.id == "team-blocked" }?.teamScope, scope)
     }
 
@@ -1010,7 +1010,7 @@ final class RecommendedViewsTests: XCTestCase {
         )
     }
 
-    private func teamContext(org: String = "kong", slug: String = "gateway", members: [String] = ["ann"]) -> TeamContext {
+    private func teamContext(org: String = "sampleorg", slug: String = "gateway", members: [String] = ["ann"]) -> TeamContext {
         TeamContext(
             memberSource: .manual,
             members: members.map(TeamMemberEntry.init),
@@ -1019,11 +1019,11 @@ final class RecommendedViewsTests: XCTestCase {
     }
 
     func testTeamScopeNarrowingMatchesOrgAndKnownMemberAuthorOrReviewer() {
-        let scope = SavedViewTeamScope(org: "kong", teamSlug: "gateway")
+        let scope = SavedViewTeamScope(org: "sampleorg", teamSlug: "gateway")
         let candidates = [
-            localPR("kong/gateway", 1, author: "ann"),
+            localPR("sampleorg/gateway", 1, author: "ann"),
             localPR("other/repo", 2, author: "ann"),
-            localPR("kong/kong", 3, author: "stranger")
+            localPR("sampleorg/sampleorg", 3, author: "stranger")
         ]
         var requested = PRSnapshot()
         requested.requestedReviewerLogins = ["ann"]
@@ -1033,9 +1033,9 @@ final class RecommendedViewsTests: XCTestCase {
         teamOnly.hasTeamReviewRequest = true
         var stranger = PRSnapshot()
         let snapshots = [
-            "kong/gateway#1": PRSnapshot(),
+            "sampleorg/gateway#1": PRSnapshot(),
             "other/repo#2": PRSnapshot(),
-            "kong/kong#3": stranger
+            "sampleorg/sampleorg#3": stranger
         ]
         let result = SavedViewTeamScopeMatcher.evaluate(
             scope: scope,
@@ -1048,36 +1048,36 @@ final class RecommendedViewsTests: XCTestCase {
             return XCTFail("scope should resolve with a usable roster")
         }
         XCTAssertTrue(complete)
-        XCTAssertEqual(allowed, ["kong/gateway#1"])
+        XCTAssertEqual(allowed, ["sampleorg/gateway#1"])
         XCTAssertFalse(allowed.contains("other/repo#2"), "another org is never included")
-        XCTAssertFalse(allowed.contains("kong/kong#3"), "an org PR with no member evidence is not included")
+        XCTAssertFalse(allowed.contains("sampleorg/sampleorg#3"), "an org PR with no member evidence is not included")
 
         let withRequested = SavedViewTeamScopeMatcher.evaluate(
             scope: scope,
             teamContext: teamContext(),
-            candidates: [localPR("kong/kong", 4, author: "stranger")],
-            snapshots: ["kong/kong#4": requested],
+            candidates: [localPR("sampleorg/sampleorg", 4, author: "stranger")],
+            snapshots: ["sampleorg/sampleorg#4": requested],
             now: now
         )
-        XCTAssertEqual(withRequested, .scoped(allowed: ["kong/kong#4"], evidenceComplete: true))
+        XCTAssertEqual(withRequested, .scoped(allowed: ["sampleorg/sampleorg#4"], evidenceComplete: true))
         let withReviewed = SavedViewTeamScopeMatcher.evaluate(
             scope: scope,
             teamContext: teamContext(),
-            candidates: [localPR("kong/kong", 5, author: "stranger")],
-            snapshots: ["kong/kong#5": reviewed],
+            candidates: [localPR("sampleorg/sampleorg", 5, author: "stranger")],
+            snapshots: ["sampleorg/sampleorg#5": reviewed],
             now: now
         )
-        XCTAssertEqual(withReviewed, .scoped(allowed: ["kong/kong#5"], evidenceComplete: true))
+        XCTAssertEqual(withReviewed, .scoped(allowed: ["sampleorg/sampleorg#5"], evidenceComplete: true))
     }
 
     func testTeamScopeTreatsTeamReviewRequestWithoutRosterEvidenceAsUnknown() {
         var teamOnly = PRSnapshot()
         teamOnly.hasTeamReviewRequest = true
         let result = SavedViewTeamScopeMatcher.evaluate(
-            scope: SavedViewTeamScope(org: "kong", teamSlug: "gateway"),
+            scope: SavedViewTeamScope(org: "sampleorg", teamSlug: "gateway"),
             teamContext: teamContext(),
-            candidates: [localPR("kong/kong", 8, author: "stranger")],
-            snapshots: ["kong/kong#8": teamOnly],
+            candidates: [localPR("sampleorg/sampleorg", 8, author: "stranger")],
+            snapshots: ["sampleorg/sampleorg#8": teamOnly],
             now: now
         )
         XCTAssertEqual(result, .scoped(allowed: [], evidenceComplete: false),
@@ -1086,10 +1086,10 @@ final class RecommendedViewsTests: XCTestCase {
         var partial = PRSnapshot()
         partial.incompleteSources = [.reviews]
         let partialResult = SavedViewTeamScopeMatcher.evaluate(
-            scope: SavedViewTeamScope(org: "kong", teamSlug: "gateway"),
+            scope: SavedViewTeamScope(org: "sampleorg", teamSlug: "gateway"),
             teamContext: teamContext(),
-            candidates: [localPR("kong/kong", 9, author: "stranger")],
-            snapshots: ["kong/kong#9": partial],
+            candidates: [localPR("sampleorg/sampleorg", 9, author: "stranger")],
+            snapshots: ["sampleorg/sampleorg#9": partial],
             now: now
         )
         XCTAssertEqual(partialResult, .scoped(allowed: [], evidenceComplete: false),
@@ -1097,13 +1097,13 @@ final class RecommendedViewsTests: XCTestCase {
     }
 
     func testTeamScopeIsUnknownWhenConfigChangedOrRosterUnavailable() {
-        let scope = SavedViewTeamScope(org: "kong", teamSlug: "gateway")
-        let snapshot: [String: PRSnapshot] = ["kong/kong#1": PRSnapshot()]
+        let scope = SavedViewTeamScope(org: "sampleorg", teamSlug: "gateway")
+        let snapshot: [String: PRSnapshot] = ["sampleorg/sampleorg#1": PRSnapshot()]
         XCTAssertEqual(
             SavedViewTeamScopeMatcher.evaluate(
                 scope: scope,
                 teamContext: teamContext(org: "other", slug: "gateway"),
-                candidates: [localPR("kong/kong", 1, author: "ann")],
+                candidates: [localPR("sampleorg/sampleorg", 1, author: "ann")],
                 snapshots: snapshot,
                 now: now
             ),
@@ -1113,7 +1113,7 @@ final class RecommendedViewsTests: XCTestCase {
             SavedViewTeamScopeMatcher.evaluate(
                 scope: scope,
                 teamContext: teamContext(members: []),
-                candidates: [localPR("kong/kong", 1, author: "ann")],
+                candidates: [localPR("sampleorg/sampleorg", 1, author: "ann")],
                 snapshots: snapshot,
                 now: now
             ),
@@ -1123,7 +1123,7 @@ final class RecommendedViewsTests: XCTestCase {
             SavedViewTeamScopeMatcher.evaluate(
                 scope: scope,
                 teamContext: nil,
-                candidates: [localPR("kong/kong", 1, author: "ann")],
+                candidates: [localPR("sampleorg/sampleorg", 1, author: "ann")],
                 snapshots: snapshot,
                 now: now
             ),
@@ -1134,8 +1134,8 @@ final class RecommendedViewsTests: XCTestCase {
     func testNamedProfileReadCarriesThatProfilesTeamContext() throws {
         let store = profileStore()
         var doc = ProfilesDocument(activeProfileID: "alpha", profiles: [
-            Profile(id: "alpha", name: "Alpha", kind: .team, teamContext: teamContext(org: "kong", slug: "gateway")),
-            Profile(id: "beta", name: "Beta", kind: .team, teamContext: teamContext(org: "kong", slug: "other-team", members: ["bob"]))
+            Profile(id: "alpha", name: "Alpha", kind: .team, teamContext: teamContext(org: "sampleorg", slug: "gateway")),
+            Profile(id: "beta", name: "Beta", kind: .team, teamContext: teamContext(org: "sampleorg", slug: "other-team", members: ["bob"]))
         ])
         doc.profiles[0].views = BuiltinViews.normalized([])
         doc.profiles[1].views = BuiltinViews.normalized([])
@@ -1155,8 +1155,8 @@ final class RecommendedViewsTests: XCTestCase {
     func testPinnedDraftKeepsAContextAfterAnotherProfileBecomesActive() throws {
         let store = profileStore()
         let doc = ProfilesDocument(activeProfileID: "alpha", profiles: [
-            Profile(id: "alpha", name: "Alpha", kind: .team, teamContext: teamContext(org: "kong", slug: "gateway")),
-            Profile(id: "beta", name: "Beta", kind: .team, teamContext: teamContext(org: "kong", slug: "other-team"))
+            Profile(id: "alpha", name: "Alpha", kind: .team, teamContext: teamContext(org: "sampleorg", slug: "gateway")),
+            Profile(id: "beta", name: "Beta", kind: .team, teamContext: teamContext(org: "sampleorg", slug: "other-team"))
         ])
         try store.applyProfiles(doc, expectedRevision: 0)
         let pinned = ProfileViewsStore(store: store, profileID: { "alpha" })
@@ -1289,7 +1289,7 @@ final class RecommendedViewsTests: XCTestCase {
     private func scopedBlockedDefinition() -> SavedViewDefinition {
         var definition = BuiltinViews.definitions.first { $0.id == BuiltinViews.blockedID }!
         definition.blockerRules.treatDraftAsBlocked = true
-        definition.teamScope = SavedViewTeamScope(org: "kong", teamSlug: "gateway")
+        definition.teamScope = SavedViewTeamScope(org: "sampleorg", teamSlug: "gateway")
         return definition
     }
 
@@ -1315,16 +1315,16 @@ final class RecommendedViewsTests: XCTestCase {
 
     func testRuntimeScopedViewNarrowsToOrgAndRosterEvidenceAndReportsUnknown() async throws {
         let rows = [
-            runtimeRow(repo: "kong/gateway", number: 1, author: "ann"),
+            runtimeRow(repo: "sampleorg/gateway", number: 1, author: "ann"),
             runtimeRow(repo: "other/repo", number: 2, author: "ann"),
-            runtimeRow(repo: "kong/kong", number: 3, author: "stranger"),
-            runtimeRow(repo: "kong/kong", number: 4, author: "stranger")
+            runtimeRow(repo: "sampleorg/sampleorg", number: 3, author: "stranger"),
+            runtimeRow(repo: "sampleorg/sampleorg", number: 4, author: "stranger")
         ]
         let observations = [
-            runtimeObservation(repo: "kong/gateway", number: 1),
+            runtimeObservation(repo: "sampleorg/gateway", number: 1),
             runtimeObservation(repo: "other/repo", number: 2),
-            runtimeObservation(repo: "kong/kong", number: 3, requested: ["ann"]),
-            runtimeObservation(repo: "kong/kong", number: 4, requested: ["bob"])
+            runtimeObservation(repo: "sampleorg/sampleorg", number: 3, requested: ["ann"]),
+            runtimeObservation(repo: "sampleorg/sampleorg", number: 4, requested: ["bob"])
         ]
         let entries = observations.enumerated().map { index, observation in
             runtimeEntry(observation, nodeID: "PR_\(rows[index].number)")
@@ -1344,7 +1344,7 @@ final class RecommendedViewsTests: XCTestCase {
             views: [scopedBlockedDefinition()],
             snapshot: runtimeSnapshot(rows),
             viewer: ViewerContext(login: "viewer"),
-            teamContext: teamContext(org: "kong", slug: "gateway", members: ["ann"]),
+            teamContext: teamContext(org: "sampleorg", slug: "gateway", members: ["ann"]),
             now: now,
             calendar: Calendar(identifier: .gregorian),
             openSetComplete: true
@@ -1352,7 +1352,7 @@ final class RecommendedViewsTests: XCTestCase {
         XCTAssertTrue(scoped.membershipKnown)
         XCTAssertEqual(
             Set(scoped.prs.map { "\($0.repository)#\($0.number)" }),
-            ["kong/gateway#1", "kong/kong#3"],
+            ["sampleorg/gateway#1", "sampleorg/sampleorg#3"],
             "author and requested-reviewer roster evidence both qualify; another org and a non-member do not"
         )
 
@@ -1371,12 +1371,12 @@ final class RecommendedViewsTests: XCTestCase {
 
     func testRuntimeScopedViewStaysUnknownWhenAConfirmedMatchCoexistsWithMissingEvidence() async throws {
         let rows = [
-            runtimeRow(repo: "kong/gateway", number: 1, author: "ann"),
-            runtimeRow(repo: "kong/kong", number: 2, author: "stranger")
+            runtimeRow(repo: "sampleorg/gateway", number: 1, author: "ann"),
+            runtimeRow(repo: "sampleorg/sampleorg", number: 2, author: "stranger")
         ]
         let observations = [
-            runtimeObservation(repo: "kong/gateway", number: 1),
-            runtimeObservation(repo: "kong/kong", number: 2, reviewsComplete: false)
+            runtimeObservation(repo: "sampleorg/gateway", number: 1),
+            runtimeObservation(repo: "sampleorg/sampleorg", number: 2, reviewsComplete: false)
         ]
         let entries = observations.enumerated().map { index, observation in
             runtimeEntry(observation, nodeID: "PR_\(rows[index].number)")
@@ -1396,7 +1396,7 @@ final class RecommendedViewsTests: XCTestCase {
             views: [scopedBlockedDefinition()],
             snapshot: runtimeSnapshot(rows),
             viewer: ViewerContext(login: "viewer"),
-            teamContext: teamContext(org: "kong", slug: "gateway", members: ["ann"]),
+            teamContext: teamContext(org: "sampleorg", slug: "gateway", members: ["ann"]),
             now: now,
             calendar: Calendar(identifier: .gregorian),
             openSetComplete: true
@@ -1406,9 +1406,9 @@ final class RecommendedViewsTests: XCTestCase {
     }
 
     func testRuntimeScopedViewTreatsTeamRequestWithoutRosterEvidenceAsUnknown() async throws {
-        let rows = [runtimeRow(repo: "kong/kong", number: 7, author: "stranger")]
+        let rows = [runtimeRow(repo: "sampleorg/sampleorg", number: 7, author: "stranger")]
         let observations = [
-            runtimeObservation(repo: "kong/kong", number: 7, teamRequested: true)
+            runtimeObservation(repo: "sampleorg/sampleorg", number: 7, teamRequested: true)
         ]
         let entries = observations.enumerated().map { index, observation in
             runtimeEntry(observation, nodeID: "PR_\(rows[index].number)")
@@ -1428,7 +1428,7 @@ final class RecommendedViewsTests: XCTestCase {
             views: [scopedBlockedDefinition()],
             snapshot: runtimeSnapshot(rows),
             viewer: ViewerContext(login: "viewer"),
-            teamContext: teamContext(org: "kong", slug: "gateway", members: ["ann"]),
+            teamContext: teamContext(org: "sampleorg", slug: "gateway", members: ["ann"]),
             now: now,
             calendar: Calendar(identifier: .gregorian),
             openSetComplete: true

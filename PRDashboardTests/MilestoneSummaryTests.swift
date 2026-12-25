@@ -27,7 +27,7 @@ final class MilestoneSummaryTests: XCTestCase {
     }
 
     private func summary(_ milestone: [String: Any]?,
-                         repositoryName: String = "Kong/kong") -> [String: Any] {
+                         repositoryName: String = "SampleOrg/sampleorg") -> [String: Any] {
         var repository: [String: Any] = ["nameWithOwner": repositoryName]
         if let milestone {
             repository["milestone"] = milestone
@@ -60,7 +60,7 @@ final class MilestoneSummaryTests: XCTestCase {
 
     func testProgressUsesMergedOverMergedPlusOpen() async throws {
         MilestoneFixture.respond(with: summary(milestone(open: 8, merged: 17, closed: 3)))
-        let result = try await makeClient().fetchMilestoneSummary(owner: "Kong", name: "kong", number: 82)
+        let result = try await makeClient().fetchMilestoneSummary(owner: "SampleOrg", name: "sampleorg", number: 82)
 
         XCTAssertEqual(result.openCount, 8)
         XCTAssertEqual(result.mergedCount, 17)
@@ -70,11 +70,11 @@ final class MilestoneSummaryTests: XCTestCase {
         XCTAssertTrue(result.hasCompleteCounts)
     }
 
-    /// Real sample: `Kong/kong` milestone 82 has one open pull request and one closed
+    /// Real sample: `SampleOrg/sampleorg` milestone 82 has one open pull request and one closed
     /// without being merged. The closed one must stay out of the denominator.
     func testClosedUnmergedStaysOutOfTheDenominator() async throws {
         MilestoneFixture.respond(with: summary(milestone(open: 1, merged: 0, closed: 1)))
-        let result = try await makeClient().fetchMilestoneSummary(owner: "Kong", name: "kong", number: 82)
+        let result = try await makeClient().fetchMilestoneSummary(owner: "SampleOrg", name: "sampleorg", number: 82)
 
         XCTAssertEqual(result.deliveryDenominator, 1)
         XCTAssertEqual(result.deliveryProgress, 0)
@@ -83,7 +83,7 @@ final class MilestoneSummaryTests: XCTestCase {
 
     func testEmptyMilestoneReportsNoProgressRatherThanZeroPercent() async throws {
         MilestoneFixture.respond(with: summary(milestone(open: 0, merged: 0, closed: 2)))
-        let result = try await makeClient().fetchMilestoneSummary(owner: "Kong", name: "kong", number: 82)
+        let result = try await makeClient().fetchMilestoneSummary(owner: "SampleOrg", name: "sampleorg", number: 82)
 
         XCTAssertEqual(result.deliveryDenominator, 0)
         XCTAssertNil(result.deliveryProgress)
@@ -92,7 +92,7 @@ final class MilestoneSummaryTests: XCTestCase {
 
     func testTruncatedListDoesNotChangeTheProgress() async throws {
         MilestoneFixture.respond(with: summary(milestone(open: 8, merged: 17, closed: 3)))
-        var result = try await makeClient().fetchMilestoneSummary(owner: "Kong", name: "kong", number: 82)
+        var result = try await makeClient().fetchMilestoneSummary(owner: "SampleOrg", name: "sampleorg", number: 82)
         let before = result.deliveryProgress
 
         result.listTruncated = true
@@ -105,7 +105,7 @@ final class MilestoneSummaryTests: XCTestCase {
 
     func testUnreadCountStaysUnknownInsteadOfZero() async throws {
         MilestoneFixture.respond(with: summary(milestone(open: 4, merged: nil, closed: 1)))
-        let result = try await makeClient().fetchMilestoneSummary(owner: "Kong", name: "kong", number: 82)
+        let result = try await makeClient().fetchMilestoneSummary(owner: "SampleOrg", name: "sampleorg", number: 82)
 
         XCTAssertEqual(result.openCount, 4)
         XCTAssertNil(result.mergedCount)
@@ -118,7 +118,7 @@ final class MilestoneSummaryTests: XCTestCase {
     func testGraphQLErrorThrowsInsteadOfReportingEmptyMilestone() async {
         MilestoneFixture.fail(with: summary(nil), errors: [["message": "Something went wrong"]])
         do {
-            _ = try await makeClient().fetchMilestoneSummary(owner: "Kong", name: "kong", number: 82)
+            _ = try await makeClient().fetchMilestoneSummary(owner: "SampleOrg", name: "sampleorg", number: 82)
             XCTFail("A GraphQL error must not produce a summary")
         } catch let error as MonitorTransportError {
             guard case .graphQLErrors(let messages, paths: let paths) = error else {
@@ -134,10 +134,10 @@ final class MilestoneSummaryTests: XCTestCase {
     func testInvisibleMilestoneIsReportedAsNotFound() async {
         MilestoneFixture.respond(with: summary(nil))
         do {
-            _ = try await makeClient().fetchMilestoneSummary(owner: "Kong", name: "kong", number: 82)
+            _ = try await makeClient().fetchMilestoneSummary(owner: "SampleOrg", name: "sampleorg", number: 82)
             XCTFail("A missing milestone must not produce a summary")
         } catch let error as GitHubAPIClient.MilestoneSummaryError {
-            XCTAssertEqual(error, .milestoneNotFound(repo: "Kong/kong", number: 82))
+            XCTAssertEqual(error, .milestoneNotFound(repo: "SampleOrg/sampleorg", number: 82))
         } catch {
             XCTFail("Unexpected error \(error)")
         }
@@ -146,7 +146,7 @@ final class MilestoneSummaryTests: XCTestCase {
     func testHTTPFailureThrows() async {
         MilestoneFixture.respond(status: 502, body: Data("bad gateway".utf8))
         do {
-            _ = try await makeClient().fetchMilestoneSummary(owner: "Kong", name: "kong", number: 82)
+            _ = try await makeClient().fetchMilestoneSummary(owner: "SampleOrg", name: "sampleorg", number: 82)
             XCTFail("An HTTP failure must not produce a summary")
         } catch let error as MonitorTransportError {
             guard case .http(let status) = error else {
@@ -163,10 +163,10 @@ final class MilestoneSummaryTests: XCTestCase {
     /// A rename must not change which milestone the summary belongs to.
     func testRenamedMilestoneKeepsTheSameBinding() async throws {
         MilestoneFixture.respond(with: summary(milestone(open: 2, merged: 5, closed: 0, title: "4.0.0")))
-        let before = try await makeClient().fetchMilestoneSummary(owner: "Kong", name: "kong", number: 82)
+        let before = try await makeClient().fetchMilestoneSummary(owner: "SampleOrg", name: "sampleorg", number: 82)
 
         MilestoneFixture.respond(with: summary(milestone(open: 2, merged: 5, closed: 0, title: "4.0.0 (renamed)")))
-        let after = try await makeClient().fetchMilestoneSummary(owner: "Kong", name: "kong", number: 82)
+        let after = try await makeClient().fetchMilestoneSummary(owner: "SampleOrg", name: "sampleorg", number: 82)
 
         XCTAssertEqual(before.repoFullName, after.repoFullName)
         XCTAssertEqual(before.number, after.number)
@@ -177,7 +177,7 @@ final class MilestoneSummaryTests: XCTestCase {
         MilestoneFixture.respond(with: summary(milestone(open: 1, merged: 1, closed: 0,
                                                         state: "CLOSED",
                                                         dueOn: "2026-01-02T00:00:00Z")))
-        let result = try await makeClient().fetchMilestoneSummary(owner: "Kong", name: "kong", number: 82)
+        let result = try await makeClient().fetchMilestoneSummary(owner: "SampleOrg", name: "sampleorg", number: 82)
 
         XCTAssertEqual(result.state, .closed)
         XCTAssertEqual(result.dueOn, DateFormatters.parseISO8601("2026-01-02T00:00:00Z"))
@@ -188,7 +188,7 @@ final class MilestoneSummaryTests: XCTestCase {
     /// combine issues with pull requests.
     func testQueryCountsPullRequestsPerStateOnly() async throws {
         MilestoneFixture.respond(with: summary(milestone(open: 1, merged: 0, closed: 1)))
-        _ = try await makeClient().fetchMilestoneSummary(owner: "Kong", name: "kong", number: 82)
+        _ = try await makeClient().fetchMilestoneSummary(owner: "SampleOrg", name: "sampleorg", number: 82)
 
         let query = MilestoneFixture.lastQuery ?? ""
         XCTAssertTrue(query.contains("pullRequests(states: [OPEN])"))
@@ -198,8 +198,8 @@ final class MilestoneSummaryTests: XCTestCase {
         XCTAssertFalse(query.contains("issues(states:"))
         XCTAssertFalse(query.lowercased().contains("openissues"))
 
-        XCTAssertEqual(MilestoneFixture.lastVariables?["owner"] as? String, "Kong")
-        XCTAssertEqual(MilestoneFixture.lastVariables?["name"] as? String, "kong")
+        XCTAssertEqual(MilestoneFixture.lastVariables?["owner"] as? String, "SampleOrg")
+        XCTAssertEqual(MilestoneFixture.lastVariables?["name"] as? String, "sampleorg")
         XCTAssertEqual(MilestoneFixture.lastVariables?["number"] as? Int, 82)
     }
 }

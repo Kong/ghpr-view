@@ -40,7 +40,7 @@ final class ProfileAgentPromptTests: XCTestCase {
 
     private let sampleProfiles = [
         Profile(id: "personal-default", name: "Personal Daily", kind: .personal),
-        Profile(id: "team-kong", name: "Team", kind: .team)
+        Profile(id: "team-sampleorg", name: "Team", kind: .team)
     ]
 
     private func runBash(token: String, argument: String, home: String) throws -> String {
@@ -64,16 +64,16 @@ final class ProfileAgentPromptTests: XCTestCase {
     func testPromptInjectsResolvedCLIAndProfileContextAsJSON() throws {
         let prompt = ProfileAgentPrompt.make(
             profiles: sampleProfiles,
-            activeProfileID: "team-kong",
+            activeProfileID: "team-sampleorg",
             cli: .executable("/opt/homebrew/bin/ghpr"),
             loginHomeDirectory: "/Users/alice"
         )
         let json = try context(from: prompt)
 
         XCTAssertEqual(json["cliCommand"] as? String, "'/opt/homebrew/bin/ghpr'")
-        XCTAssertEqual(json["existingProfileIDs"] as? [String], ["personal-default", "team-kong"])
+        XCTAssertEqual(json["existingProfileIDs"] as? [String], ["personal-default", "team-sampleorg"])
         let active = try XCTUnwrap(json["activeProfile"] as? [String: String])
-        XCTAssertEqual(active["id"], "team-kong")
+        XCTAssertEqual(active["id"], "team-sampleorg")
         XCTAssertEqual(active["type"], "team")
         XCTAssertFalse(prompt.contains(NSHomeDirectory()))
         XCTAssertFalse(prompt.contains("/Users/"))
@@ -183,7 +183,7 @@ final class ProfileAgentPromptTests: XCTestCase {
             XCTAssertTrue(prompt.contains(phrase), "missing workflow guardrail: \(phrase)")
         }
         XCTAssertFalse(prompt.lowercased().contains("mcp-ghpr"))
-        XCTAssertFalse(prompt.contains("kong"))
+        XCTAssertFalse(prompt.contains("sampleorg"))
     }
 
     func testPromptFallsBackWhenActiveProfileIsMissing() throws {
@@ -208,7 +208,7 @@ final class ProfileAgentPromptTests: XCTestCase {
         )
         let json = try context(from: prompt)
         XCTAssertTrue(json["cliCommand"] is NSNull)
-        XCTAssertEqual(json["existingProfileIDs"] as? [String], ["personal-default", "team-kong"])
+        XCTAssertEqual(json["existingProfileIDs"] as? [String], ["personal-default", "team-sampleorg"])
         XCTAssertTrue(prompt.contains("Install the `ghpr` CLI, then copy this prompt again"))
         XCTAssertTrue(prompt.contains("Provide the full path to an existing executable `ghpr`"))
         XCTAssertTrue(prompt.contains("test -x"))

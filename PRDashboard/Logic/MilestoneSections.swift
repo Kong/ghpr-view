@@ -113,8 +113,8 @@ enum MilestoneSections {
         observationRound: (LocalPRSnapshot) -> Int? = { _ in nil },
         isBlocked: (LocalPRSnapshot) -> Bool = { _ in false }
     ) -> Result {
-        // Repository spelling is not identity: a binding may say `kong/kong` while the cache says
-        // `Kong/kong`. Normalising the keys once means a due date, a count or a closed state is not
+        // Repository spelling is not identity: a binding may say `sampleorg/sampleorg` while the cache says
+        // `SampleOrg/sampleorg`. Normalising the keys once means a due date, a count or a closed state is not
         // lost because someone capitalised the owner differently somewhere upstream.
         let progress = normalisedProgress(progress)
         let evaluations = normalisedEvaluations(evaluations)

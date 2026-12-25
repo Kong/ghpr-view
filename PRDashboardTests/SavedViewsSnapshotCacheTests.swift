@@ -77,7 +77,7 @@ extension XCTestCase {
 /// marks the old values instead of deleting them, and one load per identifier even when two
 /// views refresh at the same moment.
 final class SavedViewsSnapshotCacheTests: XCTestCase {
-    private let reference = PullRequestReference(owner: "Kong", repo: "kong", number: 42)
+    private let reference = PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 42)
     private var identifier: String { reference.identifier }
     private let t0 = Date(timeIntervalSince1970: 1_700_000_000)
 
@@ -121,7 +121,7 @@ final class SavedViewsSnapshotCacheTests: XCTestCase {
         let cache = SavedViewsSnapshotCache()
         await cache.apply(.complete(capture()), identifier: identifier, headOID: "sha1", at: t0)
         let entry = await cache.entry(for: identifier)
-        XCTAssertEqual(entry?.identifier, "Kong/kong#42", "binding survives a rename because it is the stable id")
+        XCTAssertEqual(entry?.identifier, "SampleOrg/sampleorg#42", "binding survives a rename because it is the stable id")
         XCTAssertEqual(entry?.headOID, "sha1")
         XCTAssertEqual(entry?.isIncomplete, false)
     }
@@ -628,7 +628,7 @@ final class SavedViewsSnapshotCacheTests: XCTestCase {
 @MainActor
 final class SavedViewsSnapshotCoordinatorTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_700_000_000)
-    private let reference = PullRequestReference(owner: "Kong", repo: "kong", number: 42)
+    private let reference = PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 42)
     private var identifier: String { reference.identifier }
 
     private func capture(
@@ -661,7 +661,7 @@ final class SavedViewsSnapshotCoordinatorTests: XCTestCase {
         let summary = await coordinator.apply(
             captures: [capture()],
             references: ["PR_42": reference],
-            expectedHeads: ["Kong/kong#42": "sha1"],
+            expectedHeads: ["SampleOrg/sampleorg#42": "sha1"],
             at: t0
         )
 
@@ -683,7 +683,7 @@ final class SavedViewsSnapshotCoordinatorTests: XCTestCase {
         let summary = await coordinator.apply(
             captures: [capture(incomplete: MonitorIncompleteReason(kind: .rateLimited, statusCode: nil, detail: nil))],
             references: ["PR_42": reference],
-            expectedHeads: ["Kong/kong#42": "sha1"],
+            expectedHeads: ["SampleOrg/sampleorg#42": "sha1"],
             at: t0
         )
 
@@ -709,7 +709,7 @@ final class SavedViewsSnapshotCoordinatorTests: XCTestCase {
                 rollupState: nil
             )],
             references: ["PR_42": reference],
-            expectedHeads: ["Kong/kong#42": "sha1"],
+            expectedHeads: ["SampleOrg/sampleorg#42": "sha1"],
             at: t0
         )
 
@@ -730,7 +730,7 @@ final class SavedViewsSnapshotCoordinatorTests: XCTestCase {
         let summary = await coordinator.apply(
             captures: [values],
             references: ["PR_42": reference],
-            expectedHeads: ["Kong/kong#42": "sha1"],
+            expectedHeads: ["SampleOrg/sampleorg#42": "sha1"],
             at: t0
         )
 
@@ -749,13 +749,13 @@ final class SavedViewsSnapshotCoordinatorTests: XCTestCase {
     func testAMixedBatchKeepsMatchedRejectedAndHeadlessCapturesApart() async {
         let cache = SavedViewsSnapshotCache()
         let coordinator = SavedViewsSnapshotCoordinator(cache: cache)
-        let other = PullRequestReference(owner: "Kong", repo: "kong", number: 43)
-        let headless = PullRequestReference(owner: "Kong", repo: "kong", number: 44)
+        let other = PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 43)
+        let headless = PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 44)
         // Prior values exist for all three PRs, so "not overwritten" is observable.
         await coordinator.apply(
             captures: [capture(), capture(nodeID: "PR_43"), capture(nodeID: "PR_44")],
             references: ["PR_42": reference, "PR_43": other, "PR_44": headless],
-            expectedHeads: ["Kong/kong#42": "sha1", "Kong/kong#43": "sha1", "Kong/kong#44": "sha1"],
+            expectedHeads: ["SampleOrg/sampleorg#42": "sha1", "SampleOrg/sampleorg#43": "sha1", "SampleOrg/sampleorg#44": "sha1"],
             at: t0
         )
 
@@ -766,7 +766,7 @@ final class SavedViewsSnapshotCoordinatorTests: XCTestCase {
                 capture(nodeID: "PR_44", head: nil, checkID: "job-headless"),
             ],
             references: ["PR_42": reference, "PR_43": other, "PR_44": headless],
-            expectedHeads: ["Kong/kong#42": "sha1", "Kong/kong#43": "sha1", "Kong/kong#44": "sha1"],
+            expectedHeads: ["SampleOrg/sampleorg#42": "sha1", "SampleOrg/sampleorg#43": "sha1", "SampleOrg/sampleorg#44": "sha1"],
             at: t0.addingTimeInterval(60)
         )
 
@@ -825,12 +825,12 @@ final class SavedViewsSnapshotCoordinatorTests: XCTestCase {
     /// One capture from another revision must be dropped from both the cache and the
     /// evaluation, and the drop must be visible.
     func testABatchCaptureForAnotherHeadIsNeitherStoredNorEvaluated() async {
-        let other = PullRequestReference(owner: "Kong", repo: "kong", number: 43)
+        let other = PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 43)
         let coordinator = SavedViewsSnapshotCoordinator()
         let summary = await coordinator.apply(
             captures: [capture(head: "shaOther", checkID: "job-stale"), capture(nodeID: "PR_43")],
             references: ["PR_42": reference, "PR_43": other],
-            expectedHeads: ["Kong/kong#42": "sha1", "Kong/kong#43": "sha1"],
+            expectedHeads: ["SampleOrg/sampleorg#42": "sha1", "SampleOrg/sampleorg#43": "sha1"],
             at: t0
         )
 
@@ -846,7 +846,7 @@ final class SavedViewsSnapshotCoordinatorTests: XCTestCase {
     /// the cache's buckets: one PR without evidence must not mark another PR's CI untrusted,
     /// and a PR whose values were kept by the cache is not "no conclusion".
     func testCITrustworthinessIsDecidedPerPRFromTheEvaluatedCapture() async {
-        let other = PullRequestReference(owner: "Kong", repo: "kong", number: 43)
+        let other = PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 43)
         let untrustedReason = MonitorIncompleteReason(
             kind: .requirednessUnavailable, statusCode: nil, detail: "rollup rejected isRequired"
         )
@@ -859,7 +859,7 @@ final class SavedViewsSnapshotCoordinatorTests: XCTestCase {
         let summary = await coordinator.apply(
             captures: [untrusted, clean],
             references: ["PR_42": reference, "PR_43": other],
-            expectedHeads: ["Kong/kong#42": "sha1", "Kong/kong#43": "sha1"],
+            expectedHeads: ["SampleOrg/sampleorg#42": "sha1", "SampleOrg/sampleorg#43": "sha1"],
             at: t0
         )
 
@@ -870,7 +870,7 @@ final class SavedViewsSnapshotCoordinatorTests: XCTestCase {
 
     /// A pass that reached no conclusion for one PR says so for that PR only.
     func testAPassWithNoConclusionForAPRDoesNotAffectItsNeighbours() async {
-        let other = PullRequestReference(owner: "Kong", repo: "kong", number: 43)
+        let other = PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 43)
         let coordinator = SavedViewsSnapshotCoordinator()
         let summary = await coordinator.apply(
             captures: [
@@ -882,7 +882,7 @@ final class SavedViewsSnapshotCoordinatorTests: XCTestCase {
                 capture(nodeID: "PR_43"),
             ],
             references: ["PR_42": reference, "PR_43": other],
-            expectedHeads: ["Kong/kong#42": "sha1", "Kong/kong#43": "sha1"],
+            expectedHeads: ["SampleOrg/sampleorg#42": "sha1", "SampleOrg/sampleorg#43": "sha1"],
             at: t0
         )
 
@@ -900,7 +900,7 @@ final class SavedViewsSnapshotCoordinatorTests: XCTestCase {
         await coordinator.apply(
             captures: [capture()],
             references: ["PR_42": reference],
-            expectedHeads: ["Kong/kong#42": "sha1"],
+            expectedHeads: ["SampleOrg/sampleorg#42": "sha1"],
             at: t0
         )
 
@@ -911,7 +911,7 @@ final class SavedViewsSnapshotCoordinatorTests: XCTestCase {
                 rollupState: nil
             )],
             references: ["PR_42": reference],
-            expectedHeads: ["Kong/kong#42": "sha1"],
+            expectedHeads: ["SampleOrg/sampleorg#42": "sha1"],
             at: t0.addingTimeInterval(30)
         )
 
@@ -943,7 +943,7 @@ final class SavedViewsSnapshotCoordinatorTests: XCTestCase {
         let summary = await coordinator.apply(
             captures: [values],
             references: ["PR_42": reference],
-            expectedHeads: ["Kong/kong#42": "sha1"],
+            expectedHeads: ["SampleOrg/sampleorg#42": "sha1"],
             at: t0
         )
 
@@ -968,7 +968,7 @@ final class SavedViewsSnapshotCoordinatorTests: XCTestCase {
         let summary = await coordinator.apply(
             captures: [capture(keepValues: false)],
             references: ["PR_42": reference],
-            expectedHeads: ["Kong/kong#42": "sha1"],
+            expectedHeads: ["SampleOrg/sampleorg#42": "sha1"],
             at: t0
         )
 
@@ -987,14 +987,14 @@ final class SavedViewsSnapshotCoordinatorTests: XCTestCase {
         await coordinator.apply(
             captures: [capture()],
             references: ["PR_42": reference],
-            expectedHeads: ["Kong/kong#42": "sha1"],
+            expectedHeads: ["SampleOrg/sampleorg#42": "sha1"],
             at: t0
         )
 
         let summary = await coordinator.apply(
             captures: [capture(incomplete: MonitorIncompleteReason(kind: .httpError, statusCode: 502, detail: nil))],
             references: ["PR_42": reference],
-            expectedHeads: ["Kong/kong#42": "sha1"],
+            expectedHeads: ["SampleOrg/sampleorg#42": "sha1"],
             at: t0.addingTimeInterval(60)
         )
 
@@ -1015,35 +1015,35 @@ final class SavedViewsSnapshotCoordinatorTests: XCTestCase {
             at: t0
         )
         XCTAssertTrue(summary.refreshed.isEmpty)
-        let entries = await coordinator.entries(for: ["Kong/kong#42"])
+        let entries = await coordinator.entries(for: ["SampleOrg/sampleorg#42"])
         XCTAssertTrue(entries.isEmpty)
     }
 
     /// A view shows only its own members, in its own order, and never invents an entry.
     func testEntriesFollowViewMembership() async {
         let coordinator = SavedViewsSnapshotCoordinator()
-        let other = PullRequestReference(owner: "Kong", repo: "kong", number: 43)
+        let other = PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 43)
         await coordinator.apply(
             captures: [capture(), capture(nodeID: "PR_43")],
             references: ["PR_42": reference, "PR_43": other],
-            expectedHeads: ["Kong/kong#42": "sha1", "Kong/kong#43": "sha1"],
+            expectedHeads: ["SampleOrg/sampleorg#42": "sha1", "SampleOrg/sampleorg#43": "sha1"],
             at: t0
         )
 
         let onlySecond = await coordinator.entries(for: [other.identifier])
         XCTAssertEqual(onlySecond.map(\.identifier), [other.identifier])
 
-        let unknown = await coordinator.entries(for: ["Kong/kong#999"])
+        let unknown = await coordinator.entries(for: ["SampleOrg/sampleorg#999"])
         XCTAssertTrue(unknown.isEmpty, "an unread PR is not a PR with no checks")
     }
 
     func testPruneKeepsTheUnionOfEveryView() async {
         let coordinator = SavedViewsSnapshotCoordinator()
-        let other = PullRequestReference(owner: "Kong", repo: "kong", number: 43)
+        let other = PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 43)
         await coordinator.apply(
             captures: [capture(), capture(nodeID: "PR_43")],
             references: ["PR_42": reference, "PR_43": other],
-            expectedHeads: ["Kong/kong#42": "sha1", "Kong/kong#43": "sha1"],
+            expectedHeads: ["SampleOrg/sampleorg#42": "sha1", "SampleOrg/sampleorg#43": "sha1"],
             at: t0
         )
 
@@ -1059,9 +1059,9 @@ final class SavedViewsSnapshotCoordinatorTests: XCTestCase {
 @MainActor
 final class SavedViewsCITrustTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_700_000_000)
-    private let degraded = PullRequestReference(owner: "Kong", repo: "kong", number: 42)
-    private let clean = PullRequestReference(owner: "Kong", repo: "kong", number: 43)
-    private let neverReached = PullRequestReference(owner: "Kong", repo: "kong", number: 44)
+    private let degraded = PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 42)
+    private let clean = PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 43)
+    private let neverReached = PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 44)
 
     private func capture(nodeID: String, head: String, checks: Bool, incomplete: MonitorIncompleteReason?) -> MonitorCICapture {
         let check = MonitorCheckRun(
@@ -1087,26 +1087,26 @@ final class SavedViewsCITrustTests: XCTestCase {
                 capture(nodeID: "PR_43", head: "sha1", checks: false, incomplete: nil),
             ],
             references: ["PR_42": degraded, "PR_43": clean],
-            expectedHeads: ["Kong/kong#42": "sha1", "Kong/kong#43": "sha1"],
+            expectedHeads: ["SampleOrg/sampleorg#42": "sha1", "SampleOrg/sampleorg#43": "sha1"],
             at: t0
         )
 
-        XCTAssertEqual(summary.ciUntrusted, ["Kong/kong#42"], "only the read that failed its own requirement")
+        XCTAssertEqual(summary.ciUntrusted, ["SampleOrg/sampleorg#42"], "only the read that failed its own requirement")
 
         var degradedSnapshot = PRSnapshot()
         degradedSnapshot.incompleteSources = []
-        let marked = summary.snapshotWithCITruth(degradedSnapshot, identifier: "Kong/kong#42")
+        let marked = summary.snapshotWithCITruth(degradedSnapshot, identifier: "SampleOrg/sampleorg#42")
         XCTAssertTrue(marked.incompleteSources.contains(.ci), "this PR's CI is not trustworthy")
 
         var cleanSnapshot = PRSnapshot()
         cleanSnapshot.incompleteSources = []
-        let unmarked = summary.snapshotWithCITruth(cleanSnapshot, identifier: "Kong/kong#43")
+        let unmarked = summary.snapshotWithCITruth(cleanSnapshot, identifier: "SampleOrg/sampleorg#43")
         XCTAssertFalse(unmarked.incompleteSources.contains(.ci),
                        "no checks is a conclusion, not a gap — marking it would say 'unknown'")
 
         var otherSources = PRSnapshot()
         otherSources.incompleteSources = [.reviewThreads]
-        let untouched = summary.snapshotWithCITruth(otherSources, identifier: "Kong/kong#44")
+        let untouched = summary.snapshotWithCITruth(otherSources, identifier: "SampleOrg/sampleorg#44")
         XCTAssertTrue(untouched.incompleteSources.contains(.ci), "a PR this pass never reached is not 'no CI'")
         XCTAssertTrue(untouched.incompleteSources.contains(.reviewThreads), "and other sources keep their own truth")
     }

@@ -184,15 +184,31 @@ struct SavedViewWorkspaceView: View {
 
     private func milestoneRows(_ data: MilestoneViewData, phase: SavedViewPhase) -> some View {
         ScrollView {
-            MilestoneSectionsView(
-                data: data,
-                profileID: model.activeMilestoneProfileID,
-                collapseState: $milestoneCollapseState,
-                now: Date(),
-                isFilterActive: !model.milestoneFilter(for: currentViewID).isEmpty,
-                phase: phase,
-                rowContent: { row in AnyView(milestoneRowView(row)) }
-            )
+            VStack(alignment: .leading, spacing: 8) {
+                if let focus = model.milestoneSectionFocus {
+                    HStack(spacing: 8) {
+                        Text("Milestone: \(focus.title)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Button("Show All Milestones") { model.clearMilestoneSectionFocus() }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("workspace-milestone-focus")
+                }
+                MilestoneSectionsView(
+                    data: data,
+                    profileID: model.activeMilestoneProfileID,
+                    collapseState: $milestoneCollapseState,
+                    now: Date(),
+                    isFilterActive: model.hasMilestoneFilter(for: currentViewID),
+                    phase: phase,
+                    rowContent: { row in AnyView(milestoneRowView(row)) }
+                )
+            }
             .padding(8)
         }
     }

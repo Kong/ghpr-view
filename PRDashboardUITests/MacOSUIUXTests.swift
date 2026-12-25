@@ -1372,13 +1372,13 @@ final class MacOSUIUXTests: XCTestCase {
         let org = element(app, "settings-view-editor-milestone-org")
         XCTAssertTrue(scrollIntoView(org, in: form), "The organization field has to be reachable")
         org.click()
-        org.typeText("Kong")
-        XCTAssertEqual(controlValue(org), "Kong")
+        org.typeText("SampleOrg")
+        XCTAssertEqual(controlValue(org), "SampleOrg")
 
         let repo = element(app, "settings-view-editor-milestone-repo")
         repo.click()
-        repo.typeText("kong")
-        XCTAssertEqual(controlValue(repo), "kong",
+        repo.typeText("sampleorg")
+        XCTAssertEqual(controlValue(repo), "sampleorg",
                        "the repository field holds the name alone; the owner stays in the field above")
 
         let milestone = element(app, "settings-view-editor-milestone")
@@ -1400,10 +1400,10 @@ final class MacOSUIUXTests: XCTestCase {
         // The same field takes the title, which needs no lookup and is what filtering compares.
         milestone.click()
         milestone.typeKey("a", modifierFlags: .command)
-        milestone.typeText("aigw-2.4.1")
-        XCTAssertEqual(controlValue(milestone), "aigw-2.4.1")
+        milestone.typeText("api-2.4.1")
+        XCTAssertEqual(controlValue(milestone), "api-2.4.1")
         name.click()
-        XCTAssertEqual(controlValue(milestone), "aigw-2.4.1",
+        XCTAssertEqual(controlValue(milestone), "api-2.4.1",
             "Leaving the field keeps the typed title while its validation state settles")
         // The refusal added a line above the buttons, so the same click has to be brought back
         // into view instead of landing where Commit used to be.
@@ -1429,8 +1429,8 @@ final class MacOSUIUXTests: XCTestCase {
         let saved = try XCTUnwrap(views.first { $0["name"] as? String == "Release check" })
         let source = saved["source"] as? [String: Any]
         let binding = source?["milestone"] as? [String: Any]
-        XCTAssertEqual(binding?["repo"] as? String, "Kong/kong")
-        XCTAssertEqual(binding?["title"] as? String, "aigw-2.4.1", "The title is what the view saves")
+        XCTAssertEqual(binding?["repo"] as? String, "SampleOrg/sampleorg")
+        XCTAssertEqual(binding?["title"] as? String, "api-2.4.1", "The title is what the view saves")
         XCTAssertNil(binding?["number"] as? Int, "A typed title names no GitHub number, and none is invented")
     }
 

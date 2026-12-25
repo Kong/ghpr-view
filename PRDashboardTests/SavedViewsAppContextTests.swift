@@ -31,7 +31,7 @@ final class SavedViewsAppContextTests: XCTestCase {
     }
 
     /// §2.6's production entry, not a hand-set scope: activating B must move which profile's
-    /// filter is read, and activating A again must bring A's back. KongPilot's gap on `b2b914f`.
+    /// filter is read, and activating A again must bring A's back. Regression from `b2b914f`.
     func testActivatingAnotherProfileMovesTheUIStateScopeAndBackAgain() {
         let controller = SavedViewUIStateController(store: SavedViewUIStateStore(directory: directory))
         let context = SavedViewsAppContext(
@@ -167,7 +167,7 @@ final class SavedViewsAppContextTests: XCTestCase {
         )
         context.reloadViews()
 
-        let ref = SavedViewRowRef(repository: "kong/kong", number: 7)
+        let ref = SavedViewRowRef(repository: "sampleorg/sampleorg", number: 7)
         controller.setFilter(SavedViewQuickFilter(text: "keep"), for: "alpha")
         controller.togglePin(ref, in: "alpha")
         controller.setScrollAnchor(ref, for: "alpha")
@@ -348,11 +348,11 @@ final class SavedViewsAppContextTests: XCTestCase {
             lastSyncedAt: Date(timeIntervalSince1970: 1_700_000_500),
             prs: prs.map { number in
                 SavedViewEvaluationPR(
-                    repository: "kong/kong",
+                    repository: "sampleorg/sampleorg",
                     number: number,
                     title: "PR \(number)",
                     authorLogin: "alice",
-                    url: URL(string: "https://github.com/kong/kong/pull/\(number)")!,
+                    url: URL(string: "https://github.com/sampleorg/sampleorg/pull/\(number)")!,
                     stageRaw: PRStage.inReview.rawValue,
                     actorRaw: NextActor.reviewer.rawValue,
                     blockers: [],
@@ -378,7 +378,7 @@ final class SavedViewsAppContextTests: XCTestCase {
         SavedViewWorkspaceModel.TeamOpsRound(
             profileID: profileID,
             teamContext: TeamContext(memberSource: .manual, members: [TeamMemberEntry(login: "alice")]),
-            allPRs: prs.map { PRSnapshot(repo: "kong/kong", number: $0) },
+            allPRs: prs.map { PRSnapshot(repo: "sampleorg/sampleorg", number: $0) },
             openSetComplete: true,
             rules: BlockerRules(),
             syncOutcome: .notAttempted,
@@ -469,7 +469,7 @@ final class SavedViewsAppContextTests: XCTestCase {
         let context = makeContext()
         context.reloadViews()
         let controller = context.panelContext(openViewsSettings: {}).controller
-        let row = SavedViewRowRef(repository: "Kong/kong", number: 42)
+        let row = SavedViewRowRef(repository: "SampleOrg/sampleorg", number: 42)
         controller.setFilter(SavedViewQuickFilter(text: "forty-two"), for: id)
         controller.togglePin(row, in: id)
         controller.setScrollAnchor(row, for: id)

@@ -53,7 +53,7 @@ final class TeamOpsAggregatorTests: XCTestCase {
         lastHumanActivityHoursAgo: Double? = nil,
         timelineNeverRequested: Bool = false
     ) -> PRSnapshot {
-        var snapshot = PRSnapshot(repo: "Kong/kong", number: number)
+        var snapshot = PRSnapshot(repo: "SampleOrg/sampleorg", number: number)
         snapshot.state = state
         snapshot.isDraft = draft
         snapshot.authorLogin = "author"
@@ -981,7 +981,7 @@ final class TeamOpsAggregatorTests: XCTestCase {
         let complete = TeamOpsAggregator.summary(input([queuedApprovedPR(1)]))
 
         XCTAssertNil(complete.standupBuckets.stageUnknownReason)
-        XCTAssertEqual(complete.standupBuckets.readyToMerge.map(\.display), ["Kong/kong#1"])
+        XCTAssertEqual(complete.standupBuckets.readyToMerge.map(\.display), ["SampleOrg/sampleorg#1"])
         let standup = standupSection(TeamOpsRenderer.markdown(complete))
         XCTAssertFalse(standup.contains("- ready to merge: —"), standup)
     }
@@ -1249,9 +1249,9 @@ final class TeamOpsRoundCompletenessTests: XCTestCase {
 final class CollectionFingerprintTests: XCTestCase {
     func testReorderingOrDuplicatingRepositoriesIsTheSameFingerprint() {
         var a = Configuration.default
-        a.repositories = ["kong/a", "kong/b"]
+        a.repositories = ["sampleorg/a", "sampleorg/b"]
         var b = a
-        b.repositories = ["kong/b", "kong/a", "kong/a"]
+        b.repositories = ["sampleorg/b", "sampleorg/a", "sampleorg/a"]
         XCTAssertEqual(PRManager.collectionFingerprint(a), PRManager.collectionFingerprint(b))
     }
 
@@ -1262,7 +1262,7 @@ final class CollectionFingerprintTests: XCTestCase {
             mutate(&config)
             return PRManager.collectionFingerprint(config)
         }
-        XCTAssertNotEqual(base, changed { $0.repositories = ["kong/only"] })
+        XCTAssertNotEqual(base, changed { $0.repositories = ["sampleorg/only"] })
         XCTAssertNotEqual(base, changed { $0.showDrafts.toggle() })
         XCTAssertNotEqual(base, changed { $0.minimumApprovalsForReadyToMerge += 1 })
         XCTAssertNotEqual(base, changed { $0.ciStatusExcludeFilter = "flaky" })
@@ -1297,7 +1297,7 @@ final class TeamOpsSetupTests: XCTestCase {
         views: [SavedViewDefinition]? = nil,
         syncOutcome: TeamSyncOutcome = .notAttempted,
         openSetComplete: Bool = true,
-        prs: [PRSnapshot] = [PRSnapshot(repo: "kong/kong", number: 1)]
+        prs: [PRSnapshot] = [PRSnapshot(repo: "sampleorg/sampleorg", number: 1)]
     ) -> TeamOpsSetup {
         TeamOpsSetup.resolve(
             profileKind: kind,
@@ -1343,7 +1343,7 @@ final class TeamOpsSetupTests: XCTestCase {
             memberSource: .githubTeam,
             members: [],
             githubTeam: GitHubTeamCache(
-                org: "kong",
+                org: "sampleorg",
                 slug: "gateway",
                 lastSyncedAt: now.addingTimeInterval(-100),
                 logins: [],

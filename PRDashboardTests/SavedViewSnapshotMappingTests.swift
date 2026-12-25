@@ -10,7 +10,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
 
     private func header(
         number: Int,
-        repository: String = "Kong/kong",
+        repository: String = "SampleOrg/sampleorg",
         state: String = "open",
         mergedAt: Date? = nil
     ) -> LocalPRSnapshot {
@@ -55,7 +55,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     }
 
     func testTwoNormalPRsKeepTheirOwnIdentityAndNeitherIsMarkedForCI() {
-        let first = "Kong/kong#42", second = "Kong/kong#43"
+        let first = "SampleOrg/sampleorg#42", second = "SampleOrg/sampleorg#43"
         let result = SavedViewSnapshotMapping.snapshots(
             pass: summary([
                 first: capture(nodeID: "PR_42", checks: [check("unit", conclusion: "SUCCESS")]),
@@ -78,7 +78,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     }
 
     func testAMergeTimeReachesTheSnapshotOnlyOnAMergedPR() {
-        let merged = "Kong/kong#42", unmerged = "Kong/kong#43"
+        let merged = "SampleOrg/sampleorg#42", unmerged = "SampleOrg/sampleorg#43"
         let mergeTime = t0.addingTimeInterval(3_600)
         let result = SavedViewSnapshotMapping.snapshots(
             pass: summary([
@@ -101,7 +101,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     }
 
     func testAnUnmergedPRNeverGetsAMergeTimeEvenIfTheReadReportsOne() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
         let result = SavedViewSnapshotMapping.snapshots(
             pass: summary([identifier: capture(nodeID: "PR_42", checks: [check("unit", conclusion: "SUCCESS")])]),
             headers: [header(number: 42, state: "OPEN", mergedAt: t0)],
@@ -112,7 +112,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     }
 
     func testAnUntrustedCaptureMarksOnlyItsOwnPR() {
-        let bad = "Kong/kong#42", good = "Kong/kong#43"
+        let bad = "SampleOrg/sampleorg#42", good = "SampleOrg/sampleorg#43"
         let result = SavedViewSnapshotMapping.snapshots(
             pass: summary([
                 bad: capture(nodeID: "PR_42",
@@ -130,7 +130,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     }
 
     func testATrustedReadWithNoChecksIsAConclusionNotAGap() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
         let result = SavedViewSnapshotMapping.snapshots(
             pass: summary([identifier: capture(nodeID: "PR_42", checks: [])]),
             headers: [header(number: 42)],
@@ -144,7 +144,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     }
 
     func testAMemberWithoutAHeaderStaysInTheResultAndSaysSo() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
         let result = SavedViewSnapshotMapping.snapshots(
             pass: summary([identifier: capture(nodeID: "PR_42")]),
             headers: [],
@@ -154,14 +154,14 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
 
         let snapshot = result.snapshots[identifier]
         XCTAssertNotNil(snapshot, "dropping it would remove the PR from its views without saying so")
-        XCTAssertEqual(snapshot?.repo, "Kong/kong")
+        XCTAssertEqual(snapshot?.repo, "SampleOrg/sampleorg")
         XCTAssertEqual(snapshot?.number, 42)
         XCTAssertTrue(snapshot!.incompleteSources.contains(.header))
         XCTAssertEqual(result.membersWithoutDisplayRow, [identifier])
     }
 
     func testACaptureForAMemberNobodyAskedForIsReportedAndNotApplied() {
-        let asked = "Kong/kong#42", stray = "Kong/kong#99"
+        let asked = "SampleOrg/sampleorg#42", stray = "SampleOrg/sampleorg#99"
         var pass = summary([asked: capture(nodeID: "PR_42"), stray: capture(nodeID: "PR_99")])
         pass.considered = [asked]
         let result = SavedViewSnapshotMapping.snapshots(
@@ -177,10 +177,10 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     }
 
     func testTheHeadAndChecksComeFromThisPass() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
         let observation = MonitorPRObservation(
             prNodeID: "PR_42",
-            reference: PullRequestReference(owner: "Kong", repo: "kong", number: 42),
+            reference: PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 42),
             observations: [],
             capturedHeadOID: "shaCurrent",
             capturedAt: t0
@@ -202,7 +202,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     }
 
     func testAnUnknownHeadIsLeftEmptyRatherThanGuessed() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
         let result = SavedViewSnapshotMapping.snapshots(
             pass: summary([identifier: capture(nodeID: "PR_42")]),
             headers: [header(number: 42)],
@@ -214,7 +214,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     }
 
     func testACheckWithAConclusionThisBuildCannotReadMakesCINotTrustworthy() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
         let result = SavedViewSnapshotMapping.snapshots(
             pass: summary([identifier: capture(nodeID: "PR_42",
                                                checks: [check("unit", conclusion: "SOMETHING_NEW")])]),
@@ -237,7 +237,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     /// set, one shape per source, and it has to iterate the set itself: whoever adds a sixth
     /// decision source gets a red test instead of a silently happier engine.
     func testEveryDecisionSourceThatIsUnavailableIsReportedAsAGap() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
         for kind in PRSnapshot.mergeDecisionSources {
             let shapes = inputShapes(identifier: identifier, unavailable: kind)
             let result = SavedViewSnapshotMapping.snapshots(
@@ -265,7 +265,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
         let captures: [String: MonitorCICapture] = kind == .ci ? [:] : [identifier: capture(nodeID: "PR_42")]
         let observation = MonitorPRObservation(
             prNodeID: "PR_42",
-            reference: PullRequestReference(owner: "Kong", repo: "kong", number: 42),
+            reference: PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 42),
             observations: monitorObservations(unavailable: kind),
             capturedHeadOID: "sha1",
             capturedAt: t0
@@ -322,10 +322,10 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     /// Jonathan's case: a valid capture with the monitor's own CI copy absent must stay trusted.
     /// The two paths are independent, and demanding both would turn real evidence into "unknown".
     func testAValidCaptureWithoutTheMonitorCopyOfCIIsStillTrusted() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
         let observation = MonitorPRObservation(
             prNodeID: "PR_42",
-            reference: PullRequestReference(owner: "Kong", repo: "kong", number: 42),
+            reference: PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 42),
             observations: MonitorSourceKind.allCases.map { source in
                 MonitorSourceObservation(
                     source: source, isComplete: true, incompleteReason: nil,
@@ -350,7 +350,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     /// checks hanging under a workflow. The display list is a different thing, and reading it when
     /// the rollup is empty would fill a PR nothing was evaluated for.
     func testTheEvidenceIsTheRollupNotTheDisplayList() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
 
         var rollupOnly = capture(nodeID: "PR_42")
         rollupOnly.checks = []
@@ -379,7 +379,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     /// `"UNKNOWN"` is GitHub saying it is still computing; a missing field is this read not
     /// carrying it. Both land on `.unknown`, so only the mapping can keep them apart.
     func testAComputingMergeStateIsNotAGapButAMissingFieldIs() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
 
         var computing = payload(for: .header)
         computing.header?.mergeable = "UNKNOWN"
@@ -415,7 +415,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
         }
         let observation = MonitorPRObservation(
             prNodeID: "PR_42",
-            reference: PullRequestReference(owner: "Kong", repo: "kong", number: 42),
+            reference: PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 42),
             observations: sourceObservations,
             capturedHeadOID: "sha1",
             capturedAt: t0
@@ -432,7 +432,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     /// the source is not a gap, and the snapshot really carries what the payload said. If they can
     /// disagree, the engine judges on `.mergeable`/`.clean` while the PR is called known.
     func testAKnownSourceIsOneWhoseValuesAreActuallyCarried() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
         var headerPayload = payload(for: .header)
         headerPayload.header?.headOID = "shaFromPayload"
         headerPayload.header?.mergeable = "CONFLICTING"
@@ -440,7 +440,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
         headerPayload.header?.reviewDecision = "CHANGES_REQUESTED"
         let observation = MonitorPRObservation(
             prNodeID: "PR_42",
-            reference: PullRequestReference(owner: "Kong", repo: "kong", number: 42),
+            reference: PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 42),
             observations: [MonitorSourceObservation(
                 source: .header, isComplete: true, incompleteReason: nil,
                 payload: headerPayload, observedAt: t0
@@ -466,7 +466,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     /// The other half of the same rule: with no observation the source is a gap, and the defaults
     /// stay beneath it — which is exactly why the gap has to be reported.
     func testWithoutAnObservationTheSourceIsAGapRatherThanAnEmptyTruth() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
         let result = SavedViewSnapshotMapping.snapshots(
             pass: summary([identifier: capture(nodeID: "PR_42")]),
             headers: [header(number: 42)],
@@ -484,14 +484,14 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     /// implementation: a list that lives in the code can quietly absorb a fourth reason, which is
     /// how "we have not mapped it" and "we could not read it" become one thing again.
     func testGapsAreExactlyMissingPlusUntrustedPlusUnmapped() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
         // This build maps .header and .ci; the rest of the decision set is not mapped yet.
         // Every decision source is mapped now. The term stays in the identity so a future source
         // that arrives unmapped still has a place to be counted.
         let unmapped: Set<SourceKind> = []
         let observation = MonitorPRObservation(
             prNodeID: "PR_42",
-            reference: PullRequestReference(owner: "Kong", repo: "kong", number: 42),
+            reference: PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 42),
             observations: MonitorSourceKind.allCases.map { source in
                 MonitorSourceObservation(
                     source: source, isComplete: true, incompleteReason: nil,
@@ -529,10 +529,10 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     /// With every source delivered, nothing is a gap. This is the shape the engine needs before
     /// it can call a PR ready, so it is the positive half of everything above.
     func testAFullyObservedPRAccountsForEverySource() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
         let observation = MonitorPRObservation(
             prNodeID: "PR_42",
-            reference: PullRequestReference(owner: "Kong", repo: "kong", number: 42),
+            reference: PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 42),
             observations: MonitorSourceKind.allCases.map { source in
                 MonitorSourceObservation(
                     source: source, isComplete: true, incompleteReason: nil,
@@ -559,7 +559,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     /// green, the engine's own judgement of this snapshot is `ready`. It is the only test here that
     /// exercises the engine rather than the mapping, and it is what makes the gap tests meaningful.
     func testOldActivityCannotEstablishInactivityWhenAnActivitySourceHasAGap() throws {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
         var reviews = payload(for: .reviews)
         let oldReview = t0.addingTimeInterval(-7 * 24 * 60 * 60)
         reviews.reviews = [MonitorReview(
@@ -574,7 +574,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
 
         func snapshot(missing: MonitorSourceKind? = nil, partial: MonitorSourceKind? = nil) throws -> PRSnapshot {
             let observation = MonitorPRObservation(
-                prNodeID: "PR_42", reference: PullRequestReference(owner: "Kong", repo: "kong", number: 42),
+                prNodeID: "PR_42", reference: PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 42),
                 observations: MonitorSourceKind.allCases.filter { $0 != missing }.map { source in
                     MonitorSourceObservation(source: source, isComplete: source != partial, incompleteReason: nil,
                                              payload: activity[source] ?? payload(for: source), observedAt: t0)
@@ -612,7 +612,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     }
 
     func testAFullyObservedGreenPRIsJudgedReady() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
         var reviews = payload(for: .reviews)
         let approval = MonitorReview(
             id: "R1", author: "bob", authorNodeID: nil, state: "APPROVED", body: "",
@@ -622,7 +622,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
         reviews.latestOpinionatedReviews = [approval]
         let observation = MonitorPRObservation(
             prNodeID: "PR_42",
-            reference: PullRequestReference(owner: "Kong", repo: "kong", number: 42),
+            reference: PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 42),
             observations: MonitorSourceKind.allCases.map { source in
                 MonitorSourceObservation(
                     source: source, isComplete: true, incompleteReason: nil,
@@ -650,7 +650,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     /// The same snapshot with one gap in a decision source must not be judged ready — that is what
     /// the whole gap machinery is for, stated in the engine's own vocabulary.
     func testTheSamePRWithOneGapIsNotJudgedReady() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
         var reviews = payload(for: .reviews)
         let approval = MonitorReview(
             id: "R1", author: "bob", authorNodeID: nil, state: "APPROVED", body: "",
@@ -660,7 +660,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
         reviews.latestOpinionatedReviews = [approval]
         let observation = MonitorPRObservation(
             prNodeID: "PR_42",
-            reference: PullRequestReference(owner: "Kong", repo: "kong", number: 42),
+            reference: PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 42),
             // The reviews read did not finish this pass.
             observations: MonitorSourceKind.allCases.compactMap { source -> MonitorSourceObservation? in
                 guard source != .reviews else { return nil }
@@ -688,12 +688,12 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
         XCTAssertNotEqual(assessment.stage, .ready, "an absent reviews read must not read as 'nobody objected'")
     }
 
-    /// @KongPilot's three assertions for the head check on the separate resolution request, taken
+    /// Three regression assertions for the head check on the separate resolution request, taken
     /// end to end because each layer can look fine while the pair is not: the review read finished,
     /// its payload survives, Saved Views still records a gap, and the gap reaches the rule that
     /// would otherwise claim nobody had reviewed.
     func testAResolutionFromAnotherHeadCostsTheGapAndNotTheReviewRead() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
         var reviews = payload(for: .reviews)
         reviews.reviews = [MonitorReview(
             id: "R1", author: "bob", authorNodeID: nil, state: "APPROVED", body: "",
@@ -703,7 +703,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
         reviews.latestOpinionatedReviews = nil
         let observation = MonitorPRObservation(
             prNodeID: "PR_42",
-            reference: PullRequestReference(owner: "Kong", repo: "kong", number: 42),
+            reference: PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 42),
             observations: MonitorSourceKind.allCases.map { source in
                 MonitorSourceObservation(
                     source: source, isComplete: true, incompleteReason: nil,
@@ -747,7 +747,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     /// `ready` and remove one decision source at a time. Every removal must cost the ready stage,
     /// and the loop iterates the set so a sixth source is covered the day it appears.
     func testRemovingAnyOneDecisionSourceCostsTheReadyStage() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
         for removed in PRSnapshot.mergeDecisionSources {
             var reviews = payload(for: .reviews)
             reviews.reviews = [MonitorReview(
@@ -766,7 +766,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
             if removed == .ci { pass.evaluated = [:] }
             let observation = MonitorPRObservation(
                 prNodeID: "PR_42",
-                reference: PullRequestReference(owner: "Kong", repo: "kong", number: 42),
+                reference: PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 42),
                 observations: observations, capturedHeadOID: "sha1", capturedAt: t0
             )
             let snapshot = SavedViewSnapshotMapping.snapshots(
@@ -786,7 +786,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     }
 
     func testTheLatestVerdictPerReviewerWinsAndDismissalsAreNotVerdicts() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
         var reviews = payload(for: .reviews)
         reviews.latestOpinionatedReviews = [
             MonitorReview(id: "R1", author: "bob", authorNodeID: nil, state: "CHANGES_REQUESTED",
@@ -812,7 +812,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     /// history happens to contain no dismissal: "no dismissal seen" is not "these are the standing
     /// verdicts". Nothing is borrowed from the fold to fill the gap either.
     func testWithoutGithubsResolutionTheReviewsSourceIsAGapRatherThanAFold() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
         for states in [["CHANGES_REQUESTED"], ["CHANGES_REQUESTED", "DISMISSED"], ["APPROVED"]] {
             var reviews = payload(for: .reviews)
             reviews.latestOpinionatedReviews = nil
@@ -833,7 +833,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
 
     /// An explicitly empty resolution is a real answer: nobody holds a verdict.
     func testAnEmptyResolutionIsAKnownAnswerNotAGap() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
         var reviews = payload(for: .reviews)
         reviews.reviews = [MonitorReview(id: "R1", author: "bob", authorNodeID: nil, state: "DISMISSED",
                                          body: "", url: nil, submittedAt: t0, commitOID: "sha1")]
@@ -848,7 +848,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     /// With GitHub's own resolution captured, a dismissal no longer costs the source: the answer
     /// to "which verdicts stand" comes from the connection that actually knows.
     func testGitHubsOwnResolutionReplacesTheLocalFoldAndCostsNoGap() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
         var reviews = payload(for: .reviews)
         reviews.reviews = [
             MonitorReview(id: "R1", author: "bob", authorNodeID: nil, state: "CHANGES_REQUESTED",
@@ -874,7 +874,7 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
     }
 
     func testBotOnlyThreadsAndTeamRequestsAreKeptAsTheirOwnFacts() {
-        let identifier = "Kong/kong#42"
+        let identifier = "SampleOrg/sampleorg#42"
         var threads = payload(for: .reviewThreads)
         threads.reviewThreads = [
             MonitorReviewThread(id: "T1", isResolved: false, isOutdated: false, path: "a.swift", line: 1,
@@ -891,11 +891,11 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
         var requests = payload(for: .reviewRequests)
         requests.reviewRequests = MonitorReviewRequestSnapshot(requests: [
             MonitorReviewRequest(id: "Q1", targetType: .user, login: "bob", nodeID: nil, isViewer: false, requestedAt: t0),
-            MonitorReviewRequest(id: "Q2", targetType: .team, login: "kong/core", nodeID: nil, isViewer: false, requestedAt: t0),
+            MonitorReviewRequest(id: "Q2", targetType: .team, login: "sampleorg/core", nodeID: nil, isViewer: false, requestedAt: t0),
         ], events: [])
         let observation = MonitorPRObservation(
             prNodeID: "PR_42",
-            reference: PullRequestReference(owner: "Kong", repo: "kong", number: 42),
+            reference: PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 42),
             observations: MonitorSourceKind.allCases.map { source in
                 MonitorSourceObservation(
                     source: source, isComplete: true, incompleteReason: nil,
@@ -930,13 +930,13 @@ final class SavedViewSnapshotMappingTests: XCTestCase {
 /// carries the pair down.
 final class SavedViewReadyForReviewMappingTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_700_000_000)
-    private let identifier = "Kong/kong#42"
+    private let identifier = "SampleOrg/sampleorg#42"
 
     private func header() -> LocalPRSnapshot {
         LocalPRSnapshot(
-            id: 42, section: .authored, repository: "Kong/kong", number: 42,
+            id: 42, section: .authored, repository: "SampleOrg/sampleorg", number: 42,
             title: "Fix 42", author: "alice",
-            url: "https://github.com/Kong/kong/pull/42", state: "open",
+            url: "https://github.com/SampleOrg/sampleorg/pull/42", state: "open",
             isDraft: false, isPinned: false, hasBaseConflicts: false, unresolvedCount: 0,
             ciStatus: nil, checkSuccessCount: 0, checkFailureCount: 0, checkPendingCount: 0,
             ciIsRunning: false, approvalCount: 0, changesRequestedCount: 0,
@@ -955,11 +955,11 @@ final class SavedViewReadyForReviewMappingTests: XCTestCase {
         }
         return MonitorPRObservation(
             prNodeID: "PR_42",
-            reference: PullRequestReference(owner: "Kong", repo: "kong", number: 42),
+            reference: PullRequestReference(owner: "SampleOrg", repo: "sampleorg", number: 42),
             observations: [
                 source(.header, MonitorSourcePayload(header: MonitorHeaderSnapshot(
                     state: .open, isDraft: false, title: "Fix 42",
-                    url: URL(string: "https://github.com/Kong/kong/pull/42"), headOID: "sha1",
+                    url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/42"), headOID: "sha1",
                     baseRefName: "master", headRefName: "topic", updatedAt: t0, isArchived: false,
                     mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: nil,
                     headRefOID: "sha1"
@@ -1058,7 +1058,7 @@ final class SavedViewReadyForReviewMappingTests: XCTestCase {
     /// `"\(repository)#\(number)"`; if either changes, a failed answer is silently downgraded to
     /// "never asked", which is the one state that must not appear by accident.
     func testTheTwoIdentifierSpellingsAgree() {
-        for (repository, number) in [("Kong/kong", 42), ("owner/repo.with-dots", 7)] {
+        for (repository, number) in [("SampleOrg/sampleorg", 42), ("owner/repo.with-dots", 7)] {
             let reference = PullRequestReference(
                 owner: String(repository.split(separator: "/")[0]),
                 repo: String(repository.split(separator: "/")[1]),

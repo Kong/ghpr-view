@@ -34,17 +34,17 @@ final class SettingsWindowSaveTests: XCTestCase {
     private func seed(into store: ProfileStore) throws {
         try store.applyProfiles(
             ProfilesDocument(
-                activeProfileID: "team-kong",
+                activeProfileID: "team-sampleorg",
                 profiles: [
                     Profile(id: "personal-default", name: "Personal", kind: .personal),
                     Profile(
-                        id: "team-kong",
-                        name: "Kong",
+                        id: "team-sampleorg",
+                        name: "SampleOrg",
                         kind: .team,
                         teamContext: TeamContext(
                             memberSource: .hybrid,
                             members: [TeamMemberEntry(login: "ann")],
-                            githubTeam: GitHubTeamCache(org: "kong", slug: "gateway")
+                            githubTeam: GitHubTeamCache(org: "sampleorg", slug: "gateway")
                         )
                     )
                 ]
@@ -59,7 +59,7 @@ final class SettingsWindowSaveTests: XCTestCase {
         return model
     }
 
-    private func catalogModel(_ store: ProfileStore, pinnedTo id: String? = "team-kong") -> SettingsViewsModel {
+    private func catalogModel(_ store: ProfileStore, pinnedTo id: String? = "team-sampleorg") -> SettingsViewsModel {
         SettingsViewsModel(store: ProfileViewsStore(store: store, profileID: { id }))
     }
 
@@ -131,7 +131,7 @@ final class SettingsWindowSaveTests: XCTestCase {
     private func replaceRoster(_ store: ProfileStore, with logins: [String]) throws -> UInt64 {
         let current = store.snapshot()
         var document = current.document
-        let index = try XCTUnwrap(document.profiles.firstIndex { $0.id == "team-kong" })
+        let index = try XCTUnwrap(document.profiles.firstIndex { $0.id == "team-sampleorg" })
         document.profiles[index].teamContext?.members = logins.map { TeamMemberEntry(login: $0) }
         return try store.applyProfiles(document, expectedRevision: current.revision).revision
     }
@@ -160,7 +160,7 @@ final class SettingsWindowSaveTests: XCTestCase {
             SettingsWindowSave(views: views, team: team).run(),
             "the roster draft was based on the revision the create replaced, so it must not be stale"
         )
-        XCTAssertEqual(members(store, "team-kong"), ["ann", "bob"])
+        XCTAssertEqual(members(store, "team-sampleorg"), ["ann", "bob"])
         XCTAssertFalse(team.hasChanges)
     }
 
@@ -179,7 +179,7 @@ final class SettingsWindowSaveTests: XCTestCase {
         _ = try outside.applyProfiles(document, expectedRevision: outside.snapshot().revision)
 
         XCTAssertEqual(SettingsWindowSave(views: views, team: team).run(), .team)
-        XCTAssertEqual(members(store, "team-kong"), ["ann"], "the refused roster was not written")
+        XCTAssertEqual(members(store, "team-sampleorg"), ["ann"], "the refused roster was not written")
         XCTAssertTrue(team.hasChanges, "the draft stays in hand")
     }
 
@@ -187,7 +187,7 @@ final class SettingsWindowSaveTests: XCTestCase {
         let store = store()
         try seed(into: store)
         let profiles = profileModel(store)
-        let package = try store.exportPackage(profileID: "team-kong")
+        let package = try store.exportPackage(profileID: "team-sampleorg")
         profiles.chooseImportFile = { self.writeTemporaryPackage(package) }
 
         profiles.beginCreate()
@@ -203,7 +203,7 @@ final class SettingsWindowSaveTests: XCTestCase {
         profiles.saveForm()
         XCTAssertNil(profiles.form, "the form's base advanced with the import")
         let ids = store.snapshot().document.profiles.map(\.id)
-        XCTAssertTrue(ids.contains("team-kong-imported"), "the import landed as its own profile")
+        XCTAssertTrue(ids.contains("team-sampleorg-imported"), "the import landed as its own profile")
         XCTAssertTrue(ids.contains("mine"), "and the form's profile saved on top of it")
     }
 
@@ -211,7 +211,7 @@ final class SettingsWindowSaveTests: XCTestCase {
         let store = store()
         try seed(into: store)
         let profiles = profileModel(store)
-        let package = try store.exportPackage(profileID: "team-kong")
+        let package = try store.exportPackage(profileID: "team-sampleorg")
         profiles.chooseImportFile = { self.writeTemporaryPackage(package) }
 
         profiles.beginCreate()
@@ -228,7 +228,7 @@ final class SettingsWindowSaveTests: XCTestCase {
         profiles.importFromFile()
         XCTAssertNotNil(profiles.form)
         XCTAssertTrue(
-            store.snapshot().document.profiles.contains { $0.id == "team-kong-imported" },
+            store.snapshot().document.profiles.contains { $0.id == "team-sampleorg-imported" },
             "the import really appended; a failed import must fail this test, not pass it"
         )
         XCTAssertTrue(
@@ -255,7 +255,7 @@ final class SettingsWindowSaveTests: XCTestCase {
 
         XCTAssertNil(SettingsWindowSave(views: views, team: team).run())
 
-        XCTAssertEqual(members(store, "team-kong"), ["ann", "bob"])
+        XCTAssertEqual(members(store, "team-sampleorg"), ["ann", "bob"])
         XCTAssertFalse(team.hasChanges)
     }
 
@@ -272,7 +272,7 @@ final class SettingsWindowSaveTests: XCTestCase {
         XCTAssertNil(SettingsWindowSave(views: views, team: team).run())
 
         XCTAssertEqual(pushes, 1, "a Team-only save recomputes the round exactly once")
-        XCTAssertEqual(members(store, "team-kong"), ["ann", "bob"])
+        XCTAssertEqual(members(store, "team-sampleorg"), ["ann", "bob"])
     }
 
     func testRefusedTeamSaveLeavesTheRoundAsItWas() throws {
@@ -287,7 +287,7 @@ final class SettingsWindowSaveTests: XCTestCase {
         // Somebody else replaced the roster after this page loaded, so the save is refused.
         let current = store.snapshot()
         var document = current.document
-        let index = try XCTUnwrap(document.profiles.firstIndex { $0.id == "team-kong" })
+        let index = try XCTUnwrap(document.profiles.firstIndex { $0.id == "team-sampleorg" })
         document.profiles[index].teamContext?.members = [TeamMemberEntry(login: "zoe")]
         _ = try store.applyProfiles(document, expectedRevision: current.revision)
 
@@ -308,8 +308,8 @@ final class SettingsWindowSaveTests: XCTestCase {
 
         XCTAssertNil(SettingsWindowSave(views: views, team: team).run())
 
-        XCTAssertEqual(members(store, "team-kong"), ["ann", "bob"])
-        XCTAssertTrue(catalog(store, "team-kong").contains("Mine"))
+        XCTAssertEqual(members(store, "team-sampleorg"), ["ann", "bob"])
+        XCTAssertTrue(catalog(store, "team-sampleorg").contains("Mine"))
         let after = store.snapshot().revision
         XCTAssertNotEqual(after, before)
         // One transaction: both pages adopt the revision that transaction produced.
@@ -332,8 +332,8 @@ final class SettingsWindowSaveTests: XCTestCase {
         XCTAssertNil(SettingsWindowSave(views: views, team: team).run())
 
         XCTAssertTrue(catalog(store, "personal-default").contains("Personal view"))
-        XCTAssertEqual(catalog(store, "team-kong"), [], "the roster page never wrote this catalog")
-        XCTAssertEqual(members(store, "team-kong"), ["ann", "bob"])
+        XCTAssertEqual(catalog(store, "team-sampleorg"), [], "the roster page never wrote this catalog")
+        XCTAssertEqual(members(store, "team-sampleorg"), ["ann", "bob"])
     }
 
     func testACleanRosterPageLeavesTheWindowsOriginalClosePathAlone() throws {
@@ -346,7 +346,7 @@ final class SettingsWindowSaveTests: XCTestCase {
 
         XCTAssertNil(SettingsWindowSave(views: views, team: team).run())
 
-        XCTAssertTrue(catalog(store, "team-kong").contains("Mine"))
+        XCTAssertTrue(catalog(store, "team-sampleorg").contains("Mine"))
         XCTAssertNotEqual(store.snapshot().revision, before)
         // A clean roster page took no part in the save: it never wrote, so it never announced one.
         XCTAssertNil(team.message)
@@ -369,8 +369,8 @@ final class SettingsWindowSaveTests: XCTestCase {
         XCTAssertEqual(SettingsWindowSave(views: views, team: team).run(), .team)
 
         XCTAssertEqual(store.snapshot().revision, before, "a refused click must not write either draft")
-        XCTAssertEqual(members(store, "team-kong"), ["ann"])
-        XCTAssertEqual(catalog(store, "team-kong"), [])
+        XCTAssertEqual(members(store, "team-sampleorg"), ["ann"])
+        XCTAssertEqual(catalog(store, "team-sampleorg"), [])
         XCTAssertEqual(team.message, SettingsTeamMembersModel.issues(in: try XCTUnwrap(team.draft)).first)
         XCTAssertTrue(team.hasChanges)
         XCTAssertTrue(views.hasUnsavedWork)
@@ -392,7 +392,7 @@ final class SettingsWindowSaveTests: XCTestCase {
         XCTAssertEqual(SettingsWindowSave(views: views, team: team).run(), .views)
 
         XCTAssertEqual(store.snapshot().revision, before, "an invalid catalog writes nothing either")
-        XCTAssertEqual(members(store, "team-kong"), ["ann"])
+        XCTAssertEqual(members(store, "team-sampleorg"), ["ann"])
         XCTAssertEqual(views.errorMessage, "Nothing was saved: a view has no name.")
         XCTAssertTrue(views.hasUnsavedWork, "the catalog draft is still there to fix")
     }
@@ -412,7 +412,7 @@ final class SettingsWindowSaveTests: XCTestCase {
         XCTAssertNotNil(views.editor)
         XCTAssertFalse(views.editorIssues.isEmpty)
         XCTAssertEqual(store.snapshot().revision, before)
-        XCTAssertEqual(members(store, "team-kong"), ["ann"])
+        XCTAssertEqual(members(store, "team-sampleorg"), ["ann"])
         XCTAssertTrue(team.hasChanges)
     }
 
@@ -425,14 +425,14 @@ final class SettingsWindowSaveTests: XCTestCase {
         // Somebody else replaced the roster after this page loaded.
         let current = store.snapshot()
         var document = current.document
-        let index = try XCTUnwrap(document.profiles.firstIndex { $0.id == "team-kong" })
+        let index = try XCTUnwrap(document.profiles.firstIndex { $0.id == "team-sampleorg" })
         document.profiles[index].teamContext?.members = [TeamMemberEntry(login: "zoe")]
         let externalRevision = try store.applyProfiles(document, expectedRevision: current.revision).revision
 
         XCTAssertEqual(SettingsWindowSave(views: views, team: team).run(), .team)
 
         XCTAssertEqual(team.message, SettingsTeamMembersModel.staleDraftMessage)
-        XCTAssertEqual(members(store, "team-kong"), ["zoe"])
+        XCTAssertEqual(members(store, "team-sampleorg"), ["zoe"])
         XCTAssertEqual(store.snapshot().revision, externalRevision)
         XCTAssertTrue(team.hasChanges)
     }
@@ -453,10 +453,10 @@ final class SettingsWindowSaveTests: XCTestCase {
         XCTAssertEqual(SettingsWindowSave(views: views, team: team).run(), .views)
 
         XCTAssertEqual(views.errorMessage, SettingsViewsModel.staleDraftMessage)
-        let stored = catalog(store, "team-kong")
+        let stored = catalog(store, "team-sampleorg")
         XCTAssertTrue(stored.contains("Theirs"), "the other writer's view must still be there")
         XCTAssertFalse(stored.contains("Mine"), "and this page's draft must not have been written")
-        XCTAssertEqual(members(store, "team-kong"), ["ann"])
+        XCTAssertEqual(members(store, "team-sampleorg"), ["ann"])
         XCTAssertEqual(store.snapshot().revision, externalRevision)
         XCTAssertTrue(team.hasChanges)
     }
@@ -476,12 +476,12 @@ final class SettingsWindowSaveTests: XCTestCase {
 
         XCTAssertNil(SettingsWindowSave(views: views, team: team).run())
 
-        XCTAssertEqual(members(store, "team-kong"), ["ann", "bob"])
+        XCTAssertEqual(members(store, "team-sampleorg"), ["ann", "bob"])
         XCTAssertNotEqual(team.message, SettingsTeamMembersModel.staleDraftMessage)
-        XCTAssertTrue(catalog(store, "team-kong").contains("Mine"))
+        XCTAssertTrue(catalog(store, "team-sampleorg").contains("Mine"))
         // The roster write owns the roster: the catalog's cache is neither rebuilt nor cleared.
-        XCTAssertEqual(cache(store, "team-kong")?.logins, [])
-        XCTAssertNil(cache(store, "team-kong")?.lastSyncedAt)
+        XCTAssertEqual(cache(store, "team-sampleorg")?.logins, [])
+        XCTAssertNil(cache(store, "team-sampleorg")?.lastSyncedAt)
     }
 
     func testAnExternalRosterEditIsRefusedEvenWhenTheCatalogMovedTheFileFirst() throws {
@@ -491,7 +491,7 @@ final class SettingsWindowSaveTests: XCTestCase {
         dirtRoster(team)
         // Somebody else replaced the roster, and only then was the catalog page opened.
         var document = store.snapshot().document
-        let index = try XCTUnwrap(document.profiles.firstIndex { $0.id == "team-kong" })
+        let index = try XCTUnwrap(document.profiles.firstIndex { $0.id == "team-sampleorg" })
         document.profiles[index].teamContext?.members = [TeamMemberEntry(login: "zoe")]
         _ = try store.applyProfiles(document, expectedRevision: store.snapshot().revision)
         let views = catalogModel(store)
@@ -502,8 +502,8 @@ final class SettingsWindowSaveTests: XCTestCase {
 
         XCTAssertEqual(team.message, SettingsTeamMembersModel.staleDraftMessage)
         XCTAssertEqual(store.snapshot().revision, before, "nothing may be written on the way out")
-        XCTAssertEqual(members(store, "team-kong"), ["zoe"], "the external edit must still be there")
-        XCTAssertEqual(catalog(store, "team-kong"), [])
+        XCTAssertEqual(members(store, "team-sampleorg"), ["zoe"], "the external edit must still be there")
+        XCTAssertEqual(catalog(store, "team-sampleorg"), [])
         XCTAssertTrue(views.hasUnsavedWork)
     }
 
@@ -525,7 +525,7 @@ final class SettingsWindowSaveTests: XCTestCase {
 
         XCTAssertEqual(team.message, SettingsTeamMembersModel.staleDraftMessage)
         XCTAssertEqual(store.snapshot().revision, externalRevision, "zero writes")
-        XCTAssertEqual(members(store, "team-kong"), ["ann"])
+        XCTAssertEqual(members(store, "team-sampleorg"), ["ann"])
         XCTAssertTrue(team.hasChanges)
     }
 
@@ -551,7 +551,7 @@ final class SettingsWindowSaveTests: XCTestCase {
         try seed(into: store)
         var roundPushes = 0
         let views = SettingsViewsModel(
-            store: ProfileViewsStore(store: store, profileID: { "team-kong" }),
+            store: ProfileViewsStore(store: store, profileID: { "team-sampleorg" }),
             onSaved: { roundPushes += 1 }
         )
         let team = rosterModel(store)
@@ -587,7 +587,7 @@ final class SettingsWindowSaveTests: XCTestCase {
         XCTAssertEqual(tab, .views, "a stale Views draft beats an invalid roster: stop on the earlier page")
         // Zero writes: the external write is still newest, and nothing below it was applied.
         XCTAssertEqual(store.snapshot().revision, advanced)
-        XCTAssertEqual(members(store, "team-kong"), ["ann", "bob"])
+        XCTAssertEqual(members(store, "team-sampleorg"), ["ann", "bob"])
         // Both drafts survive.
         XCTAssertEqual(views.draft.map(\.name), ["Mine"])
         XCTAssertFalse(team.issues.isEmpty)
@@ -625,8 +625,8 @@ final class SettingsWindowSaveTests: XCTestCase {
         // Neither file is written.
         XCTAssertEqual(storeA.snapshot().revision, revA)
         XCTAssertEqual(storeB.snapshot().revision, revB)
-        XCTAssertEqual(catalog(storeA, "team-kong"), [])
-        XCTAssertEqual(members(storeB, "team-kong"), ["ann"])
+        XCTAssertEqual(catalog(storeA, "team-sampleorg"), [])
+        XCTAssertEqual(members(storeB, "team-sampleorg"), ["ann"])
         // Neither page's base moved.
         XCTAssertEqual(views.saveBase, revA)
         XCTAssertEqual(team.saveBase, revB)
@@ -658,7 +658,7 @@ final class SettingsWindowSaveTests: XCTestCase {
 
         XCTAssertNil(SettingsWindowSave(views: views, team: team).run())
 
-        XCTAssertEqual(members(storeB, "team-kong"), ["ann", "bob"], "the roster reaches its own file")
+        XCTAssertEqual(members(storeB, "team-sampleorg"), ["ann", "bob"], "the roster reaches its own file")
         XCTAssertEqual(storeA.snapshot().revision, revA, "the Views file is left alone")
         XCTAssertEqual(views.saveBase, revA, "the Views base does not move on the roster's write")
     }
@@ -682,7 +682,7 @@ final class SettingsWindowSaveTests: XCTestCase {
 
         XCTAssertNil(SettingsWindowSave(views: views, team: team).run())
 
-        XCTAssertEqual(catalog(storeA, "team-kong").last, "Mine", "the catalog reaches its own file")
+        XCTAssertEqual(catalog(storeA, "team-sampleorg").last, "Mine", "the catalog reaches its own file")
         XCTAssertEqual(storeB.snapshot().revision, revB, "the Team file is left alone")
         XCTAssertEqual(team.saveBase, revB, "the Team base does not move on the Views write")
     }

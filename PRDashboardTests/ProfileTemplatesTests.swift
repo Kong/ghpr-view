@@ -70,7 +70,7 @@ final class ProfileTemplatesTests: XCTestCase {
 
     func testTeamDeliveryWithOrgAndMembersBecomesHybridWithTheTeamScope() {
         let input = ProfileTemplateInput(
-            organization: "Kong",
+            organization: "SampleOrg",
             teamSlug: "gateway",
             members: ["alice", " bob ", ""],
             blockerRules: BlockerRules(staleHours: 24, unassignedReviewHours: 12)
@@ -81,13 +81,13 @@ final class ProfileTemplatesTests: XCTestCase {
         XCTAssertEqual(created.kind, .team)
         XCTAssertEqual(created.teamContext?.memberSource, .hybrid)
         XCTAssertEqual(created.teamContext?.members.map(\.login), ["alice", "bob"])
-        XCTAssertEqual(created.teamContext?.githubTeam?.org, "Kong")
+        XCTAssertEqual(created.teamContext?.githubTeam?.org, "SampleOrg")
         XCTAssertEqual(created.teamContext?.githubTeam?.slug, "gateway")
         XCTAssertEqual(created.defaultBlockerRules.staleHours, 24)
         XCTAssertEqual(created.defaultBlockerRules.unassignedReviewHours, 12)
 
         let unassigned = created.views.first { $0.id == BuiltinViews.unassignedID }
-        XCTAssertEqual(unassigned?.teamScope?.org, "Kong")
+        XCTAssertEqual(unassigned?.teamScope?.org, "SampleOrg")
         XCTAssertEqual(unassigned?.teamScope?.teamSlug, "gateway")
         XCTAssertEqual(
             created.pinnedViewIDs,
@@ -115,7 +115,7 @@ final class ProfileTemplatesTests: XCTestCase {
     }
 
     func testHalfAHalfFilledTeamIsRefused() {
-        let orgOnly = ProfileTemplateInput(organization: "Kong")
+        let orgOnly = ProfileTemplateInput(organization: "SampleOrg")
         XCTAssertEqual(
             ProfileTemplateFactory.issues(for: .teamDelivery, input: orgOnly),
             [.incompleteTeam]
@@ -132,7 +132,7 @@ final class ProfileTemplatesTests: XCTestCase {
 
     func testReleaseWatchPinsTheMilestoneItWasBuiltFor() {
         let input = ProfileTemplateInput(
-            milestoneRepository: "Kong/kong",
+            milestoneRepository: "SampleOrg/sampleorg",
             milestoneTitle: "3.10.0",
             milestoneNumber: 42
         )
@@ -140,7 +140,7 @@ final class ProfileTemplatesTests: XCTestCase {
             return XCTFail("expected a profile")
         }
         XCTAssertEqual(created.kind, .personal)
-        XCTAssertEqual(created.watchedMilestone?.repo, "Kong/kong")
+        XCTAssertEqual(created.watchedMilestone?.repo, "SampleOrg/sampleorg")
         XCTAssertEqual(created.watchedMilestone?.title, "3.10.0")
         XCTAssertEqual(created.watchedMilestone?.number, 42)
 
@@ -161,7 +161,7 @@ final class ProfileTemplatesTests: XCTestCase {
     }
 
     func testReleaseWatchNeedsATitleEvenWithARepository() {
-        let input = ProfileTemplateInput(milestoneRepository: "Kong/kong")
+        let input = ProfileTemplateInput(milestoneRepository: "SampleOrg/sampleorg")
         XCTAssertTrue(
             ProfileTemplateFactory.issues(for: .releaseWatch, input: input).contains(.missingMilestoneTitle)
         )
@@ -171,13 +171,13 @@ final class ProfileTemplatesTests: XCTestCase {
     @MainActor
     func testChangingReleaseRepositoryInvalidatesTheSelectedMilestoneIdentity() async throws {
         let directory = milestoneDirectory()
-        _ = await directory.openMilestones(in: "kong/repo-a")
-        let candidates = InputCandidateSource(repositories: ["kong/repo-a", "kong/repo-b"])
+        _ = await directory.openMilestones(in: "sampleorg/repo-a")
+        let candidates = InputCandidateSource(repositories: ["sampleorg/repo-a", "sampleorg/repo-b"])
         let model = ProfileTemplateFormModel(directory: directory, candidateSource: { candidates })
-        model.setMilestoneOrganization("kong")
+        model.setMilestoneOrganization("sampleorg")
         model.setMilestoneRepositoryName("repo-a")
 
-        XCTAssertEqual(model.repositorySuggestions, ["kong/repo-a", "kong/repo-b"])
+        XCTAssertEqual(model.repositorySuggestions, ["sampleorg/repo-a", "sampleorg/repo-b"])
         let selected = try XCTUnwrap(model.milestoneSuggestions.first)
         model.chooseMilestone(selected)
         XCTAssertEqual(model.input.milestoneNumber, 42)
@@ -192,9 +192,9 @@ final class ProfileTemplatesTests: XCTestCase {
     @MainActor
     func testTypingAnotherCachedMilestoneTitleInvalidatesTheSelectedNumber() async {
         let directory = milestoneDirectory()
-        _ = await directory.openMilestones(in: "kong/repo-a")
+        _ = await directory.openMilestones(in: "sampleorg/repo-a")
         let model = ProfileTemplateFormModel(directory: directory)
-        model.setMilestoneOrganization("kong")
+        model.setMilestoneOrganization("sampleorg")
         model.setMilestoneRepositoryName("repo-a")
         model.chooseMilestone(OpenMilestone(title: "3.10.0", number: 42))
 
@@ -208,16 +208,16 @@ final class ProfileTemplatesTests: XCTestCase {
 
     @MainActor
     func testOrganizationSuggestionsIncludeRepositoriesAlreadyKnownToTheApp() {
-        let candidates = InputCandidateSource(repositories: ["Kong/kong", "example/project"])
+        let candidates = InputCandidateSource(repositories: ["SampleOrg/sampleorg", "example/project"])
         let model = ProfileTemplateFormModel(candidateSource: { candidates })
 
-        XCTAssertEqual(model.organizationSuggestions, ["example", "Kong"])
+        XCTAssertEqual(model.organizationSuggestions, ["example", "SampleOrg"])
         XCTAssertEqual(model.repositorySuggestions, [])
     }
 
     func testTwoReleasesInOneRepositoryGetDistinctViewIDs() {
-        let first = MilestoneBinding(repo: "Kong/kong", title: "3.10.0")
-        let second = MilestoneBinding(repo: "Kong/kong", title: "3.11.0")
+        let first = MilestoneBinding(repo: "SampleOrg/sampleorg", title: "3.10.0")
+        let second = MilestoneBinding(repo: "SampleOrg/sampleorg", title: "3.11.0")
         let firstID = ProfileTemplateFactory.releaseViewID(for: first)
         let secondID = ProfileTemplateFactory.releaseViewID(for: second)
         XCTAssertNotEqual(firstID, secondID)
@@ -229,7 +229,7 @@ final class ProfileTemplatesTests: XCTestCase {
 
     func testDerivedIdentifierIsLowercaseAndFreeOfSeparators() {
         XCTAssertEqual(ProfileTemplateFactory.identifier(from: "Personal Daily"), "personal-daily")
-        XCTAssertEqual(ProfileTemplateFactory.identifier(from: "  Kong   Release  "), "kong-release")
+        XCTAssertEqual(ProfileTemplateFactory.identifier(from: "  SampleOrg   Release  "), "sampleorg-release")
         // A name whose first character cannot start an id is prefixed rather than rejected.
         XCTAssertEqual(ProfileTemplateFactory.identifier(from: "3.10 Release"), "3-10-release")
         XCTAssertEqual(ProfileTemplateFactory.identifier(from: "!!"), "p-profile")
@@ -311,7 +311,7 @@ final class ProfileTemplatesTests: XCTestCase {
     func testLongAutomaticNamesAndIdentifiersStayWithinBoundsAfterCollision() throws {
         let input = ProfileTemplateInput(
             name: String(repeating: "N", count: 47),
-            milestoneRepository: "kong/kong",
+            milestoneRepository: "sampleorg/sampleorg",
             milestoneTitle: "3.10"
         )
         let automaticID = ProfileTemplateFactory.identifier(from: input.name)
@@ -392,10 +392,10 @@ final class ProfileTemplatesTests: XCTestCase {
     private func milestoneDirectory() -> InputDirectory {
         InputDirectory(
             readers: .init(
-                organizations: { ["Kong"] },
+                organizations: { ["SampleOrg"] },
                 teams: { _ in [] },
                 milestones: { repository in
-                    repository == "kong/repo-a"
+                    repository == "sampleorg/repo-a"
                         ? [
                             OpenMilestone(title: "3.10.0", number: 42),
                             OpenMilestone(title: "3.11.0", number: 43)

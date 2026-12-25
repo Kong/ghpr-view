@@ -159,7 +159,7 @@ test("an unreadable source arrives as unknown rather than empty", async () => {
       generatedAt: "2026-12-09T02:00:00Z",
       items: [
         {
-          repository: "Kong/kong",
+          repository: "SampleOrg/sampleorg",
           number: 7,
           title: "Fix 7",
           stage: "blocked",
@@ -181,7 +181,7 @@ test("an unreadable source arrives as unknown rather than empty", async () => {
   try {
     const result = await client.callTool({
       name: "get_pr_blockers",
-      arguments: { view_id: "v", repository: "kong/KONG", number: 7 },
+      arguments: { view_id: "v", repository: "sampleorg/SAMPLEORG", number: 7 },
     });
     assert.notEqual(result.isError, true, "repository casing must not hide the selected row");
     const content = result.structuredContent as {
@@ -234,7 +234,7 @@ test("unknown stages are passed on unchanged", async () => {
         readyCount: 0,
       },
       generatedAt: "2026-12-09T02:00:00Z",
-      items: [{ repository: "Kong/kong", number: 3, title: "Fix 3", stage: "queued_v9", primaryActor: "nobody" }],
+      items: [{ repository: "SampleOrg/sampleorg", number: 3, title: "Fix 3", stage: "queued_v9", primaryActor: "nobody" }],
       viewTotalCount: 1,
       matchedCount: 1,
       truncated: false,
@@ -577,7 +577,7 @@ test("a milestone with neither a view nor a repo and title is refused before any
     throw new Error("should not reach the socket");
   });
   try {
-    const result = await client.callTool({ name: "get_milestone_status", arguments: { repo: "Kong/kong" } });
+    const result = await client.callTool({ name: "get_milestone_status", arguments: { repo: "SampleOrg/sampleorg" } });
     assert.equal(result.isError, true);
     const text = (result.content as { type: string; text: string }[])[0].text;
     assert.match(text, /requires 'view_id', or 'repo' with 'milestone_title'/);

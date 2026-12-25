@@ -32,7 +32,7 @@ final class ProfileViewsStoreTests: XCTestCase {
             id: id,
             name: id,
             kind: .search,
-            source: SavedViewSource(query: "org:Kong is:pr is:open")
+            source: SavedViewSource(query: "org:SampleOrg is:pr is:open")
         )
     }
 

@@ -53,11 +53,11 @@ final class SavedViewsCallFixturesTests: XCTestCase {
             _ number: Int, stage: String, actor: String, kind: String?, severity: Int
         ) -> SavedViewEvaluationPR {
             SavedViewEvaluationPR(
-                repository: "Kong/kong",
+                repository: "SampleOrg/sampleorg",
                 number: number,
                 title: "Fix \(number)",
                 authorLogin: "alice",
-                url: URL(string: "https://github.com/Kong/kong/pull/\(number)")!,
+                url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/\(number)")!,
                 stageRaw: stage,
                 actorRaw: actor,
                 blockers: kind.map { [SavedViewAPIBlocker(kind: $0, isBlocking: true, severity: severity, count: 1, since: nil)] } ?? [],
@@ -78,7 +78,7 @@ final class SavedViewsCallFixturesTests: XCTestCase {
                     ],
                     membershipKnown: true,
                     progress: SavedViewMilestoneProgress(
-                        repository: "Kong/kong", title: "3.10.0", dueOn: nil,
+                        repository: "SampleOrg/sampleorg", title: "3.10.0", dueOn: nil,
                         mergedCount: 17, openCount: nil, closedUnmergedCount: nil
                     ),
                     incompleteSources: []
@@ -93,7 +93,7 @@ final class SavedViewsCallFixturesTests: XCTestCase {
                     prs: [],
                     membershipKnown: false,
                     progress: SavedViewMilestoneProgress(
-                        repository: "Kong/kong", title: "3.11.0", dueOn: nil,
+                        repository: "SampleOrg/sampleorg", title: "3.11.0", dueOn: nil,
                         mergedCount: 4, openCount: 2, closedUnmergedCount: nil
                     ),
                     // The real value, not an empty list: with no snapshot every source is a gap, and
@@ -117,8 +117,8 @@ final class SavedViewsCallFixturesTests: XCTestCase {
                     generatedAt: self.now,
                     matchedCount: 1,
                     items: [SavedViewAPIItem(
-                        repository: "Kong/kong", number: 9, title: "Fix 9", authorLogin: "alice",
-                        url: URL(string: "https://github.com/Kong/kong/pull/9")!,
+                        repository: "SampleOrg/sampleorg", number: 9, title: "Fix 9", authorLogin: "alice",
+                        url: URL(string: "https://github.com/SampleOrg/sampleorg/pull/9")!,
                         stage: "ready", primaryActor: "reviewer", blockers: [],
                         updatedAt: self.now
                     )],
@@ -155,17 +155,17 @@ final class SavedViewsCallFixturesTests: XCTestCase {
             // those empty lists meaning "none".
             ("milestone-membership-unknown", "get_milestone_status", ["view_id": .string("release-3-11")]),
             ("milestone-ad-hoc", "get_milestone_status", [
-                "repo": .string("Kong/kong"), "milestone_title": .string("3.11.0")
+                "repo": .string("SampleOrg/sampleorg"), "milestone_title": .string("3.11.0")
             ]),
             ("search-prs", "search_prs", ["query": .string("is:open"), "scope": .string("cache_only")]),
             ("search-prs-live", "search_prs", [
                 "query": .string("is:open"), "scope": .string("live_github"), "limit": .integer(3)
             ]),
             ("get-pr-blockers", "get_pr_blockers", [
-                "view_id": .string("release-3-10"), "repository": .string("Kong/kong"), "number": .integer(7)
+                "view_id": .string("release-3-10"), "repository": .string("SampleOrg/sampleorg"), "number": .integer(7)
             ]),
             ("get-pr-blockers-other", "get_pr_blockers", [
-                "view_id": .string("release-3-10"), "repository": .string("Kong/kong"), "number": .integer(1)
+                "view_id": .string("release-3-10"), "repository": .string("SampleOrg/sampleorg"), "number": .integer(1)
             ]),
             ("get-digest", "get_digest", ["view_id": .string("release-3-10"), "template": .string("release")]),
             ("get-digest-standup", "get_digest", [

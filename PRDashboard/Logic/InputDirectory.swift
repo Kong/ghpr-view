@@ -174,8 +174,8 @@ final class InputDirectory {
             && scope() == request.scope
     }
 
-    /// Trimmed, de-duplicated case-insensitively, first spelling kept: GitHub can answer `Kong` in
-    /// one page and `kong` in another, and a list showing both is a list of two things that are one.
+    /// Trimmed, de-duplicated case-insensitively, first spelling kept: GitHub can answer `SampleOrg` in
+    /// one page and `sampleorg` in another, and a list showing both is a list of two things that are one.
     static func trimmed(_ values: [String]) -> [String] {
         CandidateMatching.deduplicated(values)
     }

@@ -13,9 +13,9 @@ final class AllOverviewProjectionTests: XCTestCase {
     func testPersonalDrawsMyPRsFirstThenThePinnedSlotsInBarOrder() {
         let views = catalog(pinning: ["blocked-view", "custom-ready"])
         let overview = project(views: views, kind: .personal, evaluations: [
-            BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 1)]),
-            "blocked-view": evaluation("blocked-view", [row("kong/gateway", 2)]),
-            "custom-ready": evaluation("custom-ready", [row("kong/gateway", 3)])
+            BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("sampleorg/gateway", 1)]),
+            "blocked-view": evaluation("blocked-view", [row("sampleorg/gateway", 2)]),
+            "custom-ready": evaluation("custom-ready", [row("sampleorg/gateway", 3)])
         ])
 
         XCTAssertEqual(overview.sections.map(\.viewID), [BuiltinViews.authoredID, "blocked-view", "custom-ready"])
@@ -32,11 +32,11 @@ final class AllOverviewProjectionTests: XCTestCase {
             BuiltinViews.reviewRequestedID, BuiltinViews.authoredID, BuiltinViews.milestonesID
         ])
         let evaluations = [
-            BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 1)]),
-            BuiltinViews.reviewRequestedID: evaluation(BuiltinViews.reviewRequestedID, [row("kong/gateway", 2)]),
-            BuiltinViews.milestonesID: evaluation(BuiltinViews.milestonesID, [row("kong/gateway", 3)])
+            BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("sampleorg/gateway", 1)]),
+            BuiltinViews.reviewRequestedID: evaluation(BuiltinViews.reviewRequestedID, [row("sampleorg/gateway", 2)]),
+            BuiltinViews.milestonesID: evaluation(BuiltinViews.milestonesID, [row("sampleorg/gateway", 3)])
         ]
-        let milestones = milestoneData([milestoneRow("kong/gateway", 3)])
+        let milestones = milestoneData([milestoneRow("sampleorg/gateway", 3)])
 
         let personal = AllOverviewProjection.project(AllOverviewInput(
             profileID: "profile-a",
@@ -77,14 +77,14 @@ final class AllOverviewProjectionTests: XCTestCase {
         let views = catalog(pinning: ["blocked-view"])
         let empty = project(views: views, kind: .personal, evaluations: [
             BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, []),
-            "blocked-view": evaluation("blocked-view", [row("kong/gateway", 2)])
+            "blocked-view": evaluation("blocked-view", [row("sampleorg/gateway", 2)])
         ])
         XCTAssertEqual(empty.sections.map(\.viewID), ["blocked-view"])
         XCTAssertEqual(empty.totalCount, 1)
 
         let unknown = project(views: views, kind: .personal, evaluations: [
             BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [], membershipKnown: false),
-            "blocked-view": evaluation("blocked-view", [row("kong/gateway", 2)])
+            "blocked-view": evaluation("blocked-view", [row("sampleorg/gateway", 2)])
         ])
         XCTAssertEqual(
             unknown.sections.map(\.viewID), [BuiltinViews.authoredID, "blocked-view"],
@@ -98,8 +98,8 @@ final class AllOverviewProjectionTests: XCTestCase {
         // be called `my-prs` must neither collide with it nor replace it.
         let views = catalog(pinning: ["my-prs"])
         let overview = project(views: views, kind: .personal, evaluations: [
-            BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 1)]),
-            "my-prs": evaluation("my-prs", [row("kong/gateway", 2)])
+            BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("sampleorg/gateway", 1)]),
+            "my-prs": evaluation("my-prs", [row("sampleorg/gateway", 2)])
         ])
 
         XCTAssertEqual(overview.sections.map(\.viewID), [BuiltinViews.authoredID, "my-prs"])
@@ -113,8 +113,8 @@ final class AllOverviewProjectionTests: XCTestCase {
     func testTeamDrawsOnlyTheSlotsUnlessMyPRsWasPinnedItself() {
         let views = catalog(pinning: ["blocked-view", "custom-ready"])
         let unpinned = project(views: views, kind: .team, evaluations: [
-            BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 9)]),
-            "blocked-view": evaluation("blocked-view", [row("kong/gateway", 2)])
+            BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("sampleorg/gateway", 9)]),
+            "blocked-view": evaluation("blocked-view", [row("sampleorg/gateway", 2)])
         ])
         XCTAssertEqual(
             unpinned.sections.map(\.viewID),
@@ -126,8 +126,8 @@ final class AllOverviewProjectionTests: XCTestCase {
             views: catalog(pinning: [BuiltinViews.authoredID, "blocked-view"]),
             kind: .team,
             evaluations: [
-                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 9)]),
-                "blocked-view": evaluation("blocked-view", [row("kong/gateway", 2)])
+                BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("sampleorg/gateway", 9)]),
+                "blocked-view": evaluation("blocked-view", [row("sampleorg/gateway", 2)])
             ]
         )
         XCTAssertEqual(pinned.sections.map(\.viewID), [BuiltinViews.authoredID, "blocked-view"])
@@ -138,7 +138,7 @@ final class AllOverviewProjectionTests: XCTestCase {
         let views = catalog(pinning: ["blocked-view", "custom-ready"])
         let overview = project(views: views, kind: .team, evaluations: [
             "blocked-view": evaluation("blocked-view", []),
-            "custom-ready": evaluation("custom-ready", [row("kong/gateway", 3)])
+            "custom-ready": evaluation("custom-ready", [row("sampleorg/gateway", 3)])
         ])
         XCTAssertEqual(
             overview.sections.map(\.viewID), ["custom-ready"],
@@ -203,7 +203,7 @@ final class AllOverviewProjectionTests: XCTestCase {
 
     func testOnlyAllReportsWhichGuidanceTheProfileNeeds() {
         let personal = project(views: catalog(pinning: []), kind: .personal, evaluations: [
-            BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 1)])
+            BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("sampleorg/gateway", 1)])
         ])
         XCTAssertEqual(personal.setup, .singleSlotPersonal)
         XCTAssertEqual(personal.sections.map(\.viewID), [BuiltinViews.authoredID], "Personal keeps My PRs with guidance")
@@ -220,11 +220,11 @@ final class AllOverviewProjectionTests: XCTestCase {
         let views = catalog(pinning: ["blocked-view", "custom-ready"])
         let overview = project(views: views, kind: .personal, evaluations: [
             BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [
-                row("kong/gateway", 1), row("kong/gateway", 2)
+                row("sampleorg/gateway", 1), row("sampleorg/gateway", 2)
             ]),
             // The same PR 1 in a second section, plus one of its own.
-            "blocked-view": evaluation("blocked-view", [row("Kong/Gateway", 1), row("kong/gateway", 3)]),
-            "custom-ready": evaluation("custom-ready", [row("kong/gateway", 2)])
+            "blocked-view": evaluation("blocked-view", [row("SampleOrg/Gateway", 1), row("sampleorg/gateway", 3)]),
+            "custom-ready": evaluation("custom-ready", [row("sampleorg/gateway", 2)])
         ])
 
         XCTAssertEqual(overview.sections.map { $0.count.total }, [2, 2, 1])
@@ -237,9 +237,9 @@ final class AllOverviewProjectionTests: XCTestCase {
     func testAnUnknownSectionMakesTheTotalUnknownRatherThanSmaller() {
         let views = catalog(pinning: ["blocked-view", "custom-ready"])
         let overview = project(views: views, kind: .personal, evaluations: [
-            BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("kong/gateway", 1)]),
-            "blocked-view": evaluation("blocked-view", [row("kong/gateway", 2)], membershipKnown: false),
-            "custom-ready": evaluation("custom-ready", [row("kong/gateway", 3)])
+            BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, [row("sampleorg/gateway", 1)]),
+            "blocked-view": evaluation("blocked-view", [row("sampleorg/gateway", 2)], membershipKnown: false),
+            "custom-ready": evaluation("custom-ready", [row("sampleorg/gateway", 3)])
         ])
 
         XCTAssertNil(overview.totalCount)
@@ -281,7 +281,7 @@ final class AllOverviewProjectionTests: XCTestCase {
         let overview = project(views: views, kind: .team, evaluations: [
             "blocked-view": evaluation(
                 "blocked-view",
-                [row("kong/gateway", 2)],
+                [row("sampleorg/gateway", 2)],
                 incompleteSources: [SourceKind.ci.rawValue]
             )
         ])
@@ -300,8 +300,8 @@ final class AllOverviewProjectionTests: XCTestCase {
             kind: .personal,
             evaluations: [
                 BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, []),
-                "blocked-view": evaluation("blocked-view", [row("kong/gateway", 2)]),
-                "custom-ready": evaluation("custom-ready", [row("kong/gateway", 3)])
+                "blocked-view": evaluation("blocked-view", [row("sampleorg/gateway", 2)]),
+                "custom-ready": evaluation("custom-ready", [row("sampleorg/gateway", 3)])
             ]
         )
         let after = project(
@@ -309,8 +309,8 @@ final class AllOverviewProjectionTests: XCTestCase {
             kind: .personal,
             evaluations: [
                 BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, []),
-                "blocked-view": evaluation("blocked-view", [row("kong/gateway", 2)]),
-                "custom-ready": evaluation("custom-ready", [row("kong/gateway", 3)])
+                "blocked-view": evaluation("blocked-view", [row("sampleorg/gateway", 2)]),
+                "custom-ready": evaluation("custom-ready", [row("sampleorg/gateway", 3)])
             ]
         )
 
@@ -347,7 +347,7 @@ final class AllOverviewProjectionTests: XCTestCase {
         }
 
         let overview = project(views: views, kind: .team, evaluations: [
-            "blocked-view": evaluation("blocked-view", [row("kong/gateway", 2)])
+            "blocked-view": evaluation("blocked-view", [row("sampleorg/gateway", 2)])
         ])
         XCTAssertTrue(overview.sections.isEmpty, "the bar already leaves a hidden pinned view out")
         XCTAssertEqual(overview.setup, .singleSlotTeam)
@@ -355,12 +355,12 @@ final class AllOverviewProjectionTests: XCTestCase {
 
     func testTheMilestoneAggregateIsRecognisableAsOneParentSection() throws {
         let views = catalog(pinning: [BuiltinViews.milestonesID])
-        let milestoneRows = [milestoneRow("kong/gateway", 4)]
+        let milestoneRows = [milestoneRow("sampleorg/gateway", 4)]
         let overview = AllOverviewProjection.project(AllOverviewInput(
             profileID: "profile-a",
             profileKind: .team,
             views: views,
-            evaluations: [BuiltinViews.milestonesID: evaluation(BuiltinViews.milestonesID, [row("kong/gateway", 4)])],
+            evaluations: [BuiltinViews.milestonesID: evaluation(BuiltinViews.milestonesID, [row("sampleorg/gateway", 4)])],
             milestones: milestoneData(milestoneRows)
         ))
 
@@ -372,7 +372,7 @@ final class AllOverviewProjectionTests: XCTestCase {
 
     func testMilestoneKnownGroupsStayVisibleWhenOverallMembershipIsUnknown() throws {
         let views = catalog(pinning: [BuiltinViews.milestonesID])
-        let milestoneRows = [milestoneRow("kong/gateway", 4)]
+        let milestoneRows = [milestoneRow("sampleorg/gateway", 4)]
         let overview = AllOverviewProjection.project(AllOverviewInput(
             profileID: "profile-a",
             profileKind: .team,
@@ -399,16 +399,16 @@ final class AllOverviewProjectionTests: XCTestCase {
     func testMilestoneChildRowsDriveItsCountAndTheDeduplicatedAllTotal() throws {
         let views = catalog(pinning: [BuiltinViews.milestonesID, "blocked-view"])
         let milestoneRows = [
-            milestoneRow("kong/gateway", 1),
-            milestoneRow("kong/gateway", 2)
+            milestoneRow("sampleorg/gateway", 1),
+            milestoneRow("sampleorg/gateway", 2)
         ]
         let data = milestoneData(milestoneRows)
         let evaluations = [
             BuiltinViews.milestonesID: evaluation(BuiltinViews.milestonesID, [
-                row("kong/gateway", 1), row("kong/gateway", 2)
+                row("sampleorg/gateway", 1), row("sampleorg/gateway", 2)
             ]),
             "blocked-view": evaluation("blocked-view", [
-                row("Kong/Gateway", 1), row("kong/gateway", 3)
+                row("SampleOrg/Gateway", 1), row("sampleorg/gateway", 3)
             ])
         ]
 
@@ -425,7 +425,7 @@ final class AllOverviewProjectionTests: XCTestCase {
         XCTAssertEqual(unfilteredMilestones.milestones, data.filtered(by: SavedViewQuickFilter()))
 
         var pinOrder = SavedViewPinOrder()
-        pinOrder.pin(SavedViewRowRef(repository: "kong/gateway", number: 2))
+        pinOrder.pin(SavedViewRowRef(repository: "sampleorg/gateway", number: 2))
         let filter = SavedViewQuickFilter(text: "#2")
         let filtered = AllOverviewProjection.project(AllOverviewInput(
             profileID: "profile-a",
@@ -453,8 +453,8 @@ final class AllOverviewProjectionTests: XCTestCase {
         let evaluations = [
             BuiltinViews.authoredID: evaluation(BuiltinViews.authoredID, []),
             "blocked-view": evaluation("blocked-view", [
-                row("kong/gateway", 2, updatedAt: Date(timeIntervalSince1970: 200)),
-                row("kong/gateway", 5, updatedAt: Date(timeIntervalSince1970: 100))
+                row("sampleorg/gateway", 2, updatedAt: Date(timeIntervalSince1970: 200)),
+                row("sampleorg/gateway", 5, updatedAt: Date(timeIntervalSince1970: 100))
             ])
         ]
         let unfiltered = project(views: views, kind: .personal, evaluations: evaluations)
@@ -593,8 +593,8 @@ final class AllOverviewProjectionTests: XCTestCase {
         MilestoneViewData(
             sections: [
                 MilestoneSectionViewData(
-                    id: "kong/gateway#next-release",
-                    repository: "kong/gateway",
+                    id: "sampleorg/gateway#next-release",
+                    repository: "sampleorg/gateway",
                     title: "Next release",
                     dueOn: nil,
                     openCount: rows.count,
